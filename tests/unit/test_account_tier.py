@@ -74,6 +74,7 @@ def test_panel_renders_a_tier_badge_and_has_all_labels():
     i18n = I18N.read_text(encoding="utf-8")
     assert "_accountTierBadge" in app
     assert "_accountCookieSetTag" in app
+    assert "_accountEmailMismatchTag" in app
     assert "accounts.tier" in app
     for key in (
         "accounts.tier",
@@ -84,6 +85,8 @@ def test_panel_renders_a_tier_badge_and_has_all_labels():
         "accounts.tierUnknown",
         "accounts.cookieSetIncomplete",
         "accounts.cookieSetIncompleteHint",
+        "accounts.emailMismatch",
+        "accounts.emailMismatchHint",
     ):
         assert i18n.count(f"'{key}'") == 6, key
 

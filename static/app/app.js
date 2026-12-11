@@ -294,6 +294,13 @@ function _accountCookieSetTag(account) {
     return ` <span class="badge badge-warning cookie-set-tag" title="${escapeAttr(t('accounts.cookieSetIncompleteHint'))}">${escapeHtml(t('accounts.cookieSetIncomplete'))}</span>`;
 }
 
+// 「账号不匹配」小标签：标签是某个邮箱，但实际登录的是另一个 Google 账号。
+// 这会让 Ultra 账号被免费账号的 Cookie 顶掉（模型只剩 Auto、等级未知），必须显眼。
+function _accountEmailMismatchTag(account) {
+    if (!account?.email_mismatch) return '';
+    return ` <span class="badge badge-danger email-mismatch-tag" title="${escapeAttr(t('accounts.emailMismatchHint'))}">${escapeHtml(t('accounts.emailMismatch'))}</span>`;
+}
+
 // 账号订阅等级徽章：free / plus / pro / ultra，心跳还没探测到时显示「未知」。
 function _accountTierBadge(tier) {
     const map = {
@@ -320,7 +327,7 @@ function renderAccountStatusGrid(accounts) {
         <div class="provider-card">
             <div class="provider-card-header">
                 <h4>${escapeHtml(account.label || account.id)}</h4>
-                <div class="provider-card-badges">${_accountTierBadge(account.tier)}${getStatusBadge(account.status)}${_accountKeepaliveTag(account)}${_accountCookieSetTag(account)}</div>
+                <div class="provider-card-badges">${_accountTierBadge(account.tier)}${getStatusBadge(account.status)}${_accountKeepaliveTag(account)}${_accountCookieSetTag(account)}${_accountEmailMismatchTag(account)}</div>
             </div>
             <div class="account-detail">
                 <span class="label">${t('accounts.requests')}</span>
@@ -590,7 +597,7 @@ async function loadAccounts() {
                 <div class="account-card-header">
                     <div>
                         <h4>${escapeHtml(account.label || t('accounts.unnamed'))}</h4>
-                        <span class="text-muted">ID: ${escapeHtml(String(account.id ?? ''))}</span>${_accountKeepaliveTag(account)}${_accountCookieSetTag(account)}
+                        <span class="text-muted">ID: ${escapeHtml(String(account.id ?? ''))}</span>${_accountKeepaliveTag(account)}${_accountCookieSetTag(account)}${_accountEmailMismatchTag(account)}
                     </div>
                     <div class="account-card-badges">${_accountTierBadge(account.tier)}${getStatusBadge(account.status)}</div>
                 </div>

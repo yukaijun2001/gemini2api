@@ -140,14 +140,20 @@ def test_manual_probe_changes_only_selected_account_even_with_scheduler_off(clie
 
 def test_status_exposes_email_and_cookie_set_completeness(client, pool):
     configured = _ConnectedClient(CATALOG)
-    configured.email = "user@example.com"
+    configured.email = "actual@example.com"
     configured.has_full_cookie_set = lambda: True
-    pool.append(_account("first", configured))
+    account = _account("first", configured)
+    account.label = "expected@example.com"
+    pool.append(account)
 
-    account = _accounts(client)["first"]
+    row = _accounts(client)["first"]
 
-    assert account["email"] == "user@example.com"
-    assert account["full_cookie_set"] is True
+    assert row["email"] == "actual@example.com"
+    assert row["full_cookie_set"] is True
+    assert row["email_mismatch"] is True
+
+    account.label = "actual@example.com"
+    assert _accounts(client)["first"]["email_mismatch"] is False
 
 
 @pytest.mark.parametrize("models, expected", [(None, "failed"), (CATALOG, "stale")])

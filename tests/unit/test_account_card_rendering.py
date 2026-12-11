@@ -54,6 +54,7 @@ _APP_FUNCS = (
     "escapeHtml",
     "_accountKeepaliveTag",
     "_accountCookieSetTag",
+    "_accountEmailMismatchTag",
     "_accountTierBadge",
     "_accountHealthNote",
     "_accountEmptyNote",
@@ -356,6 +357,25 @@ def test_complete_or_unknown_cookie_set_shows_no_tag(tmp_path):
 
     assert "cookie-set-tag" not in out["grid"]
     assert "cookie-set-tag" not in out["list"]
+
+
+@_needs_node
+def test_email_mismatch_shows_a_tag_on_both_pages(tmp_path):
+    out = _render([_acc(email="actual@example.com", email_mismatch=True)], tmp_path)
+
+    for page in ("grid", "list"):
+        html = out[page]
+        assert "email-mismatch-tag" in html, f"{page} 没渲染「账号不匹配」标签"
+        assert "accounts.emailMismatch" in html
+        assert 'title="<ATTR:accounts.emailMismatchHint>"' in html
+
+
+@_needs_node
+def test_matching_or_absent_email_shows_no_mismatch_tag(tmp_path):
+    out = _render([_acc(email="actual@example.com", email_mismatch=False), _acc()], tmp_path)
+
+    assert "email-mismatch-tag" not in out["grid"]
+    assert "email-mismatch-tag" not in out["list"]
 
 
 @_needs_node

@@ -18,7 +18,7 @@ def _run(tmp_path, scenario):
     source = _APP.read_text(encoding="utf-8")
     names = (
         "_modelProbeCount", "_modelProbeMessage", "_accountModelProbeDetails", "_accountTierBadge",
-        "_accountCookieSetTag", "_modelProbeButtonLabel", "_setModelProbeButton",
+        "_accountCookieSetTag", "_accountEmailMismatchTag", "_modelProbeButtonLabel", "_setModelProbeButton",
         "probeAccountModels", "loadAccounts",
     )
     helpers = []

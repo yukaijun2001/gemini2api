@@ -383,6 +383,13 @@ def _client_has_full_cookie_set(client) -> bool:
         return False
 
 
+def _label_email_mismatch(label: str, email: str) -> bool:
+    """标签看起来是邮箱、且与客户端实际登录邮箱不一致。自定义标签不参与比较。"""
+    label = (label or "").strip()
+    email = (email or "").strip()
+    return bool(email and "@" in label and label.casefold() != email.casefold())
+
+
 def _account_model_probe(account: Account) -> dict:
     read = getattr(account.client, "model_probe_status", None)
     status = read() if callable(read) else None
@@ -1588,6 +1595,9 @@ class AccountPool:
                 "tier": getattr(a.client, "account_tier", "") if a.client else "",
                 "tier_code": getattr(a.client, "account_tier_code", 0) if a.client else 0,
                 "email": getattr(a.client, "email", "") if a.client else "",
+                "email_mismatch": _label_email_mismatch(
+                    a.label, getattr(a.client, "email", "") if a.client else "",
+                ),
                 "full_cookie_set": _client_has_full_cookie_set(a.client),
                 "proxy": mask_proxy(a.proxy),
                 "model_probe": _account_model_probe(a),
