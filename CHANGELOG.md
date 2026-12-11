@@ -22,6 +22,10 @@
 - 🧵 **多轮上下文改由本服务完整重发**：`processSession` 使用网页端的 Temporary Chat 形态
   （上游不保存会话、也不需要 BotGuard 令牌），继续只发最后一句会静默丢历史；OpenAI 路由在
   该模式下不再续接上游会话，而是把完整历史作为本轮 prompt 发送。
+- 🏅 **Ultra / Pro 的订阅与模型列表恢复**：模型目录 `otAQ7b` 在没带账号层级时会只回 Auto，
+  而层级又只能从目录响应里推 —— 死循环。现在目录只剩 Auto、层级未知时，先用用量 RPC
+  `jSf9Qc` 探出层级（1 free / 2 pro / 3 ultra / 4 plus），再把层级写进目录模型头的第 11 槽
+  重拉一次，4 Hydrogen / 4 Neon / 4 Carbon 等完整目录与「Ultra」标签都会回来。
 
 ### Added
 

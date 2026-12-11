@@ -293,3 +293,41 @@ def test_background_model_probe_obeys_live_settings_and_skips_unavailable_accoun
     with pytest.raises(asyncio.CancelledError):
         asyncio.run(pool.model_probe_loop())
     assert calls == [("broken", 900), ("ready", 900), ("broken", 180), ("ready", 180)]
+
+
+class _SeqTransport:
+    def __init__(self, responses):
+        self.responses = list(responses)
+        self.calls = []
+
+    async def post(self, url, **kwargs):
+        self.calls.append((url, kwargs.get("params") or {}))
+        if not self.responses:
+            raise AssertionError("unexpected extra upstream call")
+        return self.responses.pop(0)
+
+    async def close(self):
+        pass
+
+
+def test_reduced_catalog_uses_usage_rpc_then_refetches_with_tier(make_client):
+    """目录只剩 Auto 时，jSf9Qc 先补层级，再带层级重拉 otAQ7b —— Ultra 的完整目录才会回来。"""
+    reduced = _catalog([AUTO], tier_attrs=[38], tier_caps=[82])
+    usage = SimpleNamespace(
+        status_code=200,
+        text=json.dumps([["wrb.fr", "jSf9Qc", json.dumps([3, [], False])]]),
+    )
+    full = _catalog(MENU, tier_attrs=[16, 17, 38], tier_caps=[2, 106])
+    transport = _SeqTransport([reduced, usage, full])
+    client = make_client(transport)
+    client._build_label = "boq_test"
+    client._fsid = "fsid"
+
+    snapshot = asyncio.run(client.probe_models())
+
+    assert snapshot["status"] == "ok"
+    assert (client.account_tier, client.account_tier_code) == ("ultra", 3)
+    assert "gemini-4-neon" in snapshot["models"]
+    assert len(transport.calls) == 3
+    assert transport.calls[1][1].get("rpcids") == "jSf9Qc"
+    assert transport.calls[2][1].get("rpcids") == "otAQ7b"

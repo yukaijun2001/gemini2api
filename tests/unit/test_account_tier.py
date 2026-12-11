@@ -167,3 +167,35 @@ def test_catalog_request_carries_bl_and_fsid():
     assert kwargs["params"]["f.sid"] == "fsid-123"
     assert kwargs["headers"]["x-goog-ext-73010989-jspb"] == "[]"
     assert kwargs["headers"]["x-goog-ext-525001261-jspb"].startswith("[1,")
+
+
+def test_usage_rpc_resolves_tier_without_the_model_catalog(monkeypatch):
+    """jSf9Qc 先探出层级，下一轮 otAQ7b 目录才会带层级回到完整列表。"""
+    import asyncio
+
+    client = gc.GeminiWebClient(psid="p", psidts="t")
+    client._session_token = "token"
+    calls = []
+
+    async def fake_batch(rpc_id, payload_str, source_path="/app"):
+        calls.append((rpc_id, payload_str, source_path))
+        return '[["wrb.fr","jSf9Qc","[3]"]]'
+
+    monkeypatch.setattr(client, "_batchexecute", fake_batch)
+    assert asyncio.run(client._fetch_usage_tier()) is True
+    assert calls == [("jSf9Qc", "[]", "/usage")]
+    assert (client.account_tier, client.account_tier_code) == ("ultra", 3)
+
+
+def test_catalog_header_carries_the_resolved_tier():
+    client = gc.GeminiWebClient(psid="p", psidts="t")
+    client._account_tier_code = 3
+    header = json.loads(client._catalog_model_header())
+    assert header[11] == 3
+    assert header[12] is None
+
+    client._account_tier_code = 1
+    client._enterprise_tier = 2
+    header = json.loads(client._catalog_model_header())
+    assert header[11] is None
+    assert header[12] == 2

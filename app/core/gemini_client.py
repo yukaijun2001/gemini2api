@@ -2534,6 +2534,8 @@ class GeminiWebClient:
     _model_probe_attempt: _ModelProbeAttempt | None = None
     _model_probe_last_success: str | None = None
     _model_probe_closed = False
+    # jSf9Qc 用量 RPC 探测账号层级是否已经成功过（成功一次后不再重复）
+    _usage_tier_attempted = False
 
     def __init__(self, psid: str | None = None, psidts: str | None = None, proxy: str = ""):
         self._psid = psid or settings.gemini_psid
@@ -2543,6 +2545,7 @@ class GeminiWebClient:
         self._account_tier = ""
         self._account_tier_code = 0
         self._enterprise_tier = 0
+        self._usage_tier_attempted = False
         self._api_key = ""
         self._server_token = ""
         self._language = "en"
@@ -2596,6 +2599,7 @@ class GeminiWebClient:
         self._reported_ids: dict[str, str] | None = None
         # 真实名字 → (网页名字, 定位说明)，给 /v1beta/models 的 description 用
         self._model_notes: dict[str, tuple] = {}
+        self._usage_tier_attempted = False
 
     def _make_http_session(self, **kwargs):
         """Build an account HTTP session; keep proxy credentials out of the URL."""
@@ -2637,10 +2641,21 @@ class GeminiWebClient:
         Ultra / Pro 账号才会返回 4 Hydrogen / 4 Neon / 4 Carbon 等完整目录。槽位必须与网页端
         一致（29 槽，第 27 槽时区，第 28 槽 [1]），少槽会让谷歌回精简目录。
         """
+        enterprise = self._enterprise_tier
+        tier = self._account_tier_code
+        if enterprise and tier not in (3, 6):
+            tier_slot, enterprise_slot = None, enterprise
+        else:
+            tier_slot, enterprise_slot = (tier or None), None
         header = [
             1, None, None, None, None, None, "en", None,
             [4, 33, 22, 5, 6, 8, 16, 19, 20, 38],
-            None, None, None, None, None, None, None,
+            None, None,
+            # 第 11/12 槽：账号层级 / 企业层级。模型目录 RPC 没带层级时，
+            # Ultra 账号会被降级成只回 Auto（用量 RPC jSf9Qc 先探测出层级后补上）。
+            tier_slot,
+            enterprise_slot,
+            None, None, None,
             self._session_uuid, [self._build_label or ""],
             None, None, None, None, None, None, None, None, None,
             _host_timezone(), [1],
@@ -3057,6 +3072,8 @@ class GeminiWebClient:
         打回登录页时照旧先试一次轮换（见 _rotation_futile）。
         """
         self._session_token = token
+        # 新会话可能换了账号/订阅：层级要重新用 jSf9Qc 探。
+        self._usage_tier_attempted = False
         self._push_id = _extract_push_id(body)
         self._note_email(body)
         build = _CFB2H_RE.search(body)
@@ -3281,6 +3298,15 @@ class GeminiWebClient:
             if last is not None and (last is not previous or time.monotonic() - last.completed_at < max_age):
                 return last.ok
             ok = await self._fetch_model_catalog()
+            # 目录只剩 Auto / 一项、层级也未知时，先用用量 RPC 补出层级，再请求一次目录。
+            # 目录完整或已有层级时不会多发这个 RPC。
+            if (ok and self._account_tier_code == 0
+                    and getattr(self, "_last_catalog_reduced", False)
+                    and self._build_label and self._fsid
+                    and not self._usage_tier_attempted):
+                if await self._fetch_usage_tier():
+                    refreshed = await self._fetch_model_catalog()
+                    ok = bool(refreshed) or ok
             if ok is None:
                 return False  # 等待期间会话已经变了，不把旧会话的结果记到新会话上
             now = datetime.now(timezone.utc).isoformat()
@@ -3356,7 +3382,51 @@ class GeminiWebClient:
             logger.warning("Heartbeat error: %s", type(e).__name__)
             return False
 
-    async def _batchexecute(self, rpc_id: str, payload_str: str) -> str | None:
+    async def _fetch_usage_tier(self) -> bool:
+        """调 jSf9Qc 用量 RPC 读出账号层级（1 free / 2 pro / 3 ultra / 4 plus / 6 ultra）。
+
+        `otAQ7b` 模型目录在没带层级时会只回 Auto（Ultra 账号尤甚），而层级又只能从
+        目录的 payload[16]/[17] 推 —— 死循环。用量 RPC 不需要模型目录，先拿到层级，
+        下一轮目录请求把层级写进 `x-goog-ext-525001261-jspb` 的第 11 槽，完整目录才会回来。
+        失败时保持原层级不变（绝不默认 free）。
+        """
+        if not self._session_token:
+            return False
+        raw = await self._batchexecute("jSf9Qc", "[]", source_path="/usage")
+        if not raw:
+            return False
+        try:
+            for line in raw.strip().split("\n"):
+                line = line.strip()
+                if not line.startswith("[["):
+                    continue
+                outer = json.loads(line)
+                for item in outer:
+                    if not (isinstance(item, list) and len(item) >= 3
+                            and item[0] == "wrb.fr" and item[1] in ("jSf9Qc", None)):
+                        continue
+                    body_raw = item[2]
+                    if not isinstance(body_raw, str) or not body_raw:
+                        continue
+                    body = json.loads(body_raw)
+                    if not (isinstance(body, list) and body and
+                            isinstance(body[0], (int, float)) and not isinstance(body[0], bool)):
+                        continue
+                    code = int(body[0])
+                    self._account_tier_code = code
+                    self._account_tier = {
+                        1: "free", 2: "pro", 3: "ultra", 4: "plus", 6: "ultra",
+                    }.get(code, "unknown")
+                    self._usage_tier_attempted = True
+                    logger.info("Usage tier resolved: tier=%s code=%s",
+                                self._account_tier, code)
+                    return True
+        except (ValueError, TypeError) as exc:
+            logger.debug("Usage tier parse skipped: %s", exc)
+        return False
+
+    async def _batchexecute(self, rpc_id: str, payload_str: str,
+                            source_path: str = "/app") -> str | None:
         """通用 batchexecute 调用，复用心跳的 URL params + headers 模板。
         成功返回响应文本，失败返回 None。payload_str 是已 json.dumps 的内层 payload。
         """
@@ -3371,7 +3441,7 @@ class GeminiWebClient:
             form_data = {"f.req": req_data, "at": self._session_token}
             params = {
                 "rpcids": rpc_id,
-                "source-path": "/app",
+                "source-path": source_path,
             }
             if self._build_label:
                 params["bl"] = self._build_label
@@ -3807,6 +3877,7 @@ class GeminiWebClient:
                     for m in models_list:
                         if isinstance(m, list) and m and isinstance(m[0], str):
                             discovered.append(m)
+                    self._last_catalog_reduced = len(discovered) <= 1
                     if len(discovered) <= 1:
                         tier, code, _ = _parse_account_tier(body)
                         attrs = body[16] if len(body) > 16 and isinstance(body[16], list) else None
@@ -3825,7 +3896,10 @@ class GeminiWebClient:
                             full, bool(self._build_label), bool(self._fsid),
                         )
                     if self._apply_heartbeat_entries(discovered):
-                        self._adopt_account_tier(body)
+                        tier, code, _ = _parse_account_tier(body)
+                        # 用量 RPC 已经给出层级时，目录里的“无法判断”（code=0）不能把它覆盖掉。
+                        if code or not self._account_tier_code or not self._usage_tier_attempted:
+                            self._adopt_account_tier(body)
                         return True
         except Exception as e:
             logger.debug(f"Model parse from status skipped: {e}")
