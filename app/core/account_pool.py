@@ -523,12 +523,34 @@ class AccountPool:
         client.conversation_observer = _managed_chat_recorder(account.id)
         await client.initialize(**({"cookies": cookies} if cookies is not None else {}))
         account.client = client
+        label_changed = self._sync_email_label(account)
         if client.is_healthy:
             account.status = AccountStatus.ACTIVE
             logger.info(f"Account {account.id} ({account.label}) initialized")
         else:
             account.status = AccountStatus.EXPIRED
             logger.warning(f"Account {account.id} ({account.label}) failed to initialize")
+        if label_changed and any(a is account for a in self._accounts):
+            # 启动时从 accounts.json 载入的老账号：把自动探测到的邮箱写回文件。
+            # 新账号此时还没 append（由 add_account 统一落盘），不会走到这里。
+            try:
+                self._save_to_file()
+            except Exception as e:
+                logger.warning(
+                    f"Account {account.id}: could not persist the detected email label: {e}"
+                )
+
+    def _sync_email_label(self, account: Account) -> bool:
+        """标签留空 / 仍是默认账号 id 时，用首页探测到的 Gemini 登录邮箱自动补上。
+
+        用户手动填过标签的绝不覆盖。返回是否真的改了标签。
+        """
+        email = getattr(account.client, "email", "")
+        email = email.strip() if isinstance(email, str) else ""
+        if not email or (account.label and account.label != account.id):
+            return False
+        account.label = email
+        return True
 
     def _find_available(self, exclude: set | None = None, only: set | None = None) -> Account | None:
         """在已持有 self._cond 锁的前提下，挑一个未满载的 ACTIVE 账号；没有则返回 None。
@@ -1189,6 +1211,14 @@ class AccountPool:
                     if result["valid"]:
                         account.status = AccountStatus.ACTIVE
                         account.consecutive_failures = 0
+                        if self._sync_email_label(account):
+                            try:
+                                self._save_to_file()
+                            except Exception as e:
+                                logger.warning(
+                                    f"Account {account.id}: could not persist the detected "
+                                    f"email label: {e}"
+                                )
                     else:
                         account.consecutive_failures += 1
                         if account.consecutive_failures >= 3:

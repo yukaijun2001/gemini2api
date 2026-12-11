@@ -34,7 +34,8 @@
         <div class="modal-body">
             <div class="form-group">
                 <label for="add-label" data-i18n="accounts.labelName">标签名称</label>
-                <input type="text" id="add-label" class="form-control" data-i18n-placeholder="accounts.labelPlaceholder" placeholder="例如: 主账号">
+                <input type="text" id="add-label" class="form-control" data-i18n-placeholder="accounts.labelPlaceholder" placeholder="留空自动使用 Gemini 邮箱">
+                <span class="form-hint" data-i18n="accounts.labelAutoHint">留空时自动探测该账号的 Gemini 登录邮箱作为标签；手动填写则优先使用手填内容。</span>
             </div>
             <!-- 谷歌 11-20 改版：只有 PSID / PSIDTS 只能以访客身份打开 Gemini，要整段 Cookie（含 OSID） -->
             <div class="form-group">

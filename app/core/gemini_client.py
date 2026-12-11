@@ -2363,6 +2363,30 @@ def _save_models_cache(models: list[str]):
 # 文件上传需要的 push_id；从 Gemini 页面 body 提取，抓不到用兜底值
 _DEFAULT_PUSH_ID = "feeds/mcudyrk2a4khkz"
 
+# Gemini 首页 /app 的登录账号邮箱。键名来自页面内嵌配置（oPEP7c），
+# 参考实现同样用它取当前登录邮箱；访客页面没有这个键。
+_EMAIL_PATTERNS = (
+    re.compile(r'"oPEP7c":"([^"]+)"'),
+    re.compile(r'\\"oPEP7c\\":\\"([^"\\]+)\\"'),
+)
+
+
+def _extract_email(body: str) -> str:
+    """从 Gemini 页面 HTML 提取当前登录邮箱；抓不到返回空串。"""
+    for pattern in _EMAIL_PATTERNS:
+        match = pattern.search(body)
+        if not match:
+            continue
+        raw = match.group(1)
+        try:
+            email = json.loads(f'"{raw}"')
+        except (TypeError, ValueError):
+            email = raw
+        email = html.unescape(email).strip()
+        if "@" in email and len(email) <= 254:
+            return email
+    return ""
+
 
 def _extract_push_id(body: str) -> str:
     """从 Gemini 页面 HTML 里提取 push_id（上传文件用）。
@@ -2397,6 +2421,8 @@ class GeminiWebClient:
     _browser_pushes_in_flight = 0
     # 账号级出口代理（规范化后的 URL）。测试替身用 __new__ 绕过 __init__ 时按空串处理。
     _proxy = ""
+    # 当前登录邮箱（首页 oPEP7c）。测试替身用 __new__ 绕过 __init__ 时按空串处理。
+    _email = ""
     # 「本服务新建了一个上游会话」的记录回调，由 AccountPool._init_account_client 装上（它手里
     # 才有 account id）。None = 不记（独立使用 client 的脚本、测试替身）。见 _note_new_conversation。
     conversation_observer = None
@@ -2412,6 +2438,7 @@ class GeminiWebClient:
         self._psid = psid or settings.gemini_psid
         self._psidts = psidts or settings.gemini_psidts
         self._proxy = (proxy or "").strip()
+        self._email = ""
         self._session_uuid: str = str(uuid.uuid4()).upper()
         self._session_token: str = ""
         self._push_id: str = ""
@@ -2469,6 +2496,17 @@ class GeminiWebClient:
         if proxy_auth is not None:
             kwargs["proxy_auth"] = proxy_auth
         return AsyncSession(**kwargs)
+
+    @property
+    def email(self) -> str:
+        """当前登录邮箱；还没初始化 / 访客会话 / 页面没给 oPEP7c 时为空串。"""
+        return self._email
+
+    def _note_email(self, body: str) -> None:
+        """页面里带了 oPEP7c 就记下当前登录邮箱；抓不到保持原值。"""
+        email = _extract_email(body)
+        if email:
+            self._email = email
 
     async def initialize(self, cookies: list[StoredCookie] | None = None):
         """cookies：添加账号时带来的整套 Cookie（POST /admin/accounts，v1.6.55 规格 C1；已由 admin 接口
@@ -2776,6 +2814,8 @@ class GeminiWebClient:
                 final_url = _response_url(resp)
                 # 登录页守卫：谷歌登录页里同样有 SNlM0e，绝不能当成登录态的 token 采纳
                 signin = _is_google_signin_page(body, final_url)
+                if not signin:
+                    self._note_email(body)
                 token_match = None if signin else re.search(r'"SNlM0e":"([^"]+)"', body)
 
                 redirected = False
@@ -2849,6 +2889,7 @@ class GeminiWebClient:
         """
         self._session_token = token
         self._push_id = _extract_push_id(body)
+        self._note_email(body)
         self._auth_expired = False
         self._auth_error = ""
         self._rotation_rejected_for = None
@@ -2907,18 +2948,24 @@ class GeminiWebClient:
             self._clear_session_cookies()
             resp = await self._http.get(GOOGLE_HOME_URL, cookies=cookies, headers=headers)
             self._cookie_jar.update_from_response(resp)
+            if not _is_google_signin_page(resp.text, _response_url(resp)):
+                self._note_email(resp.text)
 
             await apply_jitter("navigation")
             self._clear_session_cookies()
             cookies = self._get_cookies(GEMINI_HOME_URL)
             resp = await self._http.get(GEMINI_HOME_URL, cookies=cookies, headers=headers)
             self._cookie_jar.update_from_response(resp)
+            if not _is_google_signin_page(resp.text, _response_url(resp)):
+                self._note_email(resp.text)
 
             await apply_jitter("navigation")
             self._clear_session_cookies()
             cookies = self._get_cookies(GEMINI_APP_EN_URL)
             resp = await self._http.get(GEMINI_APP_EN_URL, cookies=cookies, headers=headers)
             self._cookie_jar.update_from_response(resp)
+            if not _is_google_signin_page(resp.text, _response_url(resp)):
+                self._note_email(resp.text)
 
             if resp.status_code != 200:
                 msg = f"Gemini returned HTTP {resp.status_code}"

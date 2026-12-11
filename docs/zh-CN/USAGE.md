@@ -68,7 +68,7 @@ http://服务器IP:5918
 点击"添加账号"按钮，填入以下信息：
 - **整段 Cookie（推荐）**：从 `gemini.google.com` 请求头复制的完整 `Cookie`，需包含 `__Secure-1PSID` / `__Secure-1PSIDTS` / `OSID` 等
 - **代理出口（可选）**：该账号访问 Gemini 时使用的 HTTP / HTTPS / SOCKS4 / SOCKS5 / SOCKS5H 代理。支持 `host:port`、`user:pass@host:port`、`host:port:user:pass`、IPv6 等常见格式；留空使用服务器默认出口。面板只显示 `user:***@host:port`，不会明文回显密码
-- **标签**：账号描述（可选）
+- **标签**：留空时自动探测该账号的 Gemini 登录邮箱作为标签；手动填写则优先使用手填内容
 
 #### 更新 Cookie
 

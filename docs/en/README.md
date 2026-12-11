@@ -161,6 +161,7 @@ Level parameters per protocol (**no level specified → default level**; a reque
 - Top-right control bar: language switch, theme toggle, service restart, logout
 - Dashboard: real-time uptime counter, system info (version/Python/OS/memory/CPU/PID/mode), config management, account status overview, available models list
 - Account management: add accounts (paste the whole Cookie header directly) / delete accounts, edit labels online, update individual cookies, health checks
+- **Automatic email label**: when adding an account or importing from the extension, leave the label empty and the account's Gemini sign-in email (homepage `oPEP7c`) is detected and used as the label; a manually entered label takes precedence.
 - **Per-account proxy exit**: set an HTTP / HTTPS / SOCKS4 / SOCKS5 / SOCKS5H proxy when adding an account or importing from the extension. Common exports such as `host:port`, `user:pass@host:port`, `host:port:user:pass`, and IPv6 are accepted; leave it empty to use the server default. The panel only shows `user:***@host:port` and never echoes the proxy password.
 - **Settings page**: visual runtime config management (performance, rate limiting, health checks, account management), changes take effect immediately
 - **Model mapping**: map request model names to actual models (e.g., gpt-4o → gemini-2.5-pro)
