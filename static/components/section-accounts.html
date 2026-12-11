@@ -212,3 +212,33 @@
         </div>
     </div>
 </div>
+
+<!-- Edit Proxy Modal -->
+<div id="editProxyModal" class="modal" role="dialog" aria-modal="true" aria-labelledby="editProxyTitle">
+    <div class="modal-content">
+        <div class="modal-header">
+            <h3 id="editProxyTitle" data-i18n="accounts.editProxy">编辑代理</h3>
+            <button class="modal-close" aria-label="Close">
+                <i class="fas fa-times"></i>
+            </button>
+        </div>
+        <div class="modal-body">
+            <p class="form-hint" id="edit-proxy-current"></p>
+            <div class="form-group">
+                <label for="edit-proxy-input" data-i18n="accounts.proxyLabel">代理出口（可选）</label>
+                <input type="text" id="edit-proxy-input" class="form-control" autocomplete="off" spellcheck="false"
+                       data-i18n-placeholder="accounts.proxyPlaceholder"
+                       placeholder="http://user:pass@host:port / socks5://... / host:port:user:pass">
+                <span class="form-hint" data-i18n="accounts.editProxyHint">留空保持不变；填写新代理会替换当前代理。</span>
+            </div>
+            <label class="checkbox-row">
+                <input type="checkbox" id="edit-proxy-clear">
+                <span data-i18n="accounts.clearProxy">清除代理，改回服务器默认出口</span>
+            </label>
+        </div>
+        <div class="modal-footer">
+            <button class="btn btn-secondary modal-cancel" data-i18n="confirm.cancel">取消</button>
+            <button class="btn btn-primary" id="confirmEditProxy" data-i18n="accounts.confirmSave">保存</button>
+        </div>
+    </div>
+</div>

@@ -1156,6 +1156,36 @@ class AccountPool:
             return account
         return None
 
+    async def update_account_proxy(self, account_id: str, proxy: str) -> Account | None:
+        """在线改某个账号的出口代理：重建该账号的 HTTP 会话并原子写回 accounts.json。
+
+        账号不存在返回 None；代理不合法由调用方先 normalize_proxy（这里也再兜一次）。
+        写盘失败时把内存里的代理退回原值，并把旧代理重新装回 client，避免「面板上改了、
+        重启又回去」的半截状态。
+        """
+        account = self._get_account(account_id)
+        if account is None:
+            return None
+        normalized = normalize_proxy(proxy)
+        if normalized == account.proxy:
+            return account
+        old_proxy = account.proxy
+        account.proxy = normalized
+        try:
+            if account.client is not None:
+                await account.client.set_proxy(normalized)
+            self._save_to_file()
+        except Exception:
+            account.proxy = old_proxy
+            if account.client is not None:
+                try:
+                    await account.client.set_proxy(old_proxy)
+                except Exception:
+                    pass
+            raise
+        logger.info(f"Account {account_id}: proxy updated")
+        return account
+
     def persist_account_cookies(self, account_id: str, psid: str, psidts: str) -> bool:
         """把面板换上的新 cookie 回写到 accounts.json（只碰凭据字段，不碰账号状态）。
 

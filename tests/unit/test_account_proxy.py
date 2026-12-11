@@ -207,3 +207,74 @@ def test_account_pool_passes_the_account_proxy_to_the_client(monkeypatch):
     asyncio.run(AccountPool()._init_account_client(account))
 
     assert captured["proxy"] == "http://user:pass@host:8080"
+
+
+def _patch_proxy(gem_client, account_id="account-0", proxy=None):
+    return gem_client.patch(
+        f"/admin/accounts/{account_id}/proxy",
+        json={"proxy": proxy},
+        headers={**AUTH, **PANEL_ORIGIN},
+    )
+
+
+def test_update_account_proxy_normalizes_and_persists(gem_client, pool):
+    assert _post(gem_client, {"cookie_header": _cookie_header()}).status_code == 200
+
+    r = _patch_proxy(gem_client, proxy="host:8080:user:pass")
+
+    assert r.status_code == 200, r.text
+    assert r.json()["account"]["proxy"] == "http://user:***@host:8080"
+    assert ap.account_pool.accounts[0].proxy == "http://user:pass@host:8080"
+    assert pool.saved()[0]["proxy"] == "http://user:pass@host:8080"
+
+
+def test_update_account_proxy_can_clear_it(gem_client, pool):
+    assert _post(gem_client, {
+        "cookie_header": _cookie_header(),
+        "proxy": "http://user:pass@host:8080",
+    }).status_code == 200
+
+    r = _patch_proxy(gem_client, proxy="")
+
+    assert r.status_code == 200, r.text
+    assert ap.account_pool.accounts[0].proxy == ""
+    assert "proxy" not in pool.saved()[0]
+
+
+def test_update_account_proxy_rejects_invalid_values(gem_client, pool):
+    assert _post(gem_client, {"cookie_header": _cookie_header()}).status_code == 200
+
+    r = _patch_proxy(gem_client, proxy="ftp://host:8080")
+
+    assert r.status_code == 400, r.text
+    assert r.json()["error"]["type"] == "invalid_request_error"
+    assert ap.account_pool.accounts[0].proxy == ""
+
+
+def test_update_account_proxy_returns_404_for_unknown_account(gem_client, pool):
+    r = _patch_proxy(gem_client, account_id="ghost", proxy="host:8080")
+
+    assert r.status_code == 404, r.text
+    assert r.json()["error"]["type"] == "not_found"
+
+
+def test_set_proxy_rebuilds_the_http_session(monkeypatch):
+    from app.core import gemini_client as gc
+
+    captured = []
+
+    class _Session:
+        def __init__(self, **kwargs):
+            captured.append(kwargs)
+
+        async def close(self):
+            return None
+
+    monkeypatch.setattr(gc, "AsyncSession", _Session)
+    client = gc.GeminiWebClient(psid="p", psidts="t", proxy="http://old:8080")
+
+    asyncio.run(client.set_proxy("http://user:pass@new:8080"))
+
+    assert client._proxy == "http://user:pass@new:8080"
+    assert captured[-1]["proxy"] == "http://new:8080"
+    assert captured[-1]["proxy_auth"] == ("user", "pass")

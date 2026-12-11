@@ -948,6 +948,35 @@ curl -X PATCH http://localhost:5918/admin/accounts/account-0 \
 
 Atomically persisted to `accounts.json` and reflected immediately in `GET /admin/status` and `GET /admin/accounts`; only updates the label without touching credentials, account status, or keep-alive mode.
 
+### PATCH /admin/accounts/{id}/proxy
+
+Change an account's egress proxy without re-login or replacing its cookies.
+
+**Request:**
+```bash
+curl -X PATCH http://localhost:5918/admin/accounts/account-0/proxy \
+  -H "Content-Type: application/json" \
+  -H "Authorization: Bearer sk-your-api-key" \
+  -d '{"proxy": "socks5://user:pass@host:1080"}'
+```
+
+- Request body: `{"proxy": "..."}` accepts the same formats as account creation; an empty string clears the proxy and restores the server default exit.
+- Invalid proxies return 400 (`"type": "invalid_request_error"`); unknown accounts return 404 (`"type": "not_found"`).
+- The new proxy applies to subsequent Gemini requests; requests already in flight may still use the old session.
+- The proxy is atomically persisted to `accounts.json`; the response contains a masked `user:***@host:port`.
+
+**Response:**
+```json
+{
+  "status": "ok",
+  "account": {
+    "id": "account-0",
+    "label": "Primary Account",
+    "proxy": "socks5://user:***@host:1080"
+  }
+}
+```
+
 ### DELETE /admin/accounts/{id}
 
 Remove an account.

@@ -31,7 +31,7 @@ from app.core.fingerprint.cookie_jar import (
     cookies_from_header,
 )
 from app.core.model_breaker import model_breaker
-from app.utils.proxy import normalize_proxy
+from app.utils.proxy import mask_proxy, normalize_proxy
 
 logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/admin", tags=["Admin"])
@@ -473,6 +473,43 @@ async def update_account_label(account_id: str, req: Optional[UpdateLabelRequest
             content={"error": {"message": f"Account {account_id} not found", "type": "not_found"}},
         )
     return {"status": "ok", "account": {"id": account.id, "label": account.label}}
+
+
+class UpdateProxyRequest(BaseModel):
+    # 空字符串 / 缺省 = 清除代理，改回服务器默认出口
+    proxy: Optional[str] = None
+
+
+@router.patch("/accounts/{account_id}/proxy")
+async def update_account_proxy(account_id: str, req: Optional[UpdateProxyRequest] = None):
+    """在线修改某个账号的出口代理（只动 proxy，不碰 Cookie / 标签 / 保活方式）。"""
+    try:
+        proxy = normalize_proxy(req.proxy if req is not None else None)
+    except ValueError as e:
+        return _invalid_request(f"Invalid proxy: {e}")
+    try:
+        account = await account_pool.update_account_proxy(account_id, proxy)
+    except Exception as e:
+        values = [v for a in account_pool.accounts for v in (a.psid, a.psidts)]
+        detail = _without_cookie_values(str(e), values)
+        logger.error(f"Account {account_id}: could not save the new proxy: {detail}")
+        return JSONResponse(
+            status_code=500,
+            content={"error": {"message": f"Could not save accounts file: {detail}", "type": "persist_error"}},
+        )
+    if account is None:
+        return JSONResponse(
+            status_code=404,
+            content={"error": {"message": f"Account {account_id} not found", "type": "not_found"}},
+        )
+    return {
+        "status": "ok",
+        "account": {
+            "id": account.id,
+            "label": account.label,
+            "proxy": mask_proxy(account.proxy),
+        },
+    }
 
 
 @router.delete("/accounts/{account_id}")

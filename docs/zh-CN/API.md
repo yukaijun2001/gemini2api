@@ -1037,6 +1037,35 @@ curl -X PATCH http://localhost:5918/admin/accounts/account-0 \
 
 只更新账号标签，不改动凭据、账号状态或保活方式；标签会原子写回 `accounts.json`，并在 `GET /admin/status` 与 `GET /admin/accounts` 中立即反映。
 
+### PATCH /admin/accounts/{id}/proxy
+
+修改指定账号的出口代理（不重新登录、不换 Cookie）。
+
+**请求**：
+```bash
+curl -X PATCH http://localhost:5918/admin/accounts/account-0/proxy \
+  -H "Content-Type: application/json" \
+  -H "Authorization: Bearer sk-你的API密钥" \
+  -d '{"proxy": "socks5://user:pass@host:1080"}'
+```
+
+- 请求体：`{"proxy": "..."}`，支持与添加账号相同的代理格式；传空字符串表示清除代理、改回服务器默认出口。
+- 非法代理返回 400（`"type": "invalid_request_error"`），账号不存在返回 404（`"type": "not_found"`）。
+- 修改后该账号后续的 Gemini 请求立即走新代理；已经在途的请求可能仍跑在旧会话上。
+- 代理会原子写回 `accounts.json`，响应里的 `proxy` 是脱敏后的 `user:***@host:port`。
+
+**响应**：
+```json
+{
+  "status": "ok",
+  "account": {
+    "id": "account-0",
+    "label": "主账号",
+    "proxy": "socks5://user:***@host:1080"
+  }
+}
+```
+
 ### DELETE /admin/accounts/{id}
 
 删除指定账号。

@@ -619,6 +619,9 @@ async function loadAccounts() {
                     <button class="btn btn-sm btn-outline acc-edit-label-btn" data-account-id="${idEsc}" data-account-label="${labelEsc}">
                         <i class="fas fa-pen"></i> ${escapeHtml(t('accounts.editLabel'))}
                     </button>
+                    <button class="btn btn-sm btn-outline acc-proxy-btn" data-account-id="${idEsc}" data-account-proxy="${escapeAttr(account.proxy || '')}">
+                        <i class="fas fa-globe"></i> ${escapeHtml(t('accounts.editProxy'))}
+                    </button>
                     <button class="btn btn-sm btn-danger acc-remove-btn" data-account-id="${idEsc}">
                         <i class="fas fa-trash"></i> ${t('accounts.delete')}
                     </button>
@@ -639,6 +642,9 @@ async function loadAccounts() {
         });
         container.querySelectorAll('.acc-edit-label-btn').forEach(btn => {
             btn.addEventListener('click', () => openEditLabelModal(btn.dataset.accountId, btn.dataset.accountLabel || ''));
+        });
+        container.querySelectorAll('.acc-proxy-btn').forEach(btn => {
+            btn.addEventListener('click', () => openEditProxyModal(btn.dataset.accountId, btn.dataset.accountProxy || ''));
         });
         container.querySelectorAll('.acc-remove-btn').forEach(btn => {
             btn.addEventListener('click', () => removeAccount(btn.dataset.accountId));
@@ -1023,6 +1029,78 @@ async function submitEditLabel() {
         await loadDashboard();
     } catch (error) {
         showToast(`${t('accounts.labelUpdateFailed')}: ${error.message}`, 'error');
+    } finally {
+        if (button) {
+            button.disabled = false;
+            button.classList?.remove('is-loading');
+            button.removeAttribute?.('aria-busy');
+        }
+    }
+}
+
+// ============================================================================
+// Edit Proxy Modal
+// ============================================================================
+
+let editProxyAccountId = null;
+
+function openEditProxyModal(accountId, maskedProxy) {
+    editProxyAccountId = accountId;
+    const modal = document.getElementById('editProxyModal');
+    const current = document.getElementById('edit-proxy-current');
+    const input = document.getElementById('edit-proxy-input');
+    const clear = document.getElementById('edit-proxy-clear');
+    if (current) {
+        current.textContent = maskedProxy
+            ? `${t('accounts.currentProxy')}: ${maskedProxy}`
+            : t('accounts.noProxy');
+    }
+    if (input) input.value = '';
+    if (clear) {
+        clear.checked = false;
+        clear.disabled = !maskedProxy;
+    }
+    if (modal) modal.classList.add('active');
+    if (input) input.focus();
+}
+
+function closeEditProxyModal() {
+    const modal = document.getElementById('editProxyModal');
+    if (modal) {
+        modal.classList.remove('active');
+        const input = document.getElementById('edit-proxy-input');
+        if (input) input.value = '';
+        const clear = document.getElementById('edit-proxy-clear');
+        if (clear) clear.checked = false;
+    }
+    editProxyAccountId = null;
+}
+
+async function submitEditProxy() {
+    if (!editProxyAccountId) return;
+    const input = document.getElementById('edit-proxy-input');
+    const clear = document.getElementById('edit-proxy-clear');
+    const clearing = !!clear?.checked;
+    const proxy = clearing ? '' : (input?.value.trim() || '');
+    if (!clearing && !proxy) {
+        showToast(t('accounts.proxyNoChange'), 'info');
+        return;
+    }
+
+    const button = document.getElementById('confirmEditProxy');
+    if (button) {
+        button.disabled = true;
+        button.classList?.add('is-loading');
+        button.setAttribute?.('aria-busy', 'true');
+    }
+    try {
+        await apiCall('PATCH', `/admin/accounts/${editProxyAccountId}/proxy`, { proxy });
+        showToast(t('accounts.proxyUpdated'), 'success');
+        closeEditProxyModal();
+        await loadAccounts();
+        await loadDashboard();
+    } catch (error) {
+        showToast(`${t('accounts.proxyUpdateFailed')}: ${error.message}`, 'error');
     } finally {
         if (button) {
             button.disabled = false;
@@ -1780,6 +1858,42 @@ function initEventListeners() {
                 } else if (e.key === 'Escape') {
                     e.preventDefault();
                     closeEditLabelModal();
+                }
+            });
+        }
+    }
+
+    // Edit proxy modal
+    const editProxyModal = document.getElementById('editProxyModal');
+    if (editProxyModal) {
+        editProxyModal.querySelectorAll('.modal-close, .modal-cancel').forEach(btn => {
+            btn.addEventListener('click', closeEditProxyModal);
+        });
+        editProxyModal.addEventListener('click', (e) => {
+            if (e.target === editProxyModal) closeEditProxyModal();
+        });
+        const confirmEditProxyBtn = document.getElementById('confirmEditProxy');
+        if (confirmEditProxyBtn) {
+            confirmEditProxyBtn.addEventListener('click', submitEditProxy);
+        }
+        const editProxyInput = document.getElementById('edit-proxy-input');
+        const editProxyClear = document.getElementById('edit-proxy-clear');
+        if (editProxyInput && editProxyClear) {
+            editProxyInput.addEventListener('input', () => {
+                if (editProxyInput.value.trim()) editProxyClear.checked = false;
+            });
+            editProxyClear.addEventListener('change', () => {
+                if (editProxyClear.checked) editProxyInput.value = '';
+            });
+        }
+        if (editProxyInput) {
+            editProxyInput.addEventListener('keydown', (e) => {
+                if (e.key === 'Enter') {
+                    e.preventDefault();
+                    submitEditProxy();
+                } else if (e.key === 'Escape') {
+                    e.preventDefault();
+                    closeEditProxyModal();
                 }
             });
         }

@@ -374,6 +374,21 @@
     color: var(--text-tertiary);
 }
 
+.checkbox-row {
+    display: flex;
+    align-items: center;
+    gap: 0.5rem;
+    font-size: 0.875rem;
+    color: var(--text-secondary);
+    cursor: pointer;
+}
+
+.checkbox-row input {
+    inline-size: 1rem;
+    block-size: 1rem;
+    accent-color: var(--primary-color);
+}
+
 /* 响应式 */
 @media (max-width: 768px) {
     .accounts-grid {

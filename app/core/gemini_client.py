@@ -2502,6 +2502,27 @@ class GeminiWebClient:
         """当前登录邮箱；还没初始化 / 访客会话 / 页面没给 oPEP7c 时为空串。"""
         return self._email
 
+    async def set_proxy(self, proxy: str) -> None:
+        """切换账号出口代理并重建 HTTP 会话；Cookie 罐和登录态保持不变。
+
+        已经发出的请求可能仍跑在旧 session 上（关闭旧 session 会让它提前结束）；
+        新请求从下一次 _make_http_session 起走新代理。
+        """
+        new_proxy = (proxy or "").strip()
+        if new_proxy == self._proxy:
+            return
+        self._proxy = new_proxy
+        async with self._session_lock:
+            old = self._http
+            target = self._current_target or header_builder.get_impersonate_target()
+            self._http = self._make_http_session(impersonate=target, timeout=60)
+            self._current_target = target
+            if old is not None:
+                try:
+                    await old.close()
+                except Exception:
+                    pass
+
     def _note_email(self, body: str) -> None:
         """页面里带了 oPEP7c 就记下当前登录邮箱；抓不到保持原值。"""
         email = _extract_email(body)
