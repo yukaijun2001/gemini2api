@@ -258,8 +258,12 @@ def test_concurrent_writers_do_not_lose_updates(store, monkeypatch):
     [
         ({"X-Gemini2API-Keepalive": "gemini2api-plugin/1.3.0"}, "browser"),
         ({"x-gemini2api-keepalive": "gemini2api-plugin/1.3.0"}, "browser"),
-        # 头存在就算（值形如 gemini2api-plugin/1.3.0，但不按值判）
+        # 旧插件的值（形如 gemini2api-plugin/1.3.0）→ browser
         ({"X-Gemini2API-Keepalive": "anything"}, "browser"),
+        # 插件首次导入 / 手动救火显式要求交给服务端轮换
+        ({"X-Gemini2API-Keepalive": "server"}, "server"),
+        ({"x-gemini2api-keepalive": "Server"}, "server"),
+        ({"X-Gemini2API-Keepalive": "server-keepalive"}, "server"),
         # 兼容现有 v1.2.3 插件：不带新头，只能靠扩展发起请求时浏览器带上的 Origin
         ({"Origin": "chrome-extension://abcdefghijklmnopabcdefghijklmnop"}, "browser"),
         ({"origin": "chrome-extension://abcdefghijklmnopabcdefghijklmnop"}, "browser"),

@@ -627,6 +627,14 @@
       }
     }
   },
+  "logSyncServerKeepalive": {
+    "message": "능동 동기화 건너뜀: 계정 $1은 서버 측에서 유지됩니다. 정상일 때 확장 프로그램은 쿠키를 전송하지 않습니다",
+    "placeholders": {
+      "1": {
+        "content": "$1"
+      }
+    }
+  },
   "logSyncStatusFail": {
     "message": "능동 동기화: 중계 상태 조회 실패: $1",
     "placeholders": {

@@ -627,6 +627,14 @@
       }
     }
   },
+  "logSyncServerKeepalive": {
+    "message": "主动同步跳过：账号 $1 由服务端保活，正常时插件不主动推送 Cookie",
+    "placeholders": {
+      "1": {
+        "content": "$1"
+      }
+    }
+  },
   "logSyncStatusFail": {
     "message": "主动同步：查询中转站状态失败：$1",
     "placeholders": {

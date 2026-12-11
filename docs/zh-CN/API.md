@@ -1011,7 +1011,7 @@ curl -X POST http://localhost:5918/admin/accounts \
 
 > `full_cookie_set` 为布尔值：请求带了 `cookies` 或 `cookie_header` 时为 `true`，否则为 `false`。
 
-新添加的账号同样按请求来源记录 `keepalive_mode`（规则同 `PUT /admin/accounts/{id}/cookies`，面板「添加账号」和脚本添加的是 `server`）。删除账号不会清掉它那个 PSID 的记录，但用同一份 cookie 加回来时会按这次的来源重新记录。
+新添加的账号同样按请求来源记录 `keepalive_mode`（规则同 `PUT /admin/accounts/{id}/cookies`；面板「添加账号」、脚本，以及插件 1.4.4+ 的首次导入都是 `server`；旧插件是 `browser`）。删除账号不会清掉它那个 PSID 的记录，但用同一份 cookie 加回来时会按这次的来源重新记录。
 
 ### PATCH /admin/accounts/{id}
 
@@ -1186,7 +1186,8 @@ curl -X PUT http://localhost:5918/admin/accounts/account-0/cookies \
 
 | 请求来源 | `keepalive_mode` | 效果 |
 |------|------|------|
-| 带请求头 `X-Gemini2API-Keepalive`（浏览器保活插件 v1.3.0 起会带，值形如 `gemini2api-plugin/1.3.0`；仓库自带的 Playwright 续期边车带 `gemini2api-refresher`） | `browser` | 服务端不再对该账号调 RotateCookies，由浏览器轮换、插件推送 |
+| 带 `X-Gemini2API-Keepalive: server`（插件 1.4.4+ 首次导入 / 手动救火） | `server` | 服务端定时轮换；插件正常时不再主动推送 |
+| 带其它值的 `X-Gemini2API-Keepalive`（旧插件，值形如 `gemini2api-plugin/1.3.0`；仓库自带的 Playwright 续期边车带 `gemini2api-refresher`） | `browser` | 服务端不再对该账号调 RotateCookies，由浏览器轮换、插件推送 |
 | `Origin` 以 `chrome-extension://` 开头（兼容不带上述请求头的旧版插件） | `browser` | 同上 |
 | 其他（面板「更新 Cookie」、脚本 / curl） | `server` | 交回服务端定时轮换 |
 

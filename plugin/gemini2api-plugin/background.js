@@ -194,6 +194,8 @@ function syncSkipMessage(pick, psid) {
       return t("logSyncBoundMismatch", psid.slice(0, 10), pick.accountId);
     case "disabled":
       return t("logSyncDisabled", pick.accountId);
+    case "server-keepalive":
+      return t("logSyncServerKeepalive", pick.accountId);
     case "no-local-psid":
       return t("logSyncNoLocalCookie");
     case "ambiguous":

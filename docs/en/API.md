@@ -922,7 +922,7 @@ curl -X POST http://localhost:5918/admin/accounts \
 
 > `full_cookie_set` is `true` when `cookies` or `cookie_header` was provided, `false` otherwise.
 
-A newly added account also gets its `keepalive_mode` recorded from the request source (same rules as `PUT /admin/accounts/{id}/cookies`; accounts added through the panel's "Add Account" or by a script are `server`). Deleting an account does not clear the record for its PSID, but adding it back with the same cookies records it again from the new request.
+A newly added account also gets its `keepalive_mode` recorded from the request source (same rules as `PUT /admin/accounts/{id}/cookies`; the panel's "Add Account", scripts, and the first import from extension 1.4.4+ are `server`; legacy extensions are `browser`). Deleting an account does not clear the record for its PSID, but adding it back with the same cookies records it again from the new request.
 
 ### PATCH /admin/accounts/{id}
 
@@ -1069,7 +1069,8 @@ curl -X PUT http://localhost:5918/admin/accounts/account-0/cookies \
 
 | Request | `keepalive_mode` | Effect |
 |------|------|------|
-| Carries the `X-Gemini2API-Keepalive` header (sent by the browser keep-alive extension from v1.3.0, value like `gemini2api-plugin/1.3.0`; the bundled Playwright refresher sidecar sends `gemini2api-refresher`) | `browser` | The server stops calling RotateCookies for this account; the browser rotates and the extension pushes |
+| Carries `X-Gemini2API-Keepalive: server` (extension 1.4.4+ first import / manual rescue) | `server` | The server rotates on its schedule; the extension does not push while the account is healthy |
+| Carries any other `X-Gemini2API-Keepalive` value (legacy extension, value like `gemini2api-plugin/1.3.0`; the bundled Playwright refresher sidecar sends `gemini2api-refresher`) | `browser` | The server stops calling RotateCookies for this account; the browser rotates and the extension pushes |
 | `Origin` starts with `chrome-extension://` (older extension versions that do not send the header) | `browser` | Same as above |
 | Anything else (the panel's "Update Cookie", scripts / curl) | `server` | Handed back to the server's scheduled rotation |
 

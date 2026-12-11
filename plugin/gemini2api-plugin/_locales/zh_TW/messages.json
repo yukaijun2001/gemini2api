@@ -627,6 +627,14 @@
       }
     }
   },
+  "logSyncServerKeepalive": {
+    "message": "主動同步跳過：帳號 $1 由伺服器保活，正常時擴充功能不主動推送 Cookie",
+    "placeholders": {
+      "1": {
+        "content": "$1"
+      }
+    }
+  },
   "logSyncStatusFail": {
     "message": "主動同步：查詢中轉站狀態失敗：$1",
     "placeholders": {

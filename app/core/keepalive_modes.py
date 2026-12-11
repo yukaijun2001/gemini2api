@@ -50,6 +50,8 @@ DEFAULT_MODE = MODE_SERVER
 
 # 新版插件（v1.3.0 起）推 cookie 时带这个头，值形如 "gemini2api-plugin/1.3.0"。只看在不在。
 KEEPALIVE_HEADER = "X-Gemini2API-Keepalive"
+# 插件首次导入 / 手动救火时可以显式要求「交给服务端轮换」。值不是这两个的旧插件仍按 browser。
+KEEPALIVE_SERVER_VALUES = frozenset({"server", "server-keepalive"})
 # 现有 v1.2.3 插件不带上面的头，只能靠扩展发起请求时浏览器自动带上的 Origin 认出来。
 EXTENSION_ORIGIN_PREFIX = "chrome-extension://"
 
@@ -148,11 +150,15 @@ def set_mode(psid: Optional[str], mode: str, path: _PathLike = None) -> bool:
 def mode_from_headers(headers: Mapping[str, Any]) -> str:
     """按推 cookie 的请求来源判定保活方式（路由只在 reload 成功之后才用它写记录）。
 
-    - 带 ``X-Gemini2API-Keepalive`` 头（新插件 v1.3.0 起）→ browser；
+    - ``X-Gemini2API-Keepalive: server`` / ``server-keepalive`` → server（插件首次导入或
+      手动救火后交给服务端轮换）；
+    - 带其它值的 ``X-Gemini2API-Keepalive`` 头（新插件 v1.3.0 起）→ browser；
     - 否则 ``Origin`` 以 ``chrome-extension://`` 开头（兼容现有 v1.2.3 插件）→ browser；
     - 否则（面板手动「更新 Cookie」、脚本调用）→ server。
     """
     lowered = {str(k).lower(): str(v) for k, v in headers.items()}
+    if lowered.get(KEEPALIVE_HEADER.lower(), "").strip().lower() in KEEPALIVE_SERVER_VALUES:
+        return MODE_SERVER
     if KEEPALIVE_HEADER.lower() in lowered:
         return MODE_BROWSER
     if lowered.get("origin", "").strip().lower().startswith(EXTENSION_ORIGIN_PREFIX):

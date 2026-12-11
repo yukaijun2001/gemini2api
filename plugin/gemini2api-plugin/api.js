@@ -32,14 +32,17 @@ function authHeaders(apiKey) {
 // 插件身份请求头：gemini2api ≥ 1.6.44 看到它就把该账号标成「浏览器保活」、不再由服务端轮换
 // （避免两边各自换 PSIDTS 互相顶掉）；旧服务端会忽略这个头。
 const KEEPALIVE_HEADER = "X-Gemini2API-Keepalive";
+// 首次导入 / 手动救火后交给服务端轮换：服务端看到这个值会把账号记成 server。
+const KEEPALIVE_SERVER = "server";
 
 function keepaliveHeaderValue(version = chrome.runtime.getManifest().version) {
   return `gemini2api-plugin/${version}`;
 }
 
-/** 提交 cookie 用的请求头。 */
-function submitHeaders(apiKey) {
-  return { ...authHeaders(apiKey), [KEEPALIVE_HEADER]: keepaliveHeaderValue() };
+/** 提交 cookie 用的请求头。默认 server：插件只负责首次导入，后续轮换交给服务端。 */
+function submitHeaders(apiKey, mode = KEEPALIVE_SERVER) {
+  const value = mode === KEEPALIVE_SERVER ? KEEPALIVE_SERVER : keepaliveHeaderValue();
+  return { ...authHeaders(apiKey), [KEEPALIVE_HEADER]: value };
 }
 
 async function httpError(resp) {
@@ -92,7 +95,7 @@ async function submitCookies(cfg, accountId, psid, psidts, cookies = null) {
     try {
       const resp = await fetch(`${base}/admin/accounts/${encodeURIComponent(accountId)}/cookies`, {
         method: "PUT",
-        headers: submitHeaders(cfg.apiKey),
+        headers: submitHeaders(cfg.apiKey, KEEPALIVE_SERVER),
         body,
         redirect: "error",
       });
@@ -110,7 +113,7 @@ async function submitCookies(cfg, accountId, psid, psidts, cookies = null) {
   try {
     const resp = await fetch(`${base}/admin/reload-cookies`, {
       method: "POST",
-      headers: submitHeaders(cfg.apiKey),
+      headers: submitHeaders(cfg.apiKey, KEEPALIVE_SERVER),
       body,
       redirect: "error",
     });

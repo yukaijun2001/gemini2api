@@ -84,8 +84,9 @@ export function isAuthCookieChange(changeInfo) {
  *   - 账号状态正常 → 不推（bound-mismatch）。本浏览器很可能换登了别的谷歌账号，照推会把另一个
  *     账号的会话覆盖到中转站这个正常的账号上、原会话找不回来；真要替换由用户点「强制刷新提交」。
  * - 没绑定 → 用 isSameAccount 按 PSID 在 /admin/status 里找，唯一命中才推，多个命中不猜。
- * 已禁用的账号不推。返回 { account, reason, ... }，account 为 null 时 reason 说明为什么跳过：
- * bound-missing / disabled / bound-mismatch / no-local-psid / no-match / ambiguous。
+ * 已禁用的账号、以及由服务端保活且当前健康的账号不推。返回 { account, reason, ... }，
+ * account 为 null 时 reason 说明为什么跳过：bound-missing / disabled / bound-mismatch /
+ * server-keepalive / no-local-psid / no-match / ambiguous。
  */
 export function pickTarget(accounts, cfg, localPsid) {
   const list = Array.isArray(accounts) ? accounts.filter(Boolean) : [];
@@ -95,6 +96,9 @@ export function pickTarget(accounts, cfg, localPsid) {
     if (!account) return { account: null, reason: "bound-missing", accountId: boundId };
     if (account.status === "disabled") return { account: null, reason: "disabled", accountId: boundId };
     if (!localPsid) return { account: null, reason: "no-local-psid" };
+    if (account.keepalive_mode === "server" && !needsRefresh(account)) {
+      return { account: null, reason: "server-keepalive", accountId: boundId };
+    }
     const psidMatch = isSameAccount(localPsid, account.psid);
     if (!psidMatch && !needsRefresh(account)) return { account: null, reason: "bound-mismatch", accountId: boundId };
     return { account, reason: "bound", psidMatch };
@@ -105,6 +109,9 @@ export function pickTarget(accounts, cfg, localPsid) {
   if (matches.length > 1) return { account: null, reason: "ambiguous", candidates: matches.map((a) => a.id) };
   const [account] = matches;
   if (account.status === "disabled") return { account: null, reason: "disabled", accountId: account.id };
+  if (account.keepalive_mode === "server" && !needsRefresh(account)) {
+    return { account: null, reason: "server-keepalive", accountId: account.id };
+  }
   return { account, reason: "matched", psidMatch: true };
 }
 

@@ -627,6 +627,14 @@
       }
     }
   },
+  "logSyncServerKeepalive": {
+    "message": "Sync skipped: account $1 uses server-side keepalive; the extension does not push cookies while it is healthy",
+    "placeholders": {
+      "1": {
+        "content": "$1"
+      }
+    }
+  },
   "logSyncStatusFail": {
     "message": "Sync: relay status query failed: $1",
     "placeholders": {

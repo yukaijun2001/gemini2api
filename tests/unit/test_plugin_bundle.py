@@ -53,7 +53,7 @@ def test_plugin_bundle_contains_the_installable_extension(client, monkeypatch):
 
         manifest = json.loads(archive.read("manifest.json"))
         assert manifest["manifest_version"] == 3
-        assert manifest["version"] == "1.4.3"
+        assert manifest["version"] == "1.4.4"
         assert manifest["content_scripts"] == [{
             "matches": ["http://*/*", "https://*/*"],
             "js": ["panel-bridge.js"],

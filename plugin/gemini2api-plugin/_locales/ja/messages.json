@@ -627,6 +627,14 @@
       }
     }
   },
+  "logSyncServerKeepalive": {
+    "message": "アクティブ同期スキップ：アカウント $1 はサーバー側で保活されています。正常時は拡張機能から Cookie を送信しません",
+    "placeholders": {
+      "1": {
+        "content": "$1"
+      }
+    }
+  },
   "logSyncStatusFail": {
     "message": "アクティブ同期：中継状態の照会失敗：$1",
     "placeholders": {
