@@ -1189,7 +1189,10 @@ async function submitEditProxy() {
 // Playground
 // ============================================================================
 
-let _pgConversationId = '';
+// 模型测试页自己的会话 id：后端用它把后续轮次续接到同一个 Gemini 网页会话上。
+// 不传的话每一轮都会把完整 messages 拍平成 "Human:/Assistant:" 提示词重新开会话，
+// Gemini 网页端看到的就是一整段对话记录，而不是原生多轮对话。
+let _pgConversationId = `pg-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
 let _pgMessages = [];
 let _pgImages = [];  // 待发送的图片 [{dataUrl, name}]
 

@@ -143,6 +143,18 @@ def test_empty_model_falls_back_to_a_public_name(tmp_path):
     assert sent[0]["body"]["model"] == "gemini-flash"
 
 
+def test_playground_generates_a_conversation_id_by_default():
+    src = _APP_JS.read_text(encoding="utf-8")
+    m = re.search(r"let _pgConversationId = (.+?);", src)
+    assert m, "没找到模型测试页的 _pgConversationId 初始化"
+    assert "pg-" in m.group(1), "模型测试页默认必须带会话 id，否则每轮都会重发完整历史"
+
+
+def test_conversation_id_is_forwarded_when_present(tmp_path):
+    sent = _node(tmp_path, _send_harness(), {"model": "gemini-flash", "conv": "pg-test"})
+    assert sent[0]["body"]["conversation_id"] == "pg-test"
+
+
 def _pg_options():
     html = _PG_HTML.read_text(encoding="utf-8")
     m = re.search(r'<select id="pg-thinking-level"[^>]*>(.*?)</select>', html, re.S)
