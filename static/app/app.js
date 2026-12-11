@@ -9,7 +9,6 @@ import { showToast, formatNumber, getStatusBadge, maskString, copyToClipboard, s
 import { initUsageStats, loadUsageStats } from './usage-chart.js';
 import { initLogs } from './logs.js';
 import { initSettings, loadSettings } from './settings.js';
-import { initGems, loadAccountsThenGems } from './gems.js';
 import { initAccessKeys, loadAccessKeys } from './access-keys.js';
 import { initI18n, t } from './i18n.js';
 import { initLanguageSwitcher } from './language-switcher.js';
@@ -108,9 +107,6 @@ async function loadSectionData(sectionId) {
             case 'access-keys':
                 await loadAccessKeys();
                 break;
-            case 'gems':
-                await loadAccountsThenGems();
-                break;
             case 'playground':
                 await ensurePlaygroundModels();
                 break;
@@ -125,6 +121,8 @@ async function loadSectionData(sectionId) {
 // ============================================================================
 
 async function loadDashboard() {
+    const section = document.getElementById('dashboard');
+    section?.setAttribute?.('aria-busy', 'true');
     try {
         const data = await apiCall('GET', '/admin/status');
         const accounts = data.accounts || [];
@@ -164,6 +162,8 @@ async function loadDashboard() {
         }
     } catch (error) {
         console.error('加载仪表盘失败:', error);
+    } finally {
+        section?.setAttribute?.('aria-busy', 'false');
     }
 }
 
@@ -200,6 +200,8 @@ async function loadSystemInfo() {
             startUptimeTimer(data.uptime_seconds);
         }
     } catch (error) {
+        ['sys-version', 'sys-ver-detail', 'sys-python', 'sys-time', 'sys-os',
+            'sys-memory', 'sys-cpu', 'sys-mode', 'sys-pid'].forEach(id => setText(id, '-'));
         console.error('加载系统信息失败:', error);
     }
 }
@@ -290,7 +292,7 @@ function renderAccountStatusGrid(accounts) {
     if (!container) return;
 
     if (accounts.length === 0) {
-        container.innerHTML = '<div class="empty-state"><i class="fas fa-server"></></div>';
+        container.innerHTML = '<div class="empty-state"><i class="fas fa-server"></i><p>暂无账号</p></div>';
         return;
     }
 
@@ -352,6 +354,7 @@ function renderModelsList(modelsSet) {
 function updatePlaygroundModels(modelsSet) {
     const select = document.getElementById('pg-model');
     if (!select) return;
+    document.getElementById('pg-model-field')?.classList?.remove('is-loading');
 
     const models = Array.from(modelsSet);
     if (models.length === 0) {
@@ -526,6 +529,8 @@ function _modelBreakerBanner(breakers) {
 }
 
 async function loadAccounts() {
+    const container = document.getElementById('accountsList');
+    container?.setAttribute?.('aria-busy', 'true');
     try {
         const data = await apiCall('GET', '/admin/accounts');
         const accounts = data.accounts || [];
@@ -534,7 +539,6 @@ async function loadAccounts() {
         const breakerBanner = document.getElementById('modelBreakerBanner');
         if (breakerBanner) breakerBanner.innerHTML = _modelBreakerBanner(data.model_breakers);
 
-        const container = document.getElementById('accountsList');
         if (!container) return;
 
         if (accounts.length === 0) {
@@ -641,6 +645,18 @@ async function loadAccounts() {
         });
     } catch (error) {
         console.error('加载账号列表失败:', error);
+        if (container) {
+            container.innerHTML = `
+                <div class="empty-state">
+                    <i class="fas fa-exclamation-circle"></i>
+                    <p>${escapeHtml(t('accounts.loadFailed') || '加载失败')}</p>
+                </div>`;
+        }
+    } finally {
+        if (container) {
+            container.setAttribute?.('aria-busy', 'false');
+            container.removeAttribute?.('inert');
+        }
     }
 }
 
@@ -831,6 +847,12 @@ async function submitAddAccount() {
         return;
     }
 
+    const button = document.getElementById('confirmAddAccount');
+    if (button) {
+        button.disabled = true;
+        button.classList?.add('is-loading');
+        button.setAttribute?.('aria-busy', 'true');
+    }
     try {
         showToast(t('accounts.adding'), 'info');
         const payload = { cookie_header: header, label };
@@ -842,6 +864,12 @@ async function submitAddAccount() {
         await loadDashboard();
     } catch (error) {
         showToast(`${t('accounts.addFailed')}: ${error.message}`, 'error');
+    } finally {
+        if (button) {
+            button.disabled = false;
+            button.classList?.remove('is-loading');
+            button.removeAttribute?.('aria-busy');
+        }
     }
 }
 
@@ -908,6 +936,12 @@ async function submitUpdateCookie() {
         return;
     }
 
+    const button = document.getElementById('confirmUpdateCookie');
+    if (button) {
+        button.disabled = true;
+        button.classList?.add('is-loading');
+        button.setAttribute?.('aria-busy', 'true');
+    }
     try {
         showToast('正在更新 Cookie...', 'info');
         await apiCall('PUT', `/admin/accounts/${updateCookieAccountId}/cookies`, { psid, psidts, ...extra });
@@ -917,6 +951,12 @@ async function submitUpdateCookie() {
         await loadDashboard();
     } catch (error) {
         showToast(`更新失败: ${error.message}`, 'error');
+    } finally {
+        if (button) {
+            button.disabled = false;
+            button.classList?.remove('is-loading');
+            button.removeAttribute?.('aria-busy');
+        }
     }
 }
 
@@ -968,6 +1008,12 @@ async function submitEditLabel() {
         return;
     }
 
+    const button = document.getElementById('confirmEditLabel');
+    if (button) {
+        button.disabled = true;
+        button.classList?.add('is-loading');
+        button.setAttribute?.('aria-busy', 'true');
+    }
     try {
         showToast(t('accounts.updatingLabel'), 'info');
         await apiCall('PATCH', `/admin/accounts/${editLabelAccountId}`, { label: trimmed });
@@ -977,6 +1023,12 @@ async function submitEditLabel() {
         await loadDashboard();
     } catch (error) {
         showToast(`${t('accounts.labelUpdateFailed')}: ${error.message}`, 'error');
+    } finally {
+        if (button) {
+            button.disabled = false;
+            button.classList?.remove('is-loading');
+            button.removeAttribute?.('aria-busy');
+        }
     }
 }
 
@@ -1131,6 +1183,7 @@ function _pgSetSendBusy(busy) {
     const pgSend = document.getElementById('pg-send');
     if (!pgSend) return;
     pgSend.disabled = busy;
+    pgSend.classList.toggle('is-loading', busy);
     if (busy) pgSend.setAttribute('aria-busy', 'true');
     else pgSend.removeAttribute('aria-busy');
 }
@@ -1826,8 +1879,10 @@ function initEventListeners() {
     const mobileToggle = document.getElementById('mobileMenuToggle');
     if (mobileToggle) {
         mobileToggle.addEventListener('click', () => {
-            const sidebar = document.querySelector('.sidebar');
-            if (sidebar) sidebar.classList.toggle('active');
+            const controls = document.getElementById('headerControls');
+            if (!controls) return;
+            const open = controls.classList.toggle('show');
+            mobileToggle.setAttribute('aria-expanded', open ? 'true' : 'false');
         });
     }
 }
@@ -1851,7 +1906,6 @@ async function initApp() {
     initUsageStats();
     initSettings();
     initAccessKeys();
-    initGems();
 
     console.log('Gemini2API 管理控制台已加载');
 }

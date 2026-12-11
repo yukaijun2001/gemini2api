@@ -24,7 +24,7 @@
     </div>
 
     <div class="logs-layout">
-        <div class="logs-table-wrap">
+        <div class="logs-table-wrap" aria-busy="true">
             <table class="logs-table">
                 <thead>
                     <tr>
@@ -37,9 +37,16 @@
                         <th data-i18n="logs.model">模型</th>
                     </tr>
                 </thead>
-                <tbody id="logs-tbody"></tbody>
+                <tbody id="logs-tbody">
+                    <tr class="log-skeleton-row" aria-hidden="true"><td colspan="7"><div class="skeleton-block skeleton-line w-100"></div></td></tr>
+                    <tr class="log-skeleton-row" aria-hidden="true"><td colspan="7"><div class="skeleton-block skeleton-line w-90"></div></td></tr>
+                    <tr class="log-skeleton-row" aria-hidden="true"><td colspan="7"><div class="skeleton-block skeleton-line w-100"></div></td></tr>
+                    <tr class="log-skeleton-row" aria-hidden="true"><td colspan="7"><div class="skeleton-block skeleton-line w-80"></div></td></tr>
+                    <tr class="log-skeleton-row" aria-hidden="true"><td colspan="7"><div class="skeleton-block skeleton-line w-90"></div></td></tr>
+                    <tr class="log-skeleton-row" aria-hidden="true"><td colspan="7"><div class="skeleton-block skeleton-line w-100"></div></td></tr>
+                </tbody>
             </table>
-            <div class="logs-empty" id="logs-empty">
+            <div class="logs-empty" id="logs-empty" style="display:none">
                 <i class="fas fa-file-alt"></i>
                 <p data-i18n="logs.noLogs">暂无日志</p>
             </div>

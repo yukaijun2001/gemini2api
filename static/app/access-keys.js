@@ -251,6 +251,12 @@ async function submitPanel() {
     const boundAccounts = checklistValues('akk-accounts-list');
     const allowedModels = checklistValues('akk-models-list');
 
+    const button = document.getElementById('akk-confirm');
+    if (button) {
+        button.disabled = true;
+        button.classList?.add('is-loading');
+        button.setAttribute?.('aria-busy', 'true');
+    }
     try {
         if (editingId !== null) {
             const clear = [];
@@ -280,6 +286,12 @@ async function submitPanel() {
         await loadAccessKeys();
     } catch (e) {
         showToast(t('accessKeys.saveFail') + ': ' + e.message, 'error');
+    } finally {
+        if (button) {
+            button.disabled = false;
+            button.classList?.remove('is-loading');
+            button.removeAttribute?.('aria-busy');
+        }
     }
 }
 
@@ -339,6 +351,7 @@ export function initAccessKeys() {
 
 export async function loadAccessKeys() {
     const box = document.getElementById('akk-list-container');
+    box?.setAttribute?.('aria-busy', 'true');
     try {
         const [list, options] = await Promise.all([
             apiCall('GET', '/admin/access-keys'),
@@ -353,5 +366,7 @@ export async function loadAccessKeys() {
     } catch (e) {
         if (box) box.innerHTML = `<div class="akk-empty">${escapeHtml(e.message)}</div>`;
         showToast(t('accessKeys.loadFail') + ': ' + e.message, 'error');
+    } finally {
+        box?.setAttribute?.('aria-busy', 'false');
     }
 }

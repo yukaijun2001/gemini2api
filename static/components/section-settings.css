@@ -1,14 +1,19 @@
 .settings-groups {
-    display: flex;
-    flex-direction: column;
-    gap: 1.5rem;
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(min(100%, 320px), 1fr));
+    gap: clamp(1rem, 1.5vw, 1.5rem);
+}
+
+#settings {
+    padding-block-end: 4rem;
 }
 
 .settings-group {
     background: var(--bg-primary);
-    border-radius: 12px;
-    padding: 1.5rem;
+    border-radius: var(--radius-2xl);
+    padding: clamp(1rem, 1.5vw, 1.5rem);
     border: 1px solid var(--border-color);
+    box-shadow: var(--shadow-sm);
 }
 
 .settings-group h3 {
@@ -26,7 +31,7 @@
 
 .settings-fields {
     display: grid;
-    grid-template-columns: repeat(auto-fill, minmax(280px, 1fr));
+    grid-template-columns: repeat(auto-fill, minmax(min(100%, 240px), 1fr));
     gap: 1rem;
 }
 
@@ -93,9 +98,19 @@
 }
 
 .settings-actions {
+    position: sticky;
+    bottom: 1rem;
+    z-index: 5;
     margin-top: 1.5rem;
     display: flex;
     gap: 0.75rem;
+    padding: 0.75rem;
+    background: color-mix(in oklab, var(--bg-primary) 86%, transparent);
+    border: 1px solid var(--border-color);
+    border-radius: var(--radius-xl);
+    backdrop-filter: blur(14px);
+    -webkit-backdrop-filter: blur(14px);
+    box-shadow: var(--shadow-md);
 }
 
 .section-desc {

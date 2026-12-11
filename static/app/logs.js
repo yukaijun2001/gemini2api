@@ -131,6 +131,8 @@ async function loadLogs() {
         renderPagination(data.total || 0, data.offset || 0);
     } catch (e) {
         console.error('Load logs failed:', e);
+        const wrap = document.querySelector?.('.logs-table-wrap');
+        if (wrap) wrap.setAttribute?.('aria-busy', 'false');
     }
 }
 
@@ -138,6 +140,8 @@ function renderTable(records) {
     const tbody = document.getElementById('logs-tbody');
     const empty = document.getElementById('logs-empty');
     if (!tbody) return;
+    const wrap = tbody.closest?.('.logs-table-wrap');
+    if (wrap) wrap.setAttribute?.('aria-busy', 'false');
 
     if (records.length === 0) {
         tbody.innerHTML = '';

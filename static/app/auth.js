@@ -5,6 +5,25 @@
 const TOKEN_KEY = 'gemini2api_token';
 const SESSION_TIMEOUT = 5 * 60 * 1000; // 5 minutes
 let _sessionTimer = null;
+let _globalLoadingCount = 0;
+
+function _syncGlobalLoading() {
+    const bar = document.getElementById('globalLoadingBar');
+    if (!bar) return;
+    const active = _globalLoadingCount > 0;
+    bar.classList?.toggle('is-active', active);
+    bar.setAttribute?.('aria-hidden', active ? 'false' : 'true');
+}
+
+function startGlobalLoading() {
+    _globalLoadingCount += 1;
+    _syncGlobalLoading();
+}
+
+function stopGlobalLoading() {
+    _globalLoadingCount = Math.max(0, _globalLoadingCount - 1);
+    _syncGlobalLoading();
+}
 
 function _resetSessionTimer() {
     if (_sessionTimer) clearTimeout(_sessionTimer);
@@ -89,6 +108,7 @@ async function apiCall(method, path, body = null) {
         config.body = JSON.stringify(body);
     }
 
+    startGlobalLoading();
     try {
         const response = await fetch(path, config);
 
@@ -121,6 +141,8 @@ async function apiCall(method, path, body = null) {
     } catch (error) {
         console.error('API请求错误:', error);
         throw error;
+    } finally {
+        stopGlobalLoading();
     }
 }
 

@@ -36,7 +36,7 @@
 
     /* 主内容区域 */
     .main-content {
-        flex-direction: column;
+        grid-template-columns: minmax(0, 1fr);
         gap: 1rem;
         padding: 1rem;
     }
@@ -47,6 +47,36 @@
         border: none;
         border-radius: var(--radius-xl);
         padding: 0.5rem;
+        position: static;
+        max-block-size: none;
+        overflow: visible;
+    }
+
+    .sidebar-nav {
+        flex-direction: row;
+        overflow-x: auto;
+        gap: 0.25rem;
+        padding: 0.25rem;
+        scrollbar-width: none;
+    }
+
+    .sidebar-nav::-webkit-scrollbar {
+        display: none;
+    }
+
+    .nav-item {
+        flex: 0 0 auto;
+        min-width: 48px;
+        justify-content: center;
+        padding: 0.625rem;
+    }
+
+    .nav-item span {
+        display: none;
+    }
+
+    .nav-item::before {
+        display: none;
     }
 
     /* 内容区域 */
@@ -296,7 +326,7 @@
     }
 
     .main-content {
-        flex-direction: column;
+        grid-template-columns: minmax(0, 1fr);
     }
 
     .content {
@@ -306,18 +336,5 @@
     .section {
         display: block !important;
         page-break-after: always;
-    }
-}
-
-/* ========================================
-   辅助功能优化
-   ======================================== */
-@media (prefers-reduced-motion: reduce) {
-    *,
-    *::before,
-    *::after {
-        animation-duration: 0.01ms !important;
-        animation-iteration-count: 1 !important;
-        transition-duration: 0.01ms !important;
     }
 }

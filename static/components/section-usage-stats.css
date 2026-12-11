@@ -1,7 +1,7 @@
 .usage-chart-panel {
     background: var(--bg-primary);
-    border-radius: 12px;
-    padding: 1.5rem;
+    border-radius: var(--radius-2xl);
+    padding: clamp(1rem, 1.6vw, 1.5rem);
     margin-top: 1.5rem;
     border: 1px solid var(--border-color);
 }
@@ -59,10 +59,14 @@
     gap: 0.5rem;
 }
 
+.chart-loading .skeleton-chart {
+    inline-size: 100%;
+}
+
 .usage-model-panel {
     background: var(--bg-primary);
-    border-radius: 12px;
-    padding: 1.5rem;
+    border-radius: var(--radius-2xl);
+    padding: clamp(1rem, 1.6vw, 1.5rem);
     margin-top: 1.5rem;
     border: 1px solid var(--border-color);
 }

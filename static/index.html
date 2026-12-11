@@ -8,8 +8,8 @@
     <meta name="gemini2api-panel" content="1">
     <title>Gemini2API - 管理控制台</title>
     <link rel="icon" type="image/png" href="components/logo.png?v=1">
-    <link rel="stylesheet" href="app/base.css?v=5">
-    <link rel="stylesheet" href="app/mobile.css?v=3">
+    <link rel="stylesheet" href="app/base.css?v=6">
+    <link rel="stylesheet" href="app/mobile.css?v=4">
     <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css">
     <script type="module">
         import { getCurrentTheme } from './app/theme-switcher.js';
@@ -18,6 +18,7 @@
     </script>
 </head>
 <body>
+    <div id="globalLoadingBar" aria-hidden="true"></div>
     <div class="container">
         <!-- Header will be inserted here by component-loader -->
 
@@ -29,6 +30,29 @@
             <main class="content" role="main" id="content-container">
                 <!-- Sections will be inserted here by component-loader -->
             </main>
+        </div>
+    </div>
+
+    <!-- Boot skeleton: replaced by the real header/sidebar/sections -->
+    <div id="appBootSkeleton" class="app-boot-skeleton" aria-hidden="true">
+        <div class="app-boot-header skeleton-block"></div>
+        <div class="app-boot-main">
+            <div class="app-boot-sidebar skeleton-block"></div>
+            <div class="app-boot-content">
+                <div class="skeleton-block skeleton-line w-30"></div>
+                <div class="skeleton-block skeleton-line w-60"></div>
+                <div class="skeleton-card">
+                    <div class="skeleton-row">
+                        <div class="skeleton-block skeleton-avatar"></div>
+                        <div class="skeleton-stack">
+                            <div class="skeleton-block skeleton-line w-60"></div>
+                            <div class="skeleton-block skeleton-line w-40"></div>
+                        </div>
+                    </div>
+                    <div class="skeleton-block skeleton-line w-90"></div>
+                    <div class="skeleton-block skeleton-line w-70"></div>
+                </div>
+            </div>
         </div>
     </div>
 
@@ -48,6 +72,6 @@
             }
         })();
     </script>
-    <script type="module" src="app/app.js?v=25"></script>
+    <script type="module" src="app/app.js?v=26"></script>
 </body>
 </html>

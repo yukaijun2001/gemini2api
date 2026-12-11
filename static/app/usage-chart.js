@@ -70,7 +70,13 @@ function applyRangeFilter() {
 }
 
 export async function loadUsageStats() {
-    await Promise.all([loadSummary(), loadHistory()]);
+    const section = document.getElementById('usage-stats');
+    section?.setAttribute?.('aria-busy', 'true');
+    try {
+        await Promise.all([loadSummary(), loadHistory()]);
+    } finally {
+        section?.setAttribute?.('aria-busy', 'false');
+    }
 }
 
 async function loadSummary() {
@@ -114,6 +120,11 @@ async function loadSummary() {
         }
         renderModelTable(modelData);
     } catch (e) {
+        ['us-total-requests', 'us-error-rate', 'us-avg-latency', 'us-rotation-rate']
+            .forEach(id => {
+                const el = document.getElementById(id);
+                if (el) el.textContent = '-';
+            });
         console.error('Load usage summary failed:', e);
     }
 }
@@ -122,7 +133,7 @@ async function loadHistory() {
     const container = document.getElementById('us-chart-container');
     if (!container) return;
 
-    container.innerHTML = '<div class="chart-loading"><i class="fas fa-spinner fa-spin"></i> 加载中...</div>';
+    container.innerHTML = '<div class="skeleton-block skeleton-chart" aria-hidden="true"></div>';
 
     try {
         let url = '/admin/usage-stats/history?granularity=' + currentGranularity;

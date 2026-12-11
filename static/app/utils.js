@@ -279,6 +279,27 @@ function showConfirm({ title = '确认操作', message = '', confirmText = '确�
     });
 }
 
+/**
+ * 切换按钮的忙碌状态（禁用 + spinner + aria-busy）。
+ * 不替换按钮内容，避免丢失图标和事件监听。
+ */
+function setButtonLoading(button, loading) {
+    if (!button) return;
+    button.disabled = !!loading;
+    button.classList?.toggle('is-loading', !!loading);
+    button.setAttribute?.('aria-busy', loading ? 'true' : 'false');
+}
+
+/**
+ * 给容器打上 aria-busy / inert，供骨架屏和异步区块使用。
+ */
+function setBusy(container, busy) {
+    if (!container) return;
+    container.setAttribute?.('aria-busy', busy ? 'true' : 'false');
+    if (busy) container.setAttribute?.('inert', '');
+    else container.removeAttribute?.('inert');
+}
+
 // 导出函数
 export {
     maskString,
@@ -291,5 +312,7 @@ export {
     formatFileSize,
     debounce,
     throttle,
-    showConfirm
+    showConfirm,
+    setButtonLoading,
+    setBusy
 };

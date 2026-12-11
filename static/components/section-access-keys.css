@@ -10,8 +10,8 @@
 .akk-add-panel {
     background: var(--bg-primary);
     border: 1px solid var(--border-color);
-    border-radius: 12px;
-    padding: 1.25rem;
+    border-radius: var(--radius-2xl);
+    padding: clamp(1rem, 1.5vw, 1.25rem);
     margin-bottom: 1rem;
 }
 
@@ -55,7 +55,7 @@
 
 .akk-list-container {
     background: var(--bg-primary);
-    border-radius: 12px;
+    border-radius: var(--radius-2xl);
     border: 1px solid var(--border-color);
     overflow-x: auto;
 }

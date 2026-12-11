@@ -77,14 +77,14 @@
 
 .accounts-grid {
     display: grid;
-    grid-template-columns: repeat(auto-fill, minmax(320px, 1fr));
-    gap: 1.5rem;
+    grid-template-columns: repeat(auto-fill, minmax(min(100%, 300px), 1fr));
+    gap: clamp(0.875rem, 1.5vw, 1.25rem);
 }
 
 .account-card {
     background: var(--bg-primary);
-    padding: 1.5rem;
-    border-radius: var(--radius-xl);
+    padding: clamp(1rem, 1.5vw, 1.35rem);
+    border-radius: var(--radius-2xl);
     border: 1px solid var(--border-color);
     box-shadow: var(--shadow-sm);
     transition: var(--transition);
@@ -229,10 +229,20 @@
     z-index: 1000;
     align-items: center;
     justify-content: center;
+    opacity: 0;
+    transition: opacity var(--dur-base) var(--ease-out), display var(--dur-base);
+    transition-behavior: allow-discrete;
 }
 
 .modal.active {
     display: flex;
+    opacity: 1;
+}
+
+@starting-style {
+    .modal.active {
+        opacity: 0;
+    }
 }
 
 .modal-content {
@@ -243,17 +253,33 @@
     max-width: 500px;
     max-height: 90vh;
     overflow-y: auto;
-    animation: modalSlideIn 0.3s ease-out;
+    opacity: 0;
+    scale: 0.96;
+    transition:
+        opacity var(--dur-base) var(--ease-out),
+        scale var(--dur-base) var(--ease-spring);
 }
 
-@keyframes modalSlideIn {
-    from {
+.modal.active .modal-content {
+    opacity: 1;
+    scale: 1;
+}
+
+@starting-style {
+    .modal.active .modal-content {
         opacity: 0;
-        transform: translateY(-20px);
+        scale: 0.96;
     }
-    to {
-        opacity: 1;
-        transform: translateY(0);
+}
+
+@media (prefers-reduced-motion: reduce) {
+    .modal,
+    .modal-content {
+        transition-duration: 0.01ms;
+    }
+
+    .modal-content {
+        scale: 1;
     }
 }
 

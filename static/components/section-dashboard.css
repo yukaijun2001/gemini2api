@@ -1,8 +1,8 @@
 /* 统计卡片 */
 .stats-grid {
     display: grid;
-    grid-template-columns: repeat(auto-fit, minmax(280px, 1fr));
-    gap: 1.5rem;
+    grid-template-columns: repeat(auto-fit, minmax(min(100%, 220px), 1fr));
+    gap: clamp(0.875rem, 1.5vw, 1.25rem);
     margin-bottom: 2rem;
 }
 
@@ -53,8 +53,8 @@
 /* System Info Panel */
 .system-info-panel {
     background: var(--bg-primary);
-    padding: 1.5rem;
-    border-radius: var(--radius-xl);
+    padding: clamp(1rem, 1.6vw, 1.5rem);
+    border-radius: var(--radius-2xl);
     box-shadow: var(--shadow-md);
     margin-bottom: 1.5rem;
     border: 1px solid var(--border-color);
@@ -76,12 +76,12 @@
 
 .info-grid {
     display: grid;
-    grid-template-columns: repeat(4, 1fr);
+    grid-template-columns: repeat(auto-fit, minmax(min(100%, 180px), 1fr));
     gap: 1rem;
 }
 
 .info-grid-3col {
-    grid-template-columns: repeat(4, 1fr);
+    grid-template-columns: repeat(auto-fit, minmax(min(100%, 180px), 1fr));
 }
 
 .version-badge {
@@ -133,8 +133,8 @@
 /* Provider Status Panel */
 .provider-status-panel {
     background: var(--bg-primary);
-    padding: 1.5rem;
-    border-radius: var(--radius-xl);
+    padding: clamp(1rem, 1.6vw, 1.5rem);
+    border-radius: var(--radius-2xl);
     box-shadow: var(--shadow-md);
     margin-bottom: 1.5rem;
     border: 1px solid var(--border-color);
@@ -142,7 +142,7 @@
 
 .provider-status-grid {
     display: grid;
-    grid-template-columns: repeat(auto-fill, minmax(200px, 1fr));
+    grid-template-columns: repeat(auto-fill, minmax(min(100%, 220px), 1fr));
     gap: 1rem;
     margin-top: 1rem;
 }
@@ -177,7 +177,7 @@
 /* Collapsible Dashboard Details */
 .dashboard-details {
     background: var(--bg-primary);
-    border-radius: var(--radius-lg);
+    border-radius: var(--radius-2xl);
     border: 1px solid var(--border-color);
     margin-top: 1.5rem;
     overflow: hidden;

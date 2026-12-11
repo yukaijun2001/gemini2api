@@ -349,13 +349,20 @@ function flattenSettings(settings) {
 }
 
 export async function loadSettings() {
+  const container = document.getElementById('settings-container');
+  container?.setAttribute?.('aria-busy', 'true');
   try {
     const data = await apiCall('GET', '/admin/settings');
     originalSettings = flattenSettings(data);
     renderSettings(data);
     await loadModelMapping();
   } catch (error) {
+    if (container) {
+      container.innerHTML = `<div class="empty-state"><i class="fas fa-exclamation-circle"></i><p>${escapeHtml(error.message)}</p></div>`;
+    }
     showToast('加载设置失败: ' + error.message, 'error');
+  } finally {
+    container?.setAttribute?.('aria-busy', 'false');
   }
 }
 
@@ -374,18 +381,44 @@ async function saveSettings() {
     apiSettings[fieldName] = value;
   }
 
+  const button = document.getElementById('settings-save-btn');
+  if (button) {
+    button.disabled = true;
+    button.classList?.add('is-loading');
+    button.setAttribute?.('aria-busy', 'true');
+  }
   try {
     await apiCall('POST', '/admin/settings', { settings: apiSettings });
     showToast(t('settings.saved'), 'success');
     await loadSettings();
   } catch (error) {
     showToast(t('settings.saveFailed') + ': ' + error.message, 'error');
+  } finally {
+    if (button) {
+      button.disabled = false;
+      button.classList?.remove('is-loading');
+      button.removeAttribute?.('aria-busy');
+    }
   }
 }
 
 async function resetSettings() {
-  await loadSettings();
-  showToast(t('settings.resetDone'), 'info');
+  const button = document.getElementById('settings-reset-btn');
+  if (button) {
+    button.disabled = true;
+    button.classList?.add('is-loading');
+    button.setAttribute?.('aria-busy', 'true');
+  }
+  try {
+    await loadSettings();
+    showToast(t('settings.resetDone'), 'info');
+  } finally {
+    if (button) {
+      button.disabled = false;
+      button.classList?.remove('is-loading');
+      button.removeAttribute?.('aria-busy');
+    }
+  }
 }
 
 export function initSettings() {

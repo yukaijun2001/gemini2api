@@ -92,11 +92,16 @@ async function initializeComponents() {
             { path: `${basePath}section-usage-stats.html`, container: '#content-container', position: 'beforeend' },
             { path: `${basePath}section-logs.html`, container: '#content-container', position: 'beforeend' },
             { path: `${basePath}section-access-keys.html`, container: '#content-container', position: 'beforeend' },
-            { path: `${basePath}section-gems.html`, container: '#content-container', position: 'beforeend' },
             { path: `${basePath}section-settings.html`, container: '#content-container', position: 'beforeend' },
         ];
 
         await loadComponents(sectionComponents);
+
+        const bootSkeleton = document.getElementById('appBootSkeleton');
+        if (bootSkeleton) {
+            bootSkeleton.classList.add('is-hidden');
+            setTimeout(() => bootSkeleton.remove(), 400);
+        }
 
         console.log('All components loaded successfully');
         // 触发组件加载完成事件

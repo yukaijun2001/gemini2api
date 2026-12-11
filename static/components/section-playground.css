@@ -1,16 +1,17 @@
 /* 模型测试 Section */
 .playground-container {
     display: grid;
-    grid-template-columns: 1fr 1fr;
-    gap: 1.5rem;
+    grid-template-columns: minmax(0, 0.95fr) minmax(0, 1.05fr);
+    align-items: start;
+    gap: clamp(1rem, 1.8vw, 1.5rem);
     min-height: 500px;
 }
 
 .playground-panel {
     background: var(--bg-primary);
     border: 1px solid var(--border-color);
-    border-radius: var(--radius-xl);
-    padding: 1.5rem;
+    border-radius: var(--radius-2xl);
+    padding: clamp(1rem, 1.6vw, 1.5rem);
     display: flex;
     flex-direction: column;
     box-shadow: var(--shadow-sm);
@@ -32,6 +33,27 @@
 
 .playground-panel .form-group {
     margin-bottom: 1.25rem;
+}
+
+.select-field {
+    position: relative;
+}
+
+.select-field.is-loading select {
+    color: transparent;
+}
+
+.select-field.is-loading::after {
+    content: "";
+    position: absolute;
+    inset-inline-end: 1rem;
+    inset-block-end: 0.9rem;
+    inline-size: 1rem;
+    block-size: 1rem;
+    border: 2px solid var(--border-color);
+    border-top-color: var(--primary-color);
+    border-radius: 50%;
+    animation: spin 0.8s linear infinite;
 }
 
 .playground-panel textarea.form-control {
@@ -62,7 +84,7 @@
     flex-direction: column;
     gap: 1rem;
     min-height: 300px;
-    max-height: 600px;
+    max-height: min(60vh, 640px);
 }
 
 .chat-placeholder {
@@ -137,7 +159,7 @@
 }
 
 .chat-bubble {
-    max-width: 75%;
+    max-width: 85%;
     padding: 0.75rem 1rem;
     border-radius: 12px;
     font-size: 0.9rem;
@@ -172,6 +194,12 @@
 @keyframes blink {
     0%, 50% { opacity: 1; }
     51%, 100% { opacity: 0; }
+}
+
+@media (max-width: 1000px) {
+    .playground-container {
+        grid-template-columns: minmax(0, 1fr);
+    }
 }
 
 .text-danger {

@@ -66,9 +66,9 @@
 
 .logs-layout {
     display: flex;
-    gap: 1rem;
+    gap: clamp(0.75rem, 1.2vw, 1rem);
     margin-top: 1rem;
-    min-height: 400px;
+    min-height: min(58vh, 620px);
     max-width: 100%;
     overflow: hidden;
 }
@@ -76,7 +76,8 @@
 .logs-table-wrap {
     flex: 1;
     min-width: 0;
-    overflow-x: auto;
+    overflow: auto;
+    max-block-size: min(68vh, 760px);
     border: 1px solid var(--border-color, #e2e8f0);
     border-radius: var(--radius-xl, 12px);
     background: var(--card-bg, #fff);
@@ -117,6 +118,14 @@
     color: var(--primary-color, #059669);
 }
 
+.logs-table tbody tr.log-skeleton-row {
+    cursor: default;
+}
+
+.logs-table tbody tr.log-skeleton-row:hover {
+    background: transparent;
+}
+
 .logs-table tbody td {
     padding: 0.6rem 0.75rem;
     border-bottom: 1px solid var(--border-color, #e2e8f0);
@@ -153,7 +162,7 @@
 .status-5xx { color: var(--danger-color); }
 
 .logs-detail {
-    width: 350px;
+    width: min(380px, 32vw);
     border: 1px solid var(--border-color, #e2e8f0);
     border-radius: var(--radius-xl, 12px);
     background: var(--card-bg, #fff);
