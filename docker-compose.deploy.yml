@@ -15,4 +15,3 @@ services:
     volumes: !override
       # 源码镜像自带 tzdata，不依赖宿主机的时区文件。
       - ./data:/app/data
-      - ./api:/app/api

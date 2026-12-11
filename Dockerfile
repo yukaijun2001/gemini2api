@@ -15,10 +15,7 @@ WORKDIR /app
 COPY --from=builder /install /usr/local
 COPY app/ ./app/
 COPY static/ ./static/
-# 烘焙 api/ 热更新资源（QR 配置/图片）进镜像，使镜像自包含：
-# 即使 docker run 不挂载 ./api:/app/api，/app/api 也存在，避免 StaticFiles 启动崩溃；
-# compose 的 bind mount 仍可在运行时覆盖这些默认资源。
-COPY api/ ./api/
+COPY plugin/ ./plugin/
 COPY docker-entrypoint.sh /usr/local/bin/docker-entrypoint.sh
 
 # 非 root 运行：缩小容器被攻破后的影响面（VULN 加固）。uid 1000 与常见宿主用户、

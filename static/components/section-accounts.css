@@ -1,13 +1,51 @@
 /* Accounts Section */
 .section-header {
     display: flex;
+    flex-wrap: wrap;
     justify-content: space-between;
     align-items: center;
+    gap: 0.75rem;
     margin-bottom: 1.5rem;
 }
 
 .section-header h2 {
     margin: 0;
+}
+
+.section-header-actions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.5rem;
+    align-items: center;
+}
+
+/* Browser-extension import guide */
+.plugin-steps {
+    margin: 0 0 1rem;
+    padding-left: 1.25rem;
+    color: var(--text-secondary);
+    line-height: 1.6;
+}
+
+.plugin-actions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.5rem;
+    margin: 1rem 0;
+}
+
+.plugin-bridge-status {
+    min-height: 1.25rem;
+    margin: 0.5rem 0;
+    font-size: 0.85rem;
+}
+
+.plugin-bridge-status.ok {
+    color: var(--success-color, #188038);
+}
+
+.plugin-bridge-status.warn {
+    color: var(--warning-color, #b06000);
 }
 
 /* 模型熔断横幅：谷歌某个模型族故障中、开了兜底的请求暂时直接走兜底 */
@@ -75,6 +113,22 @@
 
 .account-actions {
     flex-wrap: wrap;
+}
+
+.account-probe-detail {
+    gap: 0.75rem;
+}
+
+.account-probe-value {
+    display: grid;
+    min-width: 0;
+    gap: 0.25rem;
+    text-align: end;
+    overflow-wrap: anywhere;
+}
+
+.acc-probe-models-btn[aria-disabled="true"] {
+    cursor: wait;
 }
 
 .account-card-actions {

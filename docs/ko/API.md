@@ -1452,7 +1452,7 @@ curl -X POST http://localhost:5918/admin/restart \
 
 ### GET /admin/check-update
 
-새 버전이 있는지 확인
+새 버전이 있는지 확인합니다. 응답에는 `current`, `latest`, `has_update`만 포함됩니다.
 
 **요청**:
 
@@ -1463,7 +1463,7 @@ curl http://localhost:5918/admin/check-update \
 
 ### POST /admin/update
 
-최신 버전으로 업데이트 트리거
+서버의 프로젝트 디렉터리에서 실행할 업데이트 명령 `./deploy.sh`를 반환합니다. 엔드포인트가 명령을 실행하지는 않습니다.
 
 **요청**:
 

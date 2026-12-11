@@ -16,6 +16,7 @@ function getGroupTitle(groupKey) {
     performance: 'settings.group.performance',
     rate_limiting: 'settings.group.rateLimit',
     health_check: 'settings.group.healthCheck',
+    model_probe: 'settings.group.modelProbe',
     account_management: 'settings.group.accounts',
     usage_stats: 'settings.group.stats',
     chat_cleanup: 'settings.group.chatCleanup',
@@ -29,6 +30,7 @@ const GROUP_ICONS = {
   performance: 'fa-bolt',
   rate_limiting: 'fa-shield-alt',
   health_check: 'fa-heartbeat',
+  model_probe: 'fa-search',
   account_management: 'fa-users-cog',
   usage_stats: 'fa-chart-line',
   chat_cleanup: 'fa-broom',
@@ -46,6 +48,8 @@ function getFieldLabel(key) {
     rate_limit_max: 'settings.field.rateLimitMax',
     health_check_enabled: 'settings.field.healthCheckEnabled',
     health_check_interval: 'settings.field.healthCheckInterval',
+    model_probe_enabled: 'settings.field.modelProbeEnabled',
+    model_probe_interval: 'settings.field.modelProbeInterval',
     rotation_strategy: 'settings.field.rotationStrategy',
     max_concurrent_per_account: 'settings.field.maxConcurrent',
     usage_stats_enabled: 'settings.field.usageStatsEnabled',
@@ -66,6 +70,7 @@ function getFieldLabel(key) {
 // 字段级补充说明（可选）。只有出现在这里的字段才会多渲染一行提示，
 // 未登记的字段渲染结果与之前逐字节一致。
 const FIELD_HINTS = {
+  model_probe_enabled: 'settings.hint.modelProbeEnabled',
   log_bodies_enabled: 'settings.hint.logBodies',
   default_thinking_level: 'settings.hint.defaultThinkingLevel',
   extended_thinking_enabled: 'settings.hint.extendedThinkingEnabled',

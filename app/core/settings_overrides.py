@@ -40,6 +40,8 @@ EDITABLE_FIELDS = {
     "rate_limit_max",
     "health_check_enabled",
     "health_check_interval",
+    "model_probe_enabled",
+    "model_probe_interval",
     "rotation_strategy",
     "max_concurrent_per_account",
     "usage_stats_enabled",
@@ -71,6 +73,8 @@ FIELD_TYPES = {
     "rate_limit_max": int,
     "health_check_enabled": bool,
     "health_check_interval": int,
+    "model_probe_enabled": bool,
+    "model_probe_interval": int,
     "rotation_strategy": str,
     "max_concurrent_per_account": int,
     "usage_stats_enabled": bool,
@@ -101,6 +105,7 @@ NON_NEGATIVE_FIELDS = {
 }
 POSITIVE_FIELDS = {
     "max_concurrent_per_account",  # 并发上限必须 >= 1
+    "model_probe_interval",  # 关闭使用单独的开关
     # Cookie 刷新间隔也必须 >= 1：0 过去是合法值（面板上"填 0 表示关掉"是很自然的直觉），
     # 而 _auto_refresh_loop 的 `asyncio.sleep(0)` 不产生任何延迟 —— 那条循环会退化成以网络
     # RTT 为唯一节流的热循环，对每个账号无限制地重复 RotateCookies + 3 个 GET + 心跳。

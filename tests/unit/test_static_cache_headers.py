@@ -66,12 +66,7 @@ def test_revalidated_assets_still_serve_etag_for_cheap_304s(client):
 
 
 def test_binary_assets_under_the_wrapped_mount_are_not_forced_to_revalidate(client):
-    """只对易变的文本资源加 no-cache；图片这类大文件不该被拖下水。
-
-    必须探 RevalidatingStaticFiles **挂载之内**的图片：/api-assets 走的是没包装过的
-    普通 StaticFiles，它永远没有 Cache-Control，拿它当守卫等于什么都没测 —— 就算
-    _REVALIDATE_SUFFIXES 被人加进 .png/.ico，它照样是绿的。
-    """
+    """只对易变的面板文本资源加 no-cache，正常的面板图片保持原缓存行为。"""
     resp = client.get("/components/logo.png")
     assert resp.status_code == 200
     assert resp.headers.get("cache-control") is None, (
@@ -79,8 +74,6 @@ def test_binary_assets_under_the_wrapped_mount_are_not_forced_to_revalidate(clie
     )
 
 
-def test_unwrapped_api_assets_mount_stays_untouched(client):
-    """/api-assets 是另一个挂载，本改动不应波及它。"""
-    resp = client.get("/api-assets/sponsor-qr.png")
-    assert resp.status_code == 200
-    assert resp.headers.get("cache-control") is None
+@pytest.mark.parametrize("asset", ["qr-config.json", "sponsor-qr.png", "wechat-qr.png"])
+def test_removed_promotional_assets_are_no_longer_served(client, asset):
+    assert client.get(f"/api-assets/{asset}").status_code == 404

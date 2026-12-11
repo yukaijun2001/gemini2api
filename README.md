@@ -33,11 +33,6 @@
   📖 文档语言：<a href="docs/zh-CN/README.md">简体中文</a> | <a href="docs/zh-TW/README.md">繁體中文</a> | <a href="docs/en/README.md">English</a> | <a href="docs/ja/README.md">日本語</a> | <a href="docs/ko/README.md">한국어</a>
 </p>
 
-<br>
-
-<a href="https://github.com/xwteam/gemini2api/issues"><img src="https://img.shields.io/github/issues/xwteam/gemini2api?style=flat-square" alt="Issues"></a>
-<a href="https://github.com/xwteam/gemini2api/stargazers"><img src="https://img.shields.io/github/stars/xwteam/gemini2api?style=flat-square" alt="Stars"></a>
-
 </div>
 
 ---
@@ -52,7 +47,7 @@
 > 建议搭配 Gemini Pro 及以上订阅使用，以获得更完整的模型访问权限和更稳定的体验。
 
 > [!IMPORTANT]
-> 由于 Google 风控策略限制，Cookie 会话目前约 2 小时后会被强制失效，暂未找到完美的长期保活方案。一个思路是用**本地浏览器（住宅 IP）**自动刷新并回传 Cookie —— 配套的浏览器插件 [**gemini2api-plugin**](https://github.com/xwteam/gemini2api-plugin) 正在尝试这个方向。如果您在这方面有经验或思路，非常欢迎通过 [Issue](https://github.com/xwteam/gemini2api/issues) 或 PR 分享，期待社区的智慧。
+> 由于 Google 风控策略限制，Cookie 会话目前约 2 小时后会被强制失效，暂未找到完美的长期保活方案。一个思路是用**本地浏览器（住宅 IP）**自动刷新并回传 Cookie —— 配套的浏览器插件 **gemini2api-plugin** 正在尝试这个方向。如果您在这方面有经验或思路，非常欢迎通过 Issue 或 PR 分享，期待社区的智慧。
 
 ---
 
@@ -66,12 +61,12 @@
 | 日期 | 更新内容 |
 |------|----------|
 | 2026-12-06 12:23:09 | v1.6.61 - 🧮 **修清理的一处误报**：账号一条网页会话都没有时不再被当成「列表拉取失败」（真机实证谷歌此时返回空列表），dry-run 不再对干净账号提示「没列全」。只影响提示与名单确认，不影响删除安全性。 |
-| 2026-12-06 12:15:25 | v1.6.60 - 🛑 **清理不再误删自己的会话（请升级）**：网页会话清理改为白名单，只删本服务自己创建的会话且默认关闭（CHAT_CLEANUP_ENABLED=false）；支持 Gemini 官方 SDK 的 x-goog-api-key 与 ?key= 兜底认证；带 tools 的流式回复补发正文事件，同时不再一律把账号不可用报成会话过期并新增两条拒答套话识别（感谢 @Gentle-Lijie，issue #23 / PR #19、#20、#22）。 |
-| 2026-12-03 08:58:16 | v1.6.59 - 🇻🇳 **面板新增越南语**：管理面板新增 Tiếng Việt（排在语言列表最后，默认仍是简体中文）；登录页改为跟随面板语言并加了同一个语言切换器；六种语言的键集合由测试保证一致（越南语翻译感谢 @mkbyme，PR #18）。 |
-| 2026-12-03 08:49:55 | v1.6.58 - 🔒 **安全更新（请尽快升级）**：修复特定请求下不带密钥也能调用业务接口的问题（端口直接暴露在公网时影响最大，管理接口不受影响）；升级 FastAPI 0.165 / Starlette 1.10；模型测试页支持单独设置的管理密钥（感谢 @itachi114514，PR #17）。 |
+| 2026-12-06 12:15:25 | v1.6.60 - 🛑 **清理不再误删自己的会话（请升级）**：网页会话清理改为白名单，只删本服务自己创建的会话且默认关闭（CHAT_CLEANUP_ENABLED=false）；支持 Gemini 官方 SDK 的 x-goog-api-key 与 ?key= 兜底认证；带 tools 的流式回复补发正文事件，同时不再一律把账号不可用报成会话过期并新增两条拒答套话识别（感谢 `@Gentle-Lijie`，`issue #23` / `PR #19`、`#20`、`#22`）。 |
+| 2026-12-03 08:58:16 | v1.6.59 - 🇻🇳 **面板新增越南语**：管理面板新增 Tiếng Việt（排在语言列表最后，默认仍是简体中文）；登录页改为跟随面板语言并加了同一个语言切换器；六种语言的键集合由测试保证一致（越南语翻译感谢 `@mkbyme`，`PR #18`）。 |
+| 2026-12-03 08:49:55 | v1.6.58 - 🔒 **安全更新（请尽快升级）**：修复特定请求下不带密钥也能调用业务接口的问题（端口直接暴露在公网时影响最大，管理接口不受影响）；升级 FastAPI 0.165 / Starlette 1.10；模型测试页支持单独设置的管理密钥（感谢 `@itachi114514`，`PR #17`）。 |
 | 2026-11-25 10:52:00 | v1.6.57 - 🩹 **修复模型测试页直接打开卡在加载中**：直接打开或刷新 #playground 不再停在加载中；若尚无模型会自动加载一次，已加载则不重置已选，仪表盘刷新列表时也会保留当前所选模型。 |
 | 2026-11-25 10:39:00 | v1.6.56 - ⏱️ **真实耗时与测试指标**：修复流式日志只记开始（2–5ms）错误，改记至流结束并加 ttft_ms，日志页同步显示；模型测试页显示思考、首字、字/秒与总耗时、实时等待计时及「不思考（最快）」。实测 gemini-4-neon 不思考约 8 秒、low 4～110 秒，正文输出约 1 秒，网关为毫秒级。 |
-| 2026-11-24 23:17:00 | v1.6.55 - 👤 **直贴整段 Cookie、改标签与小内存**：添加账号可直接粘贴完整浏览器 Cookie，无需先加再补更新，并拦截重复账号或空输入；面板卡片可直接改标签（限长度）；README 新增小内存指南（3 账号约 85–105 MB 内存、空闲 CPU <1%、请求约 2 ms；推算 256 MB 可跑、推荐 512 MB+，附精简/停用用量统计建议）；感谢 @lianjiexu08-ui（PR #12/#13/#14）。 |
+| 2026-11-24 23:17:00 | v1.6.55 - 👤 **直贴整段 Cookie、改标签与小内存**：添加账号可直接粘贴完整浏览器 Cookie，无需先加再补更新，并拦截重复账号或空输入；面板卡片可直接改标签（限长度）；README 新增小内存指南（3 账号约 85–105 MB 内存、空闲 CPU <1%、请求约 2 ms；推算 256 MB 可跑、推荐 512 MB+，附精简/停用用量统计建议）；感谢 `@lianjiexu08-ui`（`PR #12`/#13/#14）。 |
 | 2026-11-24 22:02:00 | v1.6.54 - 🏷️ **模型列表直出网页真名并按账号实时同步**：谷歌改名后，各接口与面板模型列表现直接列出真实名称 gemini-auto、gemini-4-hydrogen、gemini-4-neon 与 gemini-4-carbon（原 4 Argon），后续随网站自动更新。各账号独立维护自己的实时模型，列表取可用或密钥绑定账号的并集，请求只发往持有该模型的账号。旧名、无版本别名与历史真名继续可用，白名单、熔断与计费互通，并修复 4 Carbon 错名且超时调为 300 秒。 |
 | 2026-11-24 20:30:00 | v1.6.53 - 🔑 **谷歌改版后恢复登录**：11 月 20 日起谷歌要求整套 Cookie（含 gemini.google.com 的 OSID），只给 __Secure-1PSID/1PSIDTS 会被跳到登录页，旧版却把登录页当成登录成功，一直以访客身份运行（只剩一个 Auto 模型，其他模型报 400）。现在接收整套 Cookie 并按各自域名发送，被跳到登录页会如实报过期并提示处理方法；浏览器插件需升级到 1.4.0，或在面板粘贴整段 Cookie。GHCR 镜像新增 arm64 |
 | 2026-10-27 11:41:00 | v1.6.52 - 🎚️ **模型名后缀选思考档位**：只能填模型名、填不了推理参数的客户端，写 gemini-pro@think=high 就能选档（none / low / medium / high），OpenAI chat、Responses、Anthropic 三个接口通用，后缀优先于请求体里的思考参数 |
@@ -98,16 +93,18 @@
 <details>
 <summary><b>点击展开模型列表与思考档位说明</b></summary>
 
-| 列出的真实名字 | 网页名字 | 定位 | 可用的旧名/别名 |
+下表仅为示例，实际可用模型以各账号的探测结果为准。
+
+| API 模型 ID | 网页模型原名 | 定位 | 可用的旧名/别名 |
 |------|------|------|------|
 | `gemini-auto` | Auto | 自动选择 | `gemini-flash-lite` |
 | `gemini-4-hydrogen` | 4 Hydrogen | 日常 | `gemini-flash`、`gemini-hydrogen` |
 | `gemini-4-neon` | 4 Neon | 深度分析 | `gemini-pro`、`gemini-neon` |
 | `gemini-4-carbon` | 4 Carbon（11-24 前叫 `4 Argon`） | 代码和复杂任务；**账号心跳有该模型时才列出** | `gemini-argon`、`gemini-4-argon`、`gemini-carbon` |
 
-- **模型名随网页动态更新**：模型列表直接展示账号心跳报出的网页真实名字（`gemini-` + 网页名 slug，多账号取并集并保持心跳顺序）；谷歌改名或上新模型后自动跟着变，无需升级服务。`gemini-4-carbon` 等非基础模型仍只在至少一个账号心跳确实报出时才列出。旧名（`gemini-pro` / `gemini-flash` / `gemini-flash-lite` / `gemini-argon` / `gemini-4-argon`）以及不带版本号的类别名（`gemini-neon` / `gemini-hydrogen` / `gemini-carbon`，Auto 本身无版本号）作为隐藏别名继续可调（不再列出）；心跳给过的旧真实名字会持久化保存在 `data/` 中（如 `data/model-names.json`），重启不丢，谷歌以后改名时旧真实名字仍可继续调用。服务刚启动、还没有任何账号心跳成功时，模型列表暂时显示 `gemini-pro` / `gemini-flash` / `gemini-flash-lite`（不会空列表），拿到心跳后切换为网页真实名字。
+- **模型名随网页动态更新**：API 模型列表使用由上游原名派生的模型 ID（`gemini-` + 网页名 slug，多账号取并集并保持心跳顺序）；谷歌改名或上新模型后自动跟着变，无需升级服务。`gemini-4-carbon` 等非基础模型仍只在至少一个账号心跳确实报出时才列出。旧名（`gemini-pro` / `gemini-flash` / `gemini-flash-lite` / `gemini-argon` / `gemini-4-argon`）以及不带版本号的类别名（`gemini-neon` / `gemini-hydrogen` / `gemini-carbon`，Auto 本身无版本号）作为隐藏别名继续可调（不再列出）；心跳给过的旧真实名字会持久化保存在 `data/` 中（如 `data/model-names.json`），重启不丢，谷歌以后改名时旧真实名字仍可继续调用。服务刚启动、还没有任何账号心跳成功时，API 模型列表暂时显示 `gemini-pro` / `gemini-flash` / `gemini-flash-lite`（不会空列表），拿到心跳后切换为从网页原名派生的模型 ID。
 - **按账号实时、各算各的**：每个账号只用自己心跳报上来的模型（非 Pro 账号的模型和名字可能不同）。列表是当前可用账号的并集（访问密钥绑定了账号时只算绑定的号，过期 / 禁用的号不算）；请求只会发给自己列表里有这个模型的账号，绝不会悄悄换成别的号上的另一个模型——都没有回 400，有这个模型的号只是忙满回 529。面板账号页能看到每个账号自己的模型。改名历史存在 `data/model-names.json`。
-- **`gemini-flash-thinking` 已下线**：它只是"flash + 思考模式"的假模型，思考现在是每个模型都有的档位（见下）。为兼容老客户端，`gemini-flash-thinking`、`gemini-2.5-flash-thinking`、`gemini-2.0-flash-thinking` 以及内部名 `gemini-3-flash-thinking*` **仍然可以调**（隐藏别名，等同 `gemini-4-hydrogen` / `gemini-flash`），只是不再出现在任何模型列表里；想要思考内容请改传档位参数。 例外：访问密钥的「允许模型」里勾过 `gemini-flash-thinking` 的，这把密钥拉到的模型列表里仍会列出它（免得只勾了它的旧密钥拉到空列表），新签发的密钥请改选 `gemini-4-hydrogen` 或填写 `gemini-flash`（两者互通）。⚠️ 行为变化：老客户端不传档位调用 `gemini-flash-thinking` 时，v1.6.42 会回传思考内容，现在不再回传（没请求的思考一律不回传）。
+- **`gemini-flash-thinking` 已下线**：它只是"flash + 思考模式"的假模型，思考档位是请求参数，不是独立模型。为兼容老客户端，`gemini-flash-thinking`、`gemini-2.5-flash-thinking`、`gemini-2.0-flash-thinking` 以及内部名 `gemini-3-flash-thinking*` **仍然可以调**（隐藏别名，等同 `gemini-4-hydrogen` / `gemini-flash`），只是不再出现在任何模型列表里；想要思考内容请改传档位参数。 例外：访问密钥的「允许模型」里勾过 `gemini-flash-thinking` 的，这把密钥拉到的模型列表里仍会列出它（免得只勾了它的旧密钥拉到空列表），新签发的密钥请改选 `gemini-4-hydrogen` 或填写 `gemini-flash`（两者互通）。⚠️ 行为变化：老客户端不传档位调用 `gemini-flash-thinking` 时，v1.6.42 会回传思考内容，现在不再回传（没请求的思考一律不回传）。
 - **思考三档**：`low` / `medium` / `high`，对应网页上的低 / 中 / 高三档（实测 `high` 想得最深、也最慢；`low` 与 `medium` 的差别在实测里分不太开）。
 - **默认档 `low`**：客户端**没指定档位**时（没传思考参数的，和要了思考但没说几档的），用「默认思考档位」（环境变量 `DEFAULT_THINKING_LEVEL`，或面板「设置 → 思考」，保存即时生效、无需重启），出厂 `low`。
   - ⚠️ **速度代价**：实测默认 `low` 比不思考**平均每个请求多约 5 秒**（flash 简单题 6.5 / 8.8 秒 → 8.6 / 16.6 秒）。最看重速度就把默认档设成 **`off`**（不思考、最快，与旧版不传参数时发给上游的请求完全一样）。前置代理有首字节超时的（如 EdgeOne 免费版 15 秒）尤其要留意非流式请求。流式请求也有代价：没提思考的请求按默认档开的思考不回传，**正文要等思考做完才开始出**（期间只有保活帧，连接不会被代理掐断），pro 遇到需要推理的题 `low` 档实测总耗时 36～47 秒 —— 对首字延迟敏感就用 `off`。⚠️ `off`（以及默认档本身）管的是**没指定档位**的请求：没传思考参数的，和要了思考但没说几档的（Claude Code 出厂请求就是这种，所以 Claude Code 默认也跟随默认档）。客户端**明确指定了档位**的（Codex / Cursor 选了 low/medium/high、Anthropic 给了 `budget_tokens`、Claude Code `/effort max` 等）默认档管不到；要所有请求都不思考（真正最快），关掉下面的总闸 `EXTENDED_THINKING_ENABLED=false`。
@@ -127,6 +124,13 @@
 
 </details>
 
+#### 按账号探测模型
+
+- 在「账号管理」找到对应账号，点「探测模型」。账号卡片按上游返回的原名显示，如 **Auto**、**4 Hydrogen**、**4 Neon**、**4 Carbon**；`Everyday help`、`Deeper analysis` 等是网页说明，不是模型名。客户端仍使用 `gemini-auto`、`gemini-4-neon` 等 API 模型 ID。
+- 初始化、健康检查和保活会读取模型列表。启用额外的自动探测后，若最近一次探测已超过设定间隔（默认 15 分钟），后台会补查。可在「设置 → 模型探测」调整或关闭额外轮询，无需修改 `.env`；手动探测不受此开关影响。
+- 探测只读取上游账号返回的模型列表，不发起对话或消耗生成额度。面板显示探测状态和最后成功时间；临时失败时保留上一份结果并提示未能刷新，未探测到结果时不把默认模型当成该账号已确认的模型。
+- **思考档位单列**：`low` / `medium` / `high` 是网关可请求的档位，不是上游已逐账号、逐模型验证的支持列表。当前模型列表响应不提供这类明细；关闭「允许思考（总闸）」后，面板显示思考已关闭。
+
 ### 🔐 安全与认证
 
 - API Key 自动生成（`sk-` 前缀 + 32 位随机字符串）
@@ -144,7 +148,7 @@
 - 热更新 Cookie API，无需重启容器
 - 支持通过 API 动态添加/移除账号
 - 健康检查历史记录，为 Web 面板提供数据支撑
-- **Cookie 轮换循环启动即跑**：以前只有「启动时拿不到 token」才会拉起轮换循环，正常启动的网关从不轮换、Cookie 过几小时就死（[issue #11](https://github.com/xwteam/gemini2api/issues/11)）；现在无条件常驻
+- **Cookie 轮换循环启动即跑**：以前只有「启动时拿不到 token」才会拉起轮换循环，正常启动的网关从不轮换、Cookie 过几小时就死（`issue #11`）；现在无条件常驻
 - **两种保活方式自动区分**：浏览器插件推送 cookie 的账号自动改为浏览器保活、服务端不再轮换（双方各自轮换会互相把会话顶下线）；会话被谷歌打回登录页的账号对外如实报 `expired`，插件据此及时补救
 - **识别 HTTP 200 里的拒绝块**：Gemini 有时在 200 响应正文里塞一个拒绝块（限流 / 会话过期 / 上下文超长 / 人机验证）。以前这类请求表现为「空回复」且不触发任何自愈，现在会被转成明确错误并走冷却 + 换号重试，可用 `BARD_ERROR_CODES` 为具体 code 配上语义
 - **多轮续接钉回同一账号**：`/v1/chat/completions` 带 `conversation_id` 的多轮对话，后续轮次钉在服务上一轮的那个账号上，带完整的续接元数据（`[cid, rid, rcid]`）接着上游 Gemini 的同一个会话往下聊、只发最新一条用户消息（以前存的续接参数格式不对、也不记账号，其实每一轮都新开了会话）。流式请求同样续接，`conversation_id` 由客户端自己带上即可。那个账号不可用（过期 / 被删 / 不在访问密钥绑定的账号里 / 满载）、记下的元数据用不了、上一轮由第三方兜底回答、或新的一轮不只是一条用户消息（比如带着工具结果）时，自动改发完整历史、新开会话，绝不只发最后一句而悄悄丢掉上下文；用 Gem 模型时以 Gem 绑定的账号为准
@@ -163,13 +167,13 @@
 
 - 可视化管理界面，支持 简体中文 / 繁體中文 / English / 日本語 / 한국어 / Tiếng Việt 六种语言（右上角切换，登录页同步），API Key 登录认证
 - 右上角控制栏：语言切换、主题切换、服务重启、登出
-- 仪表盘：运行时间实时计时、二维码卡片（支持图片放大）、系统信息（版本/Python/OS/内存/CPU/PID/运行模式）、配置管理（轮换策略/并发上限）、账号状态总览、可用模型列表
-- **热更新资源**：`api/` 目录 volume 挂载，二维码图片和文字配置修改后刷新页面即生效，无需重建容器
-- 账号管理：添加账号（可直接粘贴整段 Cookie）/删除账号、在线编辑标签、单独更新 Cookie、健康检测
+- 仪表盘：运行时间实时计时、系统信息（版本/Python/OS/内存/CPU/PID/运行模式）、配置管理（轮换策略/并发上限）、账号状态总览、可用模型列表
+- 账号管理：添加账号（可直接粘贴整段 Cookie）/删除账号、在线编辑标签、单独更新 Cookie、健康检测、按账号探测模型
+- **账号级代理出口**：添加账号或插件导入时可填 HTTP / HTTPS / SOCKS4 / SOCKS5 / SOCKS5H 代理；兼容 `host:port`、`user:pass@host:port`、`host:port:user:pass`、IPv6 等常见导出格式，留空走服务器默认出口；面板只显示 `user:***@host:port`，不会明文回显代理密码。
+- **插件导入**：账号页可直接下载配套浏览器插件（Chrome / Edge 加载已解压扩展），在同一个无痕窗口登录 Gemini 后，由插件在本地读取 Cookie 并推送到面板；面板提供「复制面板地址」「复制管理密钥」按钮，粘贴到插件设置即可。服务器不会主动读取浏览器 Cookie。
 - **设置页面**：可视化管理运行时配置（性能、速率限制、健康检查、账号管理等），修改即时生效并传播到运行时
 - **模型映射**：将请求中的模型名映射到实际使用的模型（如 gpt-4o → gemini-2.5-pro）
-- **访问密钥**：签发/编辑/停用/吊销可分发的入站密钥，列表直接显示状态、用量与权限范围（与下面的「API Key 管理」无关，那管的是第三方**出站** Key）
-- **API Key 管理**：集中管理第三方大模型 API Key（OpenAI/Anthropic/Gemini/OpenRouter/自定义），支持导入导出
+- **访问密钥**：签发/编辑/停用/吊销可分发的入站密钥，列表直接显示状态、用量与权限范围（只管入站密钥；第三方出站 Key 仍可通过管理 API 配置）
 - Playground：在线测试 API 请求。每条回复下方显示思考时间、首字时间（TTFT）、输出速度（字/秒）和总耗时，等待时实时计时，并在思考档位中新增「不思考（最快）」选项。
 - 实时日志：结构化表格展示，支持方向过滤、文本搜索、分页（每页15条）、JSON 详情面板，日志持久化到磁盘（重启不丢失）。日志页会显示流式请求的真实总耗时与首字时间（TTFT）。
 - 深色/浅色主题切换，响应式移动端适配
@@ -276,15 +280,15 @@
 
 首次部署和后续更新都用同一条命令。脚本快进到当前分支的上游最新提交，从源码构建镜像，启动后等待健康检查。它只发布宿主机端口 `10006`，容器内部仍监听 `5918`。
 
-打开 `http://服务器IP:10006/`，在 Web 面板的「账号管理」「API 管理」和「设置」配置业务参数，不需要创建 `.env` 或修改源码。首次登录且没有显式配置过密钥时，在服务器运行 `./deploy.sh --show-key` 查看自动生成的登录密钥。密钥、账号和面板设置保存在 `data/`，升级不会清空；已有 `.env` 会保留并继续读取。
+打开 `http://服务器IP:10006/`，在 Web 面板的「账号管理」和「设置」配置业务参数；第三方出站 Key 通过管理 API 配置。不需要创建 `.env` 或修改源码。首次登录且没有显式配置过密钥时，在服务器运行 `./deploy.sh --show-key` 查看自动生成的登录密钥。密钥、账号和面板设置保存在 `data/`，升级不会清空；已有 `.env` 会保留并继续读取。
 
-下方是使用预构建镜像、手动填写 `.env` 的旧部署方式。
+下方是使用上游预构建镜像、手动填写 `.env` 的旧部署方式。要使用本仓库的面板，请按上方步骤从源码部署。
 
 ### 1. 获取 Cookie
 
 > [!IMPORTANT]
 > **谷歌 2026-11-20 改版后，只有下面这两个值已经不够了。** 只带 `__Secure-1PSID` / `__Secure-1PSIDTS` 打开 Gemini 会被跳到谷歌登录页、以未登录访客身份运行（只剩一个 Auto 模型，其他模型一律报错）。现在需要浏览器里**完整的谷歌 Cookie**，包括 `gemini.google.com` 自己的 `OSID` / `__Secure-OSID`；只有这两个值的账号会被判为认证失败（状态 `expired`），错误信息是「谷歌要求完整 Cookie（含 gemini.google.com 的 OSID），请把浏览器插件升级到 1.4.0 或在面板粘贴整段 Cookie」。
-> - **推荐**：装浏览器插件 [**gemini2api-plugin**](https://github.com/xwteam/gemini2api-plugin) **1.4.0 及以上**，它会把整套 Cookie（含 `OSID`）自动推过来；1.3.x 及更早只推这两个值，请升级。
+> - **推荐**：装浏览器插件 **gemini2api-plugin** **1.4.0 及以上**，它会把整套 Cookie（含 `OSID`）自动推过来；1.3.x 及更早只推这两个值，请升级。
 > - **手动**：直接在面板「账号管理」→「添加账号」或「更新 Cookie」里粘贴**整段 Cookie**（添加账号时粘贴整段后无需再填下面两个值）：开发者工具 → **Network**（网络）→ 任选一个发往 `gemini.google.com` 的请求 → Request Headers 里的 `Cookie`，整段复制。（首次通过 `.env` / `accounts.json` 启动时可按下面步骤填写这两个值，之后再到面板「更新 Cookie」粘贴整段；账号标签也可在面板里直接在线修改。）
 > - 完整 Cookie 只保存在该账号的 `data/cookies/<hash>.json`，`.env` / `accounts.json` 照旧只存这两个值；每个请求按 Cookie 的真实域名发送（`OSID` 只发给 gemini.google.com）。
 
@@ -378,7 +382,7 @@ gemini2api 内置 Cookie 自动轮换机制：默认每 30 分钟（`REFRESH_INT
 
 > [!IMPORTANT]
 > **`REFRESH_INTERVAL` 的默认值已由 5 分钟改为 30 分钟，并在代码里夹了 10 分钟的硬下限**（配得更小会被自动抬到 10 并在启动日志里点名）。
-> 原因：以前轮换循环**只在「启动时拿不到 token」的情况下才会被拉起**，正常启动的网关其实从不轮换，Cookie 过几个小时就死（[issue #11](https://github.com/xwteam/gemini2api/issues/11)）。现在改成启动就常驻，同一个间隔下对 Google 的后台请求量会涨到约 3.5 倍，所以间隔必须相应放宽——轮换太勤在 Google 看来很像自动化，容易触发风控、反而把 session 搞死。
+> 原因：以前轮换循环**只在「启动时拿不到 token」的情况下才会被拉起**，正常启动的网关其实从不轮换，Cookie 过几个小时就死（`issue #11`）。现在改成启动就常驻，同一个间隔下对 Google 的后台请求量会涨到约 3.5 倍，所以间隔必须相应放宽——轮换太勤在 Google 看来很像自动化，容易触发风控、反而把 session 搞死。
 
 如需手动添加账号或更新 Cookie，可通过 Web 面板的「账号管理」→「添加账号」或「更新 Cookie」直接粘贴**整段 Cookie**（含 `OSID`），无需重启服务；账号标签也可在面板在线修改，见上面「1. 获取 Cookie」里的说明。
 
@@ -390,7 +394,7 @@ gemini2api 内置 Cookie 自动轮换机制：默认每 30 分钟（`REFRESH_INT
 同一个谷歌会话**只能由一方轮换**：浏览器和服务端各自调 RotateCookies 时，后一方拿着已被对方换掉的旧 `__Secure-1PSIDTS` 去换就会 401、整个会话被踢下线（表现为「经常掉线、要重新登录」）。所以每个账号在两种方式里二选一：
 
 - **服务端轮换**（默认）：本服务按 `REFRESH_INTERVAL` 定时调 RotateCookies。新添加的账号、面板「更新 Cookie」、脚本 / curl 提交的 cookie 都走这种方式。
-- **浏览器保活**：配套浏览器插件 [**gemini2api-plugin**](https://github.com/xwteam/gemini2api-plugin) 装在你本地的浏览器（住宅 IP）里，由浏览器维持会话，插件把新 cookie 推给本服务。**插件推送成功的账号会自动改为浏览器保活，服务端从此不再轮换它**（按请求头 `X-Gemini2API-Keepalive` 识别；不带这个头的旧版插件按它请求自带的 `Origin: chrome-extension://…` 识别）。插件需 **1.4.0 及以上**：它推送整套 Cookie（含 `gemini.google.com` 的 `OSID`）；1.3.x 及更早只推 `__Secure-1PSID` / `__Secure-1PSIDTS`，谷歌 2026-11-20 改版后这样的账号只能以访客身份运行，会被判为认证失败。
+- **浏览器保活**：配套浏览器插件 **gemini2api-plugin** 装在你本地的浏览器（住宅 IP）里，由浏览器维持会话，插件把新 cookie 推给本服务。**插件推送成功的账号会自动改为浏览器保活，服务端从此不再轮换它**（按请求头 `X-Gemini2API-Keepalive` 识别；不带这个头的旧版插件按它请求自带的 `Origin: chrome-extension://…` 识别）。插件需 **1.4.0 及以上**：它推送整套 Cookie（含 `gemini.google.com` 的 `OSID`）；1.3.x 及更早只推 `__Secure-1PSID` / `__Secure-1PSIDTS`，谷歌 2026-11-20 改版后这样的账号只能以访客身份运行，会被判为认证失败。
 
 补充说明：
 
@@ -587,13 +591,14 @@ curl -X POST http://localhost:5918/v1/images/generations \
 
 | 方法 | 端点 | 功能 |
 |------|------|------|
-| GET | `/status` | 服务状态（账号池概览 + 轮询策略） |
+| GET | `/status` | 服务状态（账号池概览 + 轮询策略；账号项含模型探测状态） |
 | GET | `/system-info` | 系统信息（版本/Python/OS/内存/CPU/PID/运行模式） |
-| GET | `/accounts` | 所有账号列表及状态 |
+| GET | `/accounts` | 所有账号列表及状态（含各账号 `model_probe`） |
 | POST | `/accounts` | 动态添加新账号（支持整套 Cookie） |
 | PATCH | `/accounts/{id}` | 修改账号标签 |
 | DELETE | `/accounts/{id}` | 移除指定账号 |
 | GET | `/accounts/{id}/check` | 检测单个账号状态 |
+| POST | `/accounts/{id}/probe-models` | 探测指定账号的模型列表（不发生成请求）；返回 `account_id` 和 `model_probe` |
 | GET | `/check-account` | 检测所有账号状态 |
 | POST | `/reload-cookies` | 热更新 Cookie（无需重启容器） |
 | PUT | `/accounts/{id}/cookies` | 更新指定账号的 Cookie |
@@ -615,7 +620,8 @@ curl -X POST http://localhost:5918/v1/images/generations \
 | GET | `/verify` | 验证 API Key 有效性（登录用） |
 | POST | `/restart` | 重启服务（面板右上角一键重启） |
 | GET | `/check-update` | 检查是否有新版本 |
-| POST | `/update` | 触发更新到最新版本 |
+| POST | `/update` | 返回更新命令，不会自动执行 |
+| GET | `/plugin/download` | 下载账号导入用的浏览器插件 ZIP（需管理密钥） |
 | GET | `/logs` | 结构化日志分页查询（支持 direction/search/limit/offset） |
 | GET | `/logs/state` | 日志记录状态（enabled/paused） |
 | POST | `/logs/state` | 更新日志记录状态 |
@@ -629,6 +635,8 @@ curl -X POST http://localhost:5918/v1/images/generations \
 | POST | `/playground/chat/completions` | 模型测试页使用的对话接口：管理密钥鉴权，请求和响应格式与 `/v1/chat/completions` 相同 |
 
 > 访问密钥的 6 个 `/admin/access-keys` 端点见下文 [🔑 访问密钥](#-访问密钥)。
+
+`model_probe` 中的 `models` 是 API 模型 ID 数组，`model_names` 用 ID 查上游模型原名；`status` 为 `unknown`（尚未探测）、`ok`（成功）、`stale`（探测失败，仍有上次结果）、`failed`（探测失败，无历史结果）或 `unavailable`（账号当前无法探测）。`checked_at` / `last_success_at` 分别记录最后尝试和最后成功时间；`thinking_levels` 与 `thinking_levels_source` 单独说明网关的思考档位，不代表上游逐模型验证结果。
 
 ### 系统
 
@@ -767,7 +775,7 @@ curl -X POST http://localhost:5918/admin/access-keys/3/reset-usage \
 <summary><b>点击展开配置说明</b></summary>
 
 > [!IMPORTANT]
-> **面板改过的设置项优先级高于环境变量。** 在 Web 面板「设置」页（以及「API 管理」页的兜底开关）保存过的项会写进
+> **面板改过的设置项优先级高于环境变量。** 在 Web 面板「设置」页（以及管理 API 的兜底开关）保存过的项会写进
 > `data/settings-overrides.json`（`data/` 是 docker-compose 的持久化 bind mount），
 > 并在每次启动时回放、**覆盖**下表中对应的环境变量。
 > 这是刻意的：面板上关掉 `LOG_BODIES_ENABLED` 之后，`docker compose restart` 不能把它
@@ -791,6 +799,8 @@ curl -X POST http://localhost:5918/admin/access-keys/3/reset-usage \
 | `RATE_LIMIT_MAX` | ❌ | `10` | 窗口内最大请求数 |
 | `HEALTH_CHECK_ENABLED` | ❌ | `true` | 启用定时账号状态检测 |
 | `HEALTH_CHECK_INTERVAL` | ❌ | `5` | 检测间隔（分钟） |
+| `MODEL_PROBE_ENABLED` | ❌ | `true` | 启用额外的账号模型探测；可在面板「设置 → 模型探测」关闭，不影响健康检查、保活和手动探测 |
+| `MODEL_PROBE_INTERVAL` | ❌ | `15` | 距上次模型探测多久才由后台补查（分钟）；可在面板调整 |
 | `ACCOUNTS_FILE` | ❌ | `data/accounts.json` | 多账号配置文件路径（不存在则使用环境变量单账号模式）。v1.6.49 起默认放在挂载卷 `data/` 里，容器重建（升级）不再丢面板加的账号；旧默认位置的 `accounts.json` 会在启动时复制过来 |
 | `ROTATION_STRATEGY` | ❌ | `round-robin` | 轮询策略：`round-robin`（轮询）/ `failover`（故障转移） |
 | `MAX_CONCURRENT_PER_ACCOUNT` | ❌ | `8` | 每账号最大并发请求数 |
@@ -814,7 +824,7 @@ curl -X POST http://localhost:5918/admin/access-keys/3/reset-usage \
 | `CORS_ALLOW_CREDENTIALS` | ❌ | `true` | CORS 是否允许携带凭据 |
 | `IMAGE_DOWNLOAD_SIZE_SUFFIX` | ❌ | `=s2048` | 生图代下载尺寸后缀（`=s0` 为全分辨率原图） |
 | `IMAGE_DOWNLOAD_TIMEOUT` | ❌ | `25.0` | 单次图片下载 HTTP 超时（秒） |
-| `FALLBACK_ENABLED` | ❌ | `false` | 启用 Gemini→第三方兜底：任意 Gemini 模型报错/返回空响应时，自动改用 API Key 池中的第三方模型原生重试（面板「API 管理」页的兜底开关会写进 `data/settings-overrides.json`，优先级高于这里，升级不丢） |
+| `FALLBACK_ENABLED` | ❌ | `false` | 启用 Gemini→第三方兜底：任意 Gemini 模型报错/返回空响应时，自动改用 API Key 池中的第三方模型原生重试（管理 API 的兜底开关会写进 `data/settings-overrides.json`，优先级高于这里，升级不丢） |
 | `FALLBACK_MODELS` | ❌ | — | 兜底模型（逗号分隔、按序尝试）；留空=自动选用池中所有"适合聊天"的第三方并随机轮询、失败换下一个 |
 | `DEFAULT_THINKING_LEVEL` | ❌ | `low` | 客户端没指定档位时用的档位：`off` / `low` / `medium` / `high`。`low` 实测每请求平均多约 5 秒，`off` 最快；面板「设置 → 思考」可即时切换。客户端完全没提思考时，按默认档开的思考不回传给客户端 |
 | `EXTENDED_THINKING_ENABLED` | ❌ | `true` | 思考总闸（高级/兼容项）：`false` = 四个协议一律不思考，连客户端明确要求的也忽略 |
@@ -889,7 +899,7 @@ gemini2api/
 │   │   ├── research.py
 │   │   ├── admin.py
 │   │   ├── settings.py         # 设置管理 API
-│   │   ├── api_keys.py         # API Key 管理 API
+│   │   ├── api_keys.py         # 第三方 Key 池 API
 │   │   └── model_mapping.py    # 模型映射 API
 │   └── utils/                  # 工具函数
 │       ├── tools.py            # 函数调用桥接
@@ -900,10 +910,6 @@ gemini2api/
 │   ├── model-mapping.json      # 模型名映射配置
 │   ├── usage-stats.json        # 用量统计快照
 │   └── cookies/                # Cookie 持久化存储
-├── api/                        # 热更新资源（Docker 卷挂载，修改无需重建）
-│   ├── qr-config.json          # 二维码卡片文字配置
-│   ├── wechat-qr.png           # 微信二维码图片
-│   └── sponsor-qr.png          # 赞助二维码图片
 ├── static/                     # Web 管理面板
 │   ├── index.html              # 主页面（SPA）
 │   ├── login.html              # 登录页
@@ -931,7 +937,7 @@ gemini2api/
 - [x] Web 管理面板
 - [x] 反检测与协议伪装（TLS 指纹一致性、Cookie 持久化、版本自动同步）
 - [x] 设置页面（可视化配置管理）
-- [x] API Key 管理（第三方大模型 Key 集中管理）
+- [x] 第三方大模型 Key 池（通过管理 API 配置）
 - [x] 统一转发引擎（一个接口调用所有大模型）
 - [x] 模型映射（别名→实际模型名，如 gpt-4o → gemini-2.5-pro）
 - [x] 轮换策略运行时热更新（设置修改即时生效）
@@ -941,21 +947,15 @@ gemini2api/
 - [x] 图片/文件上传支持
 - [x] AI 生成图片（`/v1/images/generations` + 三家对话接口嵌图）
 - [x] 自动清理 Gemini 网页端堆积会话（默认关闭，开启后白名单仅清理本服务自己创建的会话、保留置顶，不碰用户手动创建的会话）
-- [x] [issues #2](https://github.com/xwteam/gemini2api/issues/2) 自定义 Gemini Gem 支持（管理面板列出/新建/改/删 + 暴露为模型名调用）
-- [x] [issues #6](https://github.com/xwteam/gemini2api/issues/6) [#7](https://github.com/xwteam/gemini2api/issues/7) 原生 Gemini 扩展思考支持（`reasoning_effort` 开启，思考过程逐帧流式、先于答案显示 + 模型测试面板「思考」开关 + 一键关不影响普通聊天）
-- [x] API 管理页 Gemini 兜底一键开关（即时开/关兜底链并持久化，无需改 .env 重启）
+- [x] `issues #2` 自定义 Gemini Gem 支持（管理面板列出/新建/改/删 + 暴露为模型名调用）
+- [x] `issues #6` `#7` 原生 Gemini 扩展思考支持（`reasoning_effort` 开启，思考过程逐帧流式、先于答案显示 + 模型测试面板「思考」开关 + 一键关不影响普通聊天）
+- [x] Gemini 兜底开关（通过管理 API 即时开/关并持久化，无需改 .env 重启）
 
 ---
 
-## ☕ 赞赏 & 共享
-
-> 完整内容请查看 [SPONSORS.md](SPONSORS.md)
-
-觉得有帮助？请作者喝杯咖啡，或加入微信交流群获取使用帮助。二维码见页面顶部。
+## 参与贡献
 
 Gemini2API 主要由个人维护，欢迎通过代码、文档、修复或 PR 参与建设。
-
-**参与贡献：**
 
 1. Fork 本仓库
 2. 创建分支 `git checkout -b feature/your-feature`
@@ -966,46 +966,22 @@ Gemini2API 主要由个人维护，欢迎通过代码、文档、修复或 PR �
 
 ## 🙏 致谢
 
-<div align="center">
-<table>
-  <tr>
-    <td align="center"><a href="https://github.com/lianjiexu08-ui"><img src="https://github.com/lianjiexu08-ui.png?size=128" width="64" height="64" alt="lianjiexu08-ui"><br><sub><b>@lianjiexu08-ui</b></sub></a><br><sub><a href="https://github.com/xwteam/gemini2api/pull/12">PR #12–14</a></sub></td>
-    <td align="center"><a href="https://github.com/Cznorth"><img src="https://github.com/Cznorth.png?size=128" width="64" height="64" alt="Cznorth"><br><sub><b>@Cznorth</b></sub></a><br><sub><a href="https://github.com/xwteam/gemini2api/pull/16">PR #16</a></sub></td>
-    <td align="center"><a href="https://github.com/itachi114514"><img src="https://github.com/itachi114514.png?size=128" width="64" height="64" alt="itachi114514"><br><sub><b>@itachi114514</b></sub></a><br><sub><a href="https://github.com/xwteam/gemini2api/pull/17">PR #17</a></sub></td>
-    <td align="center"><a href="https://github.com/mkbyme"><img src="https://github.com/mkbyme.png?size=128" width="64" height="64" alt="mkbyme"><br><sub><b>@mkbyme</b></sub></a><br><sub><a href="https://github.com/xwteam/gemini2api/pull/18">PR #18</a></sub></td>
-    <td align="center"><a href="https://github.com/Gentle-Lijie"><img src="https://github.com/Gentle-Lijie.png?size=128" width="64" height="64" alt="Gentle-Lijie"><br><sub><b>@Gentle-Lijie</b></sub></a><br><sub><a href="https://github.com/xwteam/gemini2api/pull/19">issue #23 / PR #19–24</a></sub></td>
-  </tr>
-</table>
-</div>
-
 <details>
 <summary><b>点击展开致谢详情</b></summary>
 
-感谢所有在 [Issues](https://github.com/xwteam/gemini2api/issues) 里提交 bug 复现、日志、兼容性反馈和功能建议的用户。这些反馈直接推动了 Cookie 保活、多账号轮换、模型选择、多语言支持、Web 面板等核心能力的迭代。
+感谢所有在 Issues 里提交 bug 复现、日志、兼容性反馈和功能建议的用户。这些反馈直接推动了 Cookie 保活、多账号轮换、模型选择、多语言支持、Web 面板等核心能力的迭代。
 
-特别感谢 [@Cznorth](https://github.com/Cznorth) 在 [PR #16](https://github.com/xwteam/gemini2api/pull/16) 里第一时间指出：谷歌 2026-11-20 改版后，Google 登录页里也带着 `SNlM0e`，服务会把它误当成有效会话、实际以未登录访客身份运行。这个判断已经合入 [v1.6.53](https://github.com/xwteam/gemini2api/releases/tag/v1.6.53)，同一版还补上了整套 Cookie 登录与浏览器插件 1.4.0。
+特别感谢 `@Cznorth` 在 `PR #16` 里第一时间指出：谷歌 2026-11-20 改版后，Google 登录页里也带着 `SNlM0e`，服务会把它误当成有效会话、实际以未登录访客身份运行。这个判断已经合入 v1.6.53，同一版还补上了整套 Cookie 登录与浏览器插件 1.4.0。
 
-同时感谢 [@lianjiexu08-ui](https://github.com/lianjiexu08-ui) 提交的 [PR #12](https://github.com/xwteam/gemini2api/pull/12)、[#13](https://github.com/xwteam/gemini2api/pull/13)、[#14](https://github.com/xwteam/gemini2api/pull/14)：#12 指出了面板添加的账号在容器重建后会丢失的问题（自 v1.6.49 起账号已默认持久化保存至 `data/`），#13 在线编辑账号标签与 #14 添加账号时直接粘贴整段 Cookie 的思路已在 v1.6.55 实现。
+同时感谢 `@lianjiexu08-ui` 提交的 `PR #12`、`#13`、`#14`：`#12` 指出了面板添加的账号在容器重建后会丢失的问题（自 v1.6.49 起账号已默认持久化保存至 `data/`），`#13` 在线编辑账号标签与 `#14` 添加账号时直接粘贴整段 Cookie 的思路已在 v1.6.55 实现。
 
-感谢 [@itachi114514](https://github.com/itachi114514) 在 [PR #17](https://github.com/xwteam/gemini2api/pull/17) 里修复了单独设置管理密钥（`ADMIN_API_KEY`）时模型测试页返回 401 的问题。该提交已直接合入，并随 [v1.6.58](https://github.com/xwteam/gemini2api/releases/tag/v1.6.58) 发布。
+感谢 `@itachi114514` 在 `PR #17` 里修复了单独设置管理密钥（`ADMIN_API_KEY`）时模型测试页返回 401 的问题。该提交已直接合入，并随 v1.6.58 发布。
 
-感谢 [@mkbyme](https://github.com/mkbyme) 在 [PR #18](https://github.com/xwteam/gemini2api/pull/18) 里提供了越南语（Tiếng Việt）翻译：管理面板的越南语界面以这份翻译为底稿，按项目原有的多语言结构重写后随 [v1.6.59](https://github.com/xwteam/gemini2api/releases/tag/v1.6.59) 发布；他在同一个 PR 里用 pip-audit 指出的依赖漏洞，也促成了 v1.6.58 的安全更新。
+感谢 `@mkbyme` 在 `PR #18` 里提供了越南语（Tiếng Việt）翻译：管理面板的越南语界面以这份翻译为底稿，按项目原有的多语言结构重写后随 v1.6.59 发布；他在同一个 PR 里用 pip-audit 指出的依赖漏洞，也促成了 v1.6.58 的安全更新。
 
-感谢 [@Gentle-Lijie](https://github.com/Gentle-Lijie) 报告了 [issue #23](https://github.com/xwteam/gemini2api/issues/23)（自动清理会误删用户自己的网页会话，已在 [v1.6.60](https://github.com/xwteam/gemini2api/releases/tag/v1.6.60) 修复），并提交了 [PR #19](https://github.com/xwteam/gemini2api/pull/19)（已合并）、[#20](https://github.com/xwteam/gemini2api/pull/20)（已合并）、[#22](https://github.com/xwteam/gemini2api/pull/22)（拒答样本已采纳）、[#21](https://github.com/xwteam/gemini2api/pull/21)、[#24](https://github.com/xwteam/gemini2api/pull/24)。
+感谢 `@Gentle-Lijie` 报告了 `issue #23`（自动清理会误删用户自己的网页会话，已在 v1.6.60 修复），并提交了 `PR #19`（已合并）、`#20`（已合并）、`#22`（拒答样本已采纳）、`#21`、`#24`。
 
 </details>
-
----
-
-## ⭐ Star History
-
-<a href="https://star-history.com/#xwteam/gemini2api&Date">
- <picture>
-   <source media="(prefers-color-scheme: dark)" srcset="https://api.star-history.com/chart?repos=xwteam/gemini2api&type=date&theme=dark&legend=top-left" />
-   <source media="(prefers-color-scheme: light)" srcset="https://api.star-history.com/chart?repos=xwteam/gemini2api&type=date&legend=top-left" />
-   <img alt="Star History Chart" src="https://api.star-history.com/chart?repos=xwteam/gemini2api&type=date&legend=top-left" />
- </picture>
-</a>
 
 ---
 

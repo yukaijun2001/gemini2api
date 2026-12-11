@@ -28,6 +28,9 @@ Thumbs.db
 # Runtime data (bind-mounted in prod via ./data:/app/data)
 data/
 
+# Local workspace copies; do not publish or deploy them.
+/.local/
+
 # 个人监控脚本（含本地服务器信息，不开源）
 monitor_session.sh
 

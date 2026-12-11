@@ -32,11 +32,6 @@
   📖 Documentation: <a href="../zh-CN/README.md">简体中文</a> | <a href="../zh-TW/README.md">繁體中文</a> | English | <a href="../ja/README.md">日本語</a> | <a href="../ko/README.md">한국어</a>
 </p>
 
-<br>
-
-<a href="https://github.com/xwteam/gemini2api/issues"><img src="https://img.shields.io/github/issues/xwteam/gemini2api?style=flat-square" alt="Issues"></a>
-<a href="https://github.com/xwteam/gemini2api/stargazers"><img src="https://img.shields.io/github/stars/xwteam/gemini2api?style=flat-square" alt="Stars"></a>
-
 </div>
 
 ---
@@ -51,7 +46,7 @@
 > It is recommended to use Gemini Pro or higher subscription for complete model access and stable experience.
 
 > [!IMPORTANT]
-> Due to Google's risk control policies, cookie sessions typically expire after about 2 hours. We haven't found a perfect long-term solution yet. If you have experience or ideas on this, please share them via [Issue](https://github.com/xwteam/gemini2api/issues) or PR. We look forward to community wisdom.
+> Due to Google's risk control policies, cookie sessions typically expire after about 2 hours. We haven't found a perfect long-term solution yet. If you have experience or ideas on this, please share them via Issue or PR. We look forward to community wisdom.
 
 ---
 
@@ -65,12 +60,12 @@
 | Date | Update |
 |------|--------|
 | 2026-12-06 12:23:09 | v1.6.61 - 🧮 **Cleanup misreport fixed**: an account with no web conversations is no longer treated as a failed listing (verified on real accounts: Google returns an empty list), so the cleanup dry-run stops warning that the list was truncated on a clean account. Affects reporting and stale confirmation only, not deletion safety. |
-| 2026-12-06 12:15:25 | v1.6.60 - 🛑 **Chat cleanup no longer deletes your own sessions (Please Upgrade)**: Web chat cleanup now uses an allowlist to delete only sessions created by this service and defaults to off (CHAT_CLEANUP_ENABLED=false); added fallback auth via x-goog-api-key and ?key= for official Gemini SDKs; streaming tool responses now emit text delta events, account errors are no longer all reported as expired sessions, and two refusal replies were added (thanks @Gentle-Lijie, issue #23 / PR #19, #20, #22). |
-| 2026-12-03 08:58:16 | v1.6.59 - 🇻🇳 **Vietnamese panel**: The admin panel now supports Tiếng Việt (last in the language list; the default is still Simplified Chinese); the login page follows the panel language and gets the same language switcher; tests keep the key sets of all six languages identical (Vietnamese translation thanks to @mkbyme, PR #18). |
-| 2026-12-03 08:49:55 | v1.6.58 - 🔒 **Security Update (Upgrade ASAP)**: Fixed an issue where certain requests could call business endpoints without an API key (deployments with the port exposed directly to the public internet are most affected; admin endpoints are unaffected); upgraded to FastAPI 0.165 / Starlette 1.10; Playground now supports a separately configured admin key (thanks @itachi114514, PR #17). |
+| 2026-12-06 12:15:25 | v1.6.60 - 🛑 **Chat cleanup no longer deletes your own sessions (Please Upgrade)**: Web chat cleanup now uses an allowlist to delete only sessions created by this service and defaults to off (CHAT_CLEANUP_ENABLED=false); added fallback auth via x-goog-api-key and ?key= for official Gemini SDKs; streaming tool responses now emit text delta events, account errors are no longer all reported as expired sessions, and two refusal replies were added (thanks `@Gentle-Lijie`, `issue #23` / `PR #19`, `#20`, `#22`). |
+| 2026-12-03 08:58:16 | v1.6.59 - 🇻🇳 **Vietnamese panel**: The admin panel now supports Tiếng Việt (last in the language list; the default is still Simplified Chinese); the login page follows the panel language and gets the same language switcher; tests keep the key sets of all six languages identical (Vietnamese translation thanks to `@mkbyme`, `PR #18`). |
+| 2026-12-03 08:49:55 | v1.6.58 - 🔒 **Security Update (Upgrade ASAP)**: Fixed an issue where certain requests could call business endpoints without an API key (deployments with the port exposed directly to the public internet are most affected; admin endpoints are unaffected); upgraded to FastAPI 0.165 / Starlette 1.10; Playground now supports a separately configured admin key (thanks `@itachi114514`, `PR #17`). |
 | 2026-11-25 10:52:00 | v1.6.57 - 🩹 **Fix Playground stuck loading on direct open**: Directly opening or refreshing #playground now loads models once if empty instead of staying stuck loading, avoids resetting your selection, and keeps it when the dashboard refreshes the model list. |
 | 2026-11-25 10:39:00 | v1.6.56 - ⏱️ **Real Latency & Playground Metrics**: Fixed streaming logs recording only response start (2–5ms); latency_ms now measures until stream end and adds ttft_ms, both shown on the Logs page. Playground displays thinking, TTFT, chars/s speed, and total duration, a live waiting timer, and "No thinking (fastest)". Real gemini-4-neon tests take ~8s without thinking vs. 4–110s on low (~1s body output; millisecond gateway overhead). |
-| 2026-11-24 23:17:00 | v1.6.55 - 👤 **Full Cookie Add, Label Edit & Low-Memory Guide**: Adding an account now accepts pasting full browser Cookies directly instead of adding separately and updating again, rejecting duplicate accounts or empty input. Panel account cards support inline label editing with length limits. README adds a low-memory server guide (3 accounts use ~85–105 MB RAM, <1% idle CPU, ~2 ms per request; ~256 MB should suffice, 512 MB+ recommended; tips to trim/disable usage stats). Thanks @lianjiexu08-ui (PR #12, #13, #14). |
+| 2026-11-24 23:17:00 | v1.6.55 - 👤 **Full Cookie Add, Label Edit & Low-Memory Guide**: Adding an account now accepts pasting full browser Cookies directly instead of adding separately and updating again, rejecting duplicate accounts or empty input. Panel account cards support inline label editing with length limits. README adds a low-memory server guide (3 accounts use ~85–105 MB RAM, <1% idle CPU, ~2 ms per request; ~256 MB should suffice, 512 MB+ recommended; tips to trim/disable usage stats). Thanks `@lianjiexu08-ui` (`PR #12`, `#13`, `#14`). |
 | 2026-11-24 22:02:00 | v1.6.54 - 🏷️ **Real Web Model Names & Per-Account Sync**: Model lists across all APIs and the panel now show Google's live web names (gemini-auto, gemini-4-hydrogen, gemini-4-neon, gemini-4-carbon, formerly 4 Argon) and follow future web renames automatically. Each account tracks its own live model list (handling non-Pro differences); listed models reflect the union of usable or key-bound accounts, routing strictly to accounts holding the requested model. Legacy names (gemini-pro, gemini-flash, gemini-flash-lite, gemini-argon), versionless aliases, and historical names remain callable with compatible whitelists, circuit breaking, and billing, while fixing 4 Carbon naming and setting its timeout to 300s. |
 | 2026-11-24 20:30:00 | v1.6.53 - 🔑 **Signed in again after Google's Nov 20 change**: Google now requires the full cookie set, including gemini.google.com's OSID; with only __Secure-1PSID/1PSIDTS it redirects to the sign-in page, which older versions mistook for a successful login and kept running as a guest (one Auto model, 400 for the rest). The server now takes the full cookie set, sends each cookie to its own domain, and reports a sign-in redirect as expired with a fix hint. Update the browser plugin to 1.4.0 or paste the whole Cookie header in the panel. GHCR images now include arm64 |
 | 2026-10-27 11:41:00 | v1.6.52 - 🎚️ **Pick the thinking level in the model name**: clients that can only set a model name can write gemini-pro@think=high (none / low / medium / high); works on the OpenAI chat, Responses and Anthropic endpoints, and the suffix takes priority over thinking parameters in the request body |
@@ -145,7 +140,7 @@ Level parameters per protocol (**no level specified → default level**; a reque
 - Hot-update Cookie API without container restart
 - Dynamic account add/remove via API
 - Health check history for web panel data support
-- **Cookie rotation loop now always runs**: previously the rotation loop was only started when the gateway *failed* to obtain a token at boot, so a normally started gateway never rotated at all and its cookies died after a few hours ([issue #11](https://github.com/xwteam/gemini2api/issues/11)); it is now unconditionally resident
+- **Cookie rotation loop now always runs**: previously the rotation loop was only started when the gateway *failed* to obtain a token at boot, so a normally started gateway never rotated at all and its cookies died after a few hours (`issue #11`); it is now unconditionally resident
 - **Two keep-alive modes, told apart automatically**: accounts whose cookies the browser extension pushes switch to browser keep-alive and the server stops rotating them (both sides rotating the same session knock each other offline); accounts whose Google session was redirected to the login page are now reported as `expired`, so the extension can come to the rescue
 - **Reject blocks inside HTTP 200 are now recognized**: Gemini sometimes returns a reject block in the body of a 200 response (rate limit / session expired / context too long / CAPTCHA). Such requests used to surface as an "empty reply" and triggered no self-healing at all; they are now turned into an explicit error that goes through cooldown + account failover, and `BARD_ERROR_CODES` lets you attach a meaning to specific codes
 - **Multi-turn `conversation_id` resumes on the same account**: on `/v1/chat/completions`, later turns of a conversation are pinned to the account that served the previous turn and carry the full continuation metadata (`[cid, rid, rcid]`), so the upstream Gemini conversation really continues and only the newest user message is sent (previously the stored continuation had the wrong format and the account was not remembered, so every turn actually opened a new conversation). Streaming requests continue too, as long as the client sends its own `conversation_id`. If that account is unavailable (expired / removed / outside the access key's bound accounts / at capacity), the stored metadata is unusable, the previous turn was answered by the third-party fallback, or the new turn is more than a single user message (for example it carries tool results), the full history is resent as a new conversation instead — context is never silently dropped. With a Gem model, the Gem's bound account wins
@@ -164,9 +159,9 @@ Level parameters per protocol (**no level specified → default level**; a reque
 
 - Visual management interface in six languages (简体中文 / 繁體中文 / English / 日本語 / 한국어 / Tiếng Việt; switch at the top right, the login page follows) with API Key authentication
 - Top-right control bar: language switch, theme toggle, service restart, logout
-- Dashboard: real-time uptime counter, QR code cards (image zoom support), system info (version/Python/OS/memory/CPU/PID/mode), config management, account status overview, available models list
-- **Hot-update resources**: `api/` directory volume mount, QR code images and text config changes take effect on page refresh without container rebuild
+- Dashboard: real-time uptime counter, system info (version/Python/OS/memory/CPU/PID/mode), config management, account status overview, available models list
 - Account management: add accounts (paste the whole Cookie header directly) / delete accounts, edit labels online, update individual cookies, health checks
+- **Per-account proxy exit**: set an HTTP / HTTPS / SOCKS4 / SOCKS5 / SOCKS5H proxy when adding an account or importing from the extension. Common exports such as `host:port`, `user:pass@host:port`, `host:port:user:pass`, and IPv6 are accepted; leave it empty to use the server default. The panel only shows `user:***@host:port` and never echoes the proxy password.
 - **Settings page**: visual runtime config management (performance, rate limiting, health checks, account management), changes take effect immediately
 - **Model mapping**: map request model names to actual models (e.g., gpt-4o → gemini-2.5-pro)
 - **Access keys**: issue / edit / disable / revoke distributable inbound keys, with state, usage and scope shown right in the list (unrelated to "API Key management" below, which manages third-party **outbound** keys)
@@ -228,7 +223,7 @@ Measured on v1.6.54 with 3 accounts after several hours of uptime: the whole ser
 
 > [!IMPORTANT]
 > **Since Google's 2026-11-20 change, the two values below are no longer enough.** With only `__Secure-1PSID` / `__Secure-1PSIDTS`, Gemini redirects to the Google sign-in page and runs as a signed-out guest (a single Auto model; every other model fails). You now need the **full set of Google cookies** from your browser, including `gemini.google.com`'s own `OSID` / `__Secure-OSID`. An account with only these two values is reported as an authentication failure (status `expired`) with the message "Google now requires the full cookie set (including the OSID cookie of gemini.google.com): upgrade the browser plugin to 1.4.0 or paste the whole Cookie header in the panel".
-> - **Recommended:** install the browser extension [**gemini2api-plugin**](https://github.com/xwteam/gemini2api-plugin) **1.4.0 or later**; it pushes the full set (including `OSID`) automatically. 1.3.x and earlier push only these two values — please upgrade.
+> - **Recommended:** install the browser extension **gemini2api-plugin** **1.4.0 or later**; it pushes the full set (including `OSID`) automatically. 1.3.x and earlier push only these two values — please upgrade.
 > - **Manually:** paste the **whole Cookie header** directly in the panel's "Account Management" → "Add Account" or "Update Cookie" (when pasting the whole header in "Add Account", the two fields below can be left empty): DevTools → **Network** → pick any request to `gemini.google.com` → copy the entire `Cookie` value under Request Headers. (If bootstrapping first via `.env` / `accounts.json`, you can still fill in the two values below and later paste the whole header under "Update Cookie"; account labels can also be edited online in the panel.)
 > - The full set is stored only in the account's `data/cookies/<hash>.json`; `.env` / `accounts.json` still hold just these two values. Every request sends cookies by their real domain (`OSID` goes to gemini.google.com only).
 
@@ -322,7 +317,7 @@ gemini2api has built-in cookie auto-rotation: it refreshes `__Secure-1PSIDTS` ev
 
 > [!IMPORTANT]
 > **The default for `REFRESH_INTERVAL` changed from 5 minutes to 30 minutes, and the code now clamps it to a 10-minute floor** (smaller values are raised to 10 and named in the startup log).
-> Why: the rotation loop used to be started **only when the gateway failed to obtain a token at boot**, which means a normally started gateway never rotated at all and its cookies died after a few hours ([issue #11](https://github.com/xwteam/gemini2api/issues/11)). Now that the loop is always resident, the same interval would raise background traffic to Google roughly 3.5×, so the interval has to widen to match — rotating too often looks automated to Google and tends to get the session flagged, which kills it faster than not rotating.
+> Why: the rotation loop used to be started **only when the gateway failed to obtain a token at boot**, which means a normally started gateway never rotated at all and its cookies died after a few hours (`issue #11`). Now that the loop is always resident, the same interval would raise background traffic to Google roughly 3.5×, so the interval has to widen to match — rotating too often looks automated to Google and tends to get the session flagged, which kills it faster than not rotating.
 
 To manually add an account or update cookies, use the Web panel's "Account Management" → "Add Account" or "Update Cookie" and paste the **whole Cookie header** (including `OSID`) directly without restarting the service; account labels can also be edited online in the panel — see "1. Get Cookies" above.
 
@@ -334,7 +329,7 @@ To manually add an account or update cookies, use the Web panel's "Account Manag
 A Google session can **only be rotated by one side**: when the browser and the server both call RotateCookies, whichever goes second presents an `__Secure-1PSIDTS` the other side has already replaced, gets a 401, and the whole session is logged out (it shows up as "keeps dropping, have to log in again"). So every account uses exactly one of two modes:
 
 - **Server rotation** (default): this service calls RotateCookies every `REFRESH_INTERVAL`. Newly added accounts, and cookies submitted through the panel's "Update Cookie", scripts or curl, all use this mode.
-- **Browser keep-alive**: the companion browser extension [**gemini2api-plugin**](https://github.com/xwteam/gemini2api-plugin) runs in your local browser (residential IP); the browser keeps the session alive and the extension pushes the fresh cookies to this service. **An account whose cookies the extension pushed successfully switches to browser keep-alive automatically, and the server stops rotating it** (recognized by the `X-Gemini2API-Keepalive` request header; older extension versions that do not send it are recognized by the `Origin: chrome-extension://…` their requests carry). The extension must be **1.4.0 or later**: it pushes the full cookie set (including `gemini.google.com`'s `OSID`); 1.3.x and earlier push only `__Secure-1PSID` / `__Secure-1PSIDTS`, and since Google's 2026-11-20 change such an account only runs as a guest and is reported as an authentication failure.
+- **Browser keep-alive**: the companion browser extension **gemini2api-plugin** runs in your local browser (residential IP); the browser keeps the session alive and the extension pushes the fresh cookies to this service. **An account whose cookies the extension pushed successfully switches to browser keep-alive automatically, and the server stops rotating it** (recognized by the `X-Gemini2API-Keepalive` request header; older extension versions that do not send it are recognized by the `Origin: chrome-extension://…` their requests carry). The extension must be **1.4.0 or later**: it pushes the full cookie set (including `gemini.google.com`'s `OSID`); 1.3.x and earlier push only `__Secure-1PSID` / `__Secure-1PSIDTS`, and since Google's 2026-11-20 change such an account only runs as a guest and is reported as an authentication failure.
 
 More details:
 
@@ -529,7 +524,7 @@ response = client.chat.completions.create(
 | GET | `/verify` | Verify API Key validity (used for login) |
 | POST | `/restart` | Restart service (one-click restart from top-right of panel) |
 | GET | `/check-update` | Check whether a new version is available |
-| POST | `/update` | Trigger update to the latest version |
+| POST | `/update` | Return the update command without executing it |
 | GET | `/logs` | Structured log pagination query |
 | GET | `/logs/state` | Log recording state |
 | POST | `/logs/state` | Update log recording state |
@@ -753,15 +748,13 @@ curl -X POST http://localhost:5918/admin/access-keys/3/reset-usage \
 - [x] Model mapping (alias → actual model)
 - [x] Auto-cleanup of accumulated Gemini web sessions (off by default; when enabled, whitelist-based cleanup only removes sessions created by this service, keeps pinned ones, and never touches user-created sessions)
 - [ ] Image/file upload support
-- [x] [issues #2](https://github.com/xwteam/gemini2api/issues/2) Custom Gemini Gem support (panel list / create / update / delete + expose as a model name)
-- [x] [issues #6](https://github.com/xwteam/gemini2api/issues/6) [#7](https://github.com/xwteam/gemini2api/issues/7) Native Gemini extended thinking (enable via `reasoning_effort`; reasoning streams frame-by-frame before the answer + "Thinking" toggle in the Playground panel + one-click off, never affects normal chat)
+- [x] `issues #2` Custom Gemini Gem support (panel list / create / update / delete + expose as a model name)
+- [x] `issues #6` `#7` Native Gemini extended thinking (enable via `reasoning_effort`; reasoning streams frame-by-frame before the answer + "Thinking" toggle in the Playground panel + one-click off, never affects normal chat)
 - [x] Gemini fallback toggle in API Management (instant on/off with persistence, no .env edit or restart needed)
 
 ---
 
-## ☕ Support & Contribute
-
-Find this helpful? Buy the author a coffee or join the WeChat group for support. For full details, see [SPONSORS.md](SPONSORS.md).
+## Contributing
 
 PRs and Issues welcome.
 
@@ -774,32 +767,20 @@ PRs and Issues welcome.
 
 ## 🙏 Acknowledgments
 
-<div align="center">
-<table>
-  <tr>
-    <td align="center"><a href="https://github.com/lianjiexu08-ui"><img src="https://github.com/lianjiexu08-ui.png?size=128" width="64" height="64" alt="lianjiexu08-ui"><br><sub><b>@lianjiexu08-ui</b></sub></a><br><sub><a href="https://github.com/xwteam/gemini2api/pull/12">PR #12–14</a></sub></td>
-    <td align="center"><a href="https://github.com/Cznorth"><img src="https://github.com/Cznorth.png?size=128" width="64" height="64" alt="Cznorth"><br><sub><b>@Cznorth</b></sub></a><br><sub><a href="https://github.com/xwteam/gemini2api/pull/16">PR #16</a></sub></td>
-    <td align="center"><a href="https://github.com/itachi114514"><img src="https://github.com/itachi114514.png?size=128" width="64" height="64" alt="itachi114514"><br><sub><b>@itachi114514</b></sub></a><br><sub><a href="https://github.com/xwteam/gemini2api/pull/17">PR #17</a></sub></td>
-    <td align="center"><a href="https://github.com/mkbyme"><img src="https://github.com/mkbyme.png?size=128" width="64" height="64" alt="mkbyme"><br><sub><b>@mkbyme</b></sub></a><br><sub><a href="https://github.com/xwteam/gemini2api/pull/18">PR #18</a></sub></td>
-    <td align="center"><a href="https://github.com/Gentle-Lijie"><img src="https://github.com/Gentle-Lijie.png?size=128" width="64" height="64" alt="Gentle-Lijie"><br><sub><b>@Gentle-Lijie</b></sub></a><br><sub><a href="https://github.com/xwteam/gemini2api/pull/19">issue #23 / PR #19–24</a></sub></td>
-  </tr>
-</table>
-</div>
-
 <details>
 <summary><b>Click to expand the full acknowledgments</b></summary>
 
-Thanks to everyone who submitted bug reports, logs, compatibility feedback, and feature suggestions through [Issues](https://github.com/xwteam/gemini2api/issues). Your feedback directly drove the development of Cookie persistence, multi-account rotation, model selection, multi-language support, and the Web panel.
+Thanks to everyone who submitted bug reports, logs, compatibility feedback, and feature suggestions through Issues. Your feedback directly drove the development of Cookie persistence, multi-account rotation, model selection, multi-language support, and the Web panel.
 
-Special thanks to [@Cznorth](https://github.com/Cznorth) for [PR #16](https://github.com/xwteam/gemini2api/pull/16), which was the first to point out that after Google's 2026-11-20 change the Google sign-in page also carries an `SNlM0e`, so the service mistook it for a valid session and actually ran as a logged-out guest. This check is part of [v1.6.53](https://github.com/xwteam/gemini2api/releases/tag/v1.6.53), which also adds full-cookie sign-in and browser plugin 1.4.0.
+Special thanks to `@Cznorth` for `PR #16`, which was the first to point out that after Google's 2026-11-20 change the Google sign-in page also carries an `SNlM0e`, so the service mistook it for a valid session and actually ran as a logged-out guest. This check is part of v1.6.53, which also adds full-cookie sign-in and browser plugin 1.4.0.
 
-Thanks also to [@lianjiexu08-ui](https://github.com/lianjiexu08-ui) for [PR #12](https://github.com/xwteam/gemini2api/pull/12), [#13](https://github.com/xwteam/gemini2api/pull/13), and [#14](https://github.com/xwteam/gemini2api/pull/14): #12 pointed out that accounts added through the panel were lost after container rebuilds (accounts have been stored under `data/` by default since v1.6.49), and the ideas from #13 (online label editing) and #14 (pasting the full Cookie header when adding an account) have been implemented in v1.6.55.
+Thanks also to `@lianjiexu08-ui` for `PR #12`, `#13`, and `#14`: `#12` pointed out that accounts added through the panel were lost after container rebuilds (accounts have been stored under `data/` by default since v1.6.49), and the ideas from `#13` (online label editing) and `#14` (pasting the full Cookie header when adding an account) have been implemented in v1.6.55.
 
-Thanks to [@itachi114514](https://github.com/itachi114514) for [PR #17](https://github.com/xwteam/gemini2api/pull/17), which fixed the issue where the Playground returned 401 when a separate admin key (`ADMIN_API_KEY`) was configured. This commit was merged directly and released in [v1.6.58](https://github.com/xwteam/gemini2api/releases/tag/v1.6.58).
+Thanks to `@itachi114514` for `PR #17`, which fixed the issue where the Playground returned 401 when a separate admin key (`ADMIN_API_KEY`) was configured. This commit was merged directly and released in v1.6.58.
 
-Thanks to [@mkbyme](https://github.com/mkbyme) for the Vietnamese (Tiếng Việt) translation in [PR #18](https://github.com/xwteam/gemini2api/pull/18). The panel's Vietnamese UI is based on it, re-implemented in the project's existing i18n structure and released in [v1.6.59](https://github.com/xwteam/gemini2api/releases/tag/v1.6.59). The dependency advisories he flagged with pip-audit in the same PR also led to the v1.6.58 security update.
+Thanks to `@mkbyme` for the Vietnamese (Tiếng Việt) translation in `PR #18`. The panel's Vietnamese UI is based on it, re-implemented in the project's existing i18n structure and released in v1.6.59. The dependency advisories he flagged with pip-audit in the same PR also led to the v1.6.58 security update.
 
-Thanks to [@Gentle-Lijie](https://github.com/Gentle-Lijie) for reporting [issue #23](https://github.com/xwteam/gemini2api/issues/23) (auto-cleanup mistakenly deleting users' own web sessions, fixed in [v1.6.60](https://github.com/xwteam/gemini2api/releases/tag/v1.6.60)) and submitting [PR #19](https://github.com/xwteam/gemini2api/pull/19) (merged), [#20](https://github.com/xwteam/gemini2api/pull/20) (merged), [#22](https://github.com/xwteam/gemini2api/pull/22) (refusal samples adopted), [#21](https://github.com/xwteam/gemini2api/pull/21), and [#24](https://github.com/xwteam/gemini2api/pull/24).
+Thanks to `@Gentle-Lijie` for reporting `issue #23` (auto-cleanup mistakenly deleting users' own web sessions, fixed in v1.6.60) and submitting `PR #19` (merged), `#20` (merged), `#22` (refusal samples adopted), `#21`, and `#24`.
 
 </details>
 

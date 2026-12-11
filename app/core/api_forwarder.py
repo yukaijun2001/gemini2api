@@ -115,9 +115,6 @@ def _build_openai_request(entry: ApiKeyEntry, messages: list[dict], req) -> tupl
         "Authorization": f"Bearer {entry.api_key}",
         "Content-Type": "application/json",
     }
-    if entry.provider == "openrouter":
-        headers["HTTP-Referer"] = "https://github.com/gemini2api"
-        headers["X-Title"] = "Gemini2API"
     payload = {
         "model": entry.model,
         "messages": [_drop_none(m) for m in messages],

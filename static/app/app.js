@@ -4,18 +4,31 @@
 
 import { initializeComponents } from './component-loader.js';
 import { initThemeSwitcher } from './theme-switcher.js';
-import { initAuth, apiCall, logout } from './auth.js';
+import { initAuth, apiCall, getToken, logout } from './auth.js';
 import { showToast, formatNumber, getStatusBadge, maskString, copyToClipboard, showConfirm, formatDate } from './utils.js';
 import { initUsageStats, loadUsageStats } from './usage-chart.js';
 import { initLogs } from './logs.js';
 import { initSettings, loadSettings } from './settings.js';
-import { initApiKeys, loadApiKeys } from './api-keys.js';
 import { initGems, loadAccountsThenGems } from './gems.js';
 import { initAccessKeys, loadAccessKeys } from './access-keys.js';
 import { initI18n, t } from './i18n.js';
 import { initLanguageSwitcher } from './language-switcher.js';
 
 let isAppInitialized = false;
+let pluginBridgeDetected = false;
+
+function handlePluginMessage(event) {
+    if (event.source !== window || event.origin !== window.location.origin) return;
+    const data = event.data;
+    if (!data || data.source !== 'gemini2api-plugin') return;
+    if (data.type === 'gemini2api:plugin-ready') {
+        pluginBridgeDetected = true;
+        updatePluginBridgeStatus();
+    } else if (data.type === 'gemini2api:import-result') {
+        finishPluginImport(data.result);
+    }
+}
+window.addEventListener('message', handlePluginMessage);
 
 const elements = {
     navItems: null,
@@ -48,6 +61,11 @@ function initNavigation() {
 }
 
 function activateSection(sectionId, updateHash = true) {
+    const known = Array.from(elements.sections || []).some(section => section.id === sectionId);
+    if (!known) {
+        sectionId = 'dashboard';
+        updateHash = true;
+    }
     elements.navItems.forEach(nav => {
         nav.classList.remove('active');
         if (nav.dataset.section === sectionId) {
@@ -86,9 +104,6 @@ async function loadSectionData(sectionId) {
                 break;
             case 'settings':
                 await loadSettings();
-                break;
-            case 'api-keys':
-                await loadApiKeys();
                 break;
             case 'access-keys':
                 await loadAccessKeys();
@@ -139,7 +154,6 @@ async function loadDashboard() {
         renderModelsList(modelsSet);
         updatePlaygroundModels(modelsSet);
         await loadSystemInfo();
-        await loadQrCards();
 
         // Bind and auto-check update button (must be after DOM is loaded)
         const updateBtn = document.getElementById('checkUpdateBtn');
@@ -188,51 +202,6 @@ async function loadSystemInfo() {
     } catch (error) {
         console.error('加载系统信息失败:', error);
     }
-}
-
-const QR_REMOTE_BASE = 'https://raw.githubusercontent.com/xwteam/gemini2api/main/api';
-
-async function loadQrCards() {
-    const container = document.getElementById('qrCardsContainer');
-    if (!container) return;
-    try {
-        const resp = await fetch(`${QR_REMOTE_BASE}/qr-config.json`);
-        if (!resp.ok) return;
-        const config = await resp.json();
-        // 安全：qr-config.json 来自第三方 GitHub 源（可被篡改/MITM），title/description/image
-        // 一律转义后再拼入 innerHTML；image 仅取相对路径片段并 encodeURIComponent，
-        // 同时对属性值用 escapeAttr 防止双引号逸出注入事件属性。
-        container.innerHTML = (config.cards || []).map(card => `
-            <div class="qr-card">
-                <p class="qr-title">${escapeHtml(card.title)}</p>
-                <img src="${QR_REMOTE_BASE}/${encodeURIComponent(String(card.image ?? ''))}" alt="${escapeAttr(card.title)}" class="qr-img" onclick="window.app.openLightbox(this.src)">
-                <p class="qr-desc">${escapeHtml(card.description)}</p>
-            </div>
-        `).join('');
-    } catch (e) {
-        console.error('加载二维码配置失败:', e);
-    }
-}
-
-function openLightbox(src) {
-    const overlay = document.getElementById('lightboxOverlay');
-    const img = document.getElementById('lightboxImage');
-    if (overlay && img) {
-        img.src = src;
-        overlay.classList.add('active');
-    }
-}
-
-function closeLightbox() {
-    const overlay = document.getElementById('lightboxOverlay');
-    if (overlay) overlay.classList.remove('active');
-}
-
-function initLightbox() {
-    const overlay = document.getElementById('lightboxOverlay');
-    const closeBtn = document.getElementById('lightboxClose');
-    if (overlay) overlay.addEventListener('click', (e) => { if (e.target === overlay) closeLightbox(); });
-    if (closeBtn) closeBtn.addEventListener('click', closeLightbox);
 }
 
 // 账号卡片上的健康提示（纯函数，无 DOM 依赖，可被 node 直接跑）。
@@ -346,7 +315,8 @@ function renderAccountStatusGrid(accounts) {
             </div>
             <div class="account-detail">
                 <span class="label">${t('accounts.models')}</span>
-                <span class="value">${account.models_count || 0}</span>
+                <span class="value">${account.model_probe
+                    ? escapeHtml(_modelProbeCount(account.model_probe)) : (account.models_count || 0)}</span>
             </div>
             <div class="account-detail">
                 <span class="label">${t('accounts.lastSuccess')}</span>
@@ -399,17 +369,21 @@ function updatePlaygroundModels(modelsSet) {
 }
 
 // 直接打开 / 刷新「模型测试」页（#playground）时仪表盘没加载过，下拉框会一直停在「加载中...」。
-// 只在下拉框还没有真实选项时拉一次 /admin/status（与仪表盘同口径：池级 models，旧后端退回各账号
-// 列表的并集）；已经有列表就不动，切回来不会把选中的模型重置掉。
+// 只在下拉框没有真实选项、或账号管理刚成功探测了模型时拉一次 /admin/status（与仪表盘同口径：
+// 池级 models，旧后端退回各账号列表的并集）；切回来时保留仍在列表中的选中项。
 async function ensurePlaygroundModels() {
     const select = document.getElementById('pg-model');
-    if (!select || select.querySelector('option[value]:not([value=""])')) return;
+    if (!select) return;
+    const refresh = select.dataset?.refreshModels === 'true';
+    if (!refresh && select.querySelector('option[value]:not([value=""])')) return;
+    if (refresh) delete select.dataset.refreshModels;
     let data;
     try {
         data = await apiCall('GET', '/admin/status');
     } catch (error) {
-        // 拉取失败别让下拉框永远停在「加载中...」：换成「无可用模型」，下次切回本页会再试
-        updatePlaygroundModels(new Set());
+        // 后台刷新失败不抹掉已选模型；首次无数据则换成「无可用模型」，下次进入可重试。
+        if (refresh) select.dataset.refreshModels = 'true';
+        else updatePlaygroundModels(new Set());
         throw error;
     }
     const modelsSet = new Set();
@@ -423,6 +397,104 @@ async function ensurePlaygroundModels() {
 // ============================================================================
 // Accounts
 // ============================================================================
+
+const modelProbesInFlight = new Set();
+
+function _modelProbeCount(probe) {
+    const count = Array.isArray(probe.models) ? probe.models.length : 0;
+    return probe.status === 'ok' ? formatNumber(count)
+        : (count ? `${formatNumber(count)} · ${t('accounts.modelProbe.previous')}` : '—');
+}
+
+function _modelProbeMessage(status) {
+    const keys = {
+        ok: 'accounts.modelProbe.confirmed',
+        stale: 'accounts.modelProbe.stale',
+        failed: 'accounts.modelProbe.failed',
+        unavailable: 'accounts.modelProbe.unavailable'
+    };
+    return t(Object.prototype.hasOwnProperty.call(keys, status) ? keys[status] : 'accounts.modelProbe.unknown');
+}
+
+function _accountModelProbeDetails(probe) {
+    const names = probe.model_names ?? {};
+    const models = Array.isArray(probe.models) ? probe.models.filter(model => typeof model === 'string') : [];
+    const list = models.map(model => {
+        const name = Object.prototype.hasOwnProperty.call(names, model) ? names[model] : null;
+        if (typeof name !== 'string' || !name) return escapeHtml(model);
+        return `<span title="${escapeAttr(model)}">${escapeHtml(name)}</span>`;
+    }).join(', ');
+    const lastSuccess = probe.last_success_at;
+    const source = probe.thinking_levels_source;
+    const levels = Array.isArray(probe.thinking_levels) ? probe.thinking_levels : [];
+    const levelLabels = ['low', 'medium', 'high'].filter(level => levels.includes(level))
+        .map(level => t(`settings.thinkingLevel.${level}`)).join(' / ');
+    const thinkingDetail = source === 'gateway' && levelLabels
+        ? `<span>${escapeHtml(levelLabels)}</span><span class="text-muted">${escapeHtml(t('accounts.modelProbe.thinkingHint'))}</span>`
+        : `<span class="text-muted">${escapeHtml(t(source === 'disabled'
+            ? 'accounts.modelProbe.thinkingDisabled' : 'accounts.modelProbe.thinkingUnknown'))}</span>`;
+    const status = list && probe.status !== 'ok' && probe.status !== 'stale'
+        ? `${_modelProbeMessage(probe.status)} · ${t('accounts.modelProbe.previous')}`
+        : _modelProbeMessage(probe.status);
+
+    return `
+            <div class="account-detail account-probe-detail">
+                <span class="label">${escapeHtml(t('accounts.modelProbe.models'))}</span>
+                <div class="value account-probe-value">
+                    ${list ? `<span>${list}</span>` : (probe.status === 'ok' ? `<span>${escapeHtml(t('accounts.noModels'))}</span>` : '')}
+                    <span class="text-muted">${escapeHtml(status)}</span>
+                    ${lastSuccess ? `<span class="text-muted">${escapeHtml(t('accounts.modelProbe.lastSuccess'))}: <time datetime="${escapeAttr(lastSuccess)}">${escapeHtml(formatDate(lastSuccess))}</time></span>` : ''}
+                </div>
+            </div>
+            <div class="account-detail account-probe-detail">
+                <span class="label">${escapeHtml(t('accounts.modelProbe.thinking'))}</span>
+                <div class="value account-probe-value">${thinkingDetail}</div>
+            </div>`;
+}
+
+function _modelProbeButtonLabel(pending) {
+    return t(pending ? 'accounts.modelProbe.refreshing' : 'accounts.modelProbe.refresh');
+}
+
+function _setModelProbeButton(button, pending) {
+    const label = _modelProbeButtonLabel(pending);
+    button.querySelector('span').textContent = label;
+    button.setAttribute('aria-label', `${label}: ${button.dataset.accountLabel || button.dataset.accountId}`);
+    button.setAttribute('aria-disabled', String(pending));
+}
+
+async function probeAccountModels(button) {
+    const accountId = button.dataset.accountId;
+    // 用账号 ID 做并发门闩；列表重绘换了按钮节点，也不能重复发同一账号的请求。
+    if (modelProbesInFlight.has(accountId)) return;
+    modelProbesInFlight.add(accountId);
+    _setModelProbeButton(button, true);
+    const findButton = () => Array.from(document.getElementById('accountsList')
+        ?.querySelectorAll('.acc-probe-models-btn') ?? []).find(item => item.dataset.accountId === accountId);
+    try {
+        const result = await apiCall('POST', `/admin/accounts/${encodeURIComponent(accountId)}/probe-models`);
+        const probe = result?.model_probe;
+        if (!probe) {
+            showToast(t('accounts.modelProbe.failed'), 'error');
+            return;
+        }
+        const details = findButton()?.closest('.account-card')?.querySelector('.account-probe-details');
+        if (details) details.innerHTML = _accountModelProbeDetails(probe);
+        const kind = probe.status === 'ok' ? 'success' : probe.status === 'stale' ? 'warning' : 'error';
+        showToast(`${button.dataset.accountLabel || accountId}: ${_modelProbeMessage(probe.status)}`, kind);
+        if (probe.status === 'ok') {
+            // 若模型测试页已经打开过，下次进入时按池级列表重载，不丢仍在列表中的选中项。
+            const select = document.getElementById('pg-model');
+            if (select) select.dataset.refreshModels = 'true';
+        }
+    } catch (error) {
+        showToast(`${t('accounts.modelProbe.failed')}: ${error.message}`, 'error');
+    } finally {
+        modelProbesInFlight.delete(accountId);
+        const current = findButton();
+        if (current) _setModelProbeButton(current, false);
+    }
+}
 
 // 模型熔断横幅（v1.6.46 规格 C.7 / I.14）：任一模型族 open / half_open、且熔断开关开着时，
 // 在账号页顶部提示一行。open 显示绝对时间（loadAccounts 不轮询，倒计时只是打开页面那一刻的
@@ -484,6 +556,9 @@ async function loadAccounts() {
         container.innerHTML = accounts.map(account => {
             const idEsc = escapeAttr(account.id);
             const labelEsc = escapeAttr(account.label || '');
+            const probe = account.model_probe;
+            const probing = probe && modelProbesInFlight.has(String(account.id));
+            const probeLabel = probe ? _modelProbeButtonLabel(probing) : '';
             return `
             <div class="account-card">
                 <div class="account-card-header">
@@ -497,6 +572,10 @@ async function loadAccounts() {
                     <span class="label">PSID</span>
                     <span class="value">${escapeHtml(maskString(account.psid || '', 12))}</span>
                 </div>
+                ${account.proxy ? `<div class="account-detail">
+                    <span class="label">${t('accounts.proxy')}</span>
+                    <span class="value">${escapeHtml(account.proxy)}</span>
+                </div>` : ''}
                 <div class="account-detail">
                     <span class="label">${t('accounts.requests')}</span>
                     <span class="value">${formatNumber(account.request_count || 0)}</span>
@@ -505,12 +584,12 @@ async function loadAccounts() {
                     <span class="label">${t('accounts.errors')}</span>
                     <span class="value">${formatNumber(account.error_count || 0)}</span>
                 </div>
-                <div class="account-detail">
+                ${probe ? `<div class="account-probe-details">${_accountModelProbeDetails(probe)}</div>` : `<div class="account-detail">
                     <span class="label">${t('accounts.models')}</span>
                     <span class="value">${Array.isArray(account.models) && account.models.length
                         ? escapeHtml(account.models.join(', '))
                         : (account.models_count || 0)}</span>
-                </div>
+                </div>`}
                 <div class="account-detail">
                     <span class="label">${t('accounts.lastSuccess')}</span>
                     <span class="value">${escapeHtml(formatDate(account.last_success_at))}</span>
@@ -525,6 +604,11 @@ async function loadAccounts() {
                     <button class="btn btn-sm btn-outline acc-check-btn" data-account-id="${idEsc}">
                         <i class="fas fa-heartbeat"></i> ${t('accounts.check')}
                     </button>
+                    ${probe ? `<button type="button" class="btn btn-sm btn-outline acc-probe-models-btn"
+                            data-account-id="${idEsc}" data-account-label="${labelEsc}"
+                            aria-label="${escapeAttr(`${probeLabel}: ${account.label || account.id}`)}" aria-disabled="${probing}">
+                        <i class="fas fa-sync-alt" aria-hidden="true"></i> <span>${escapeHtml(probeLabel)}</span>
+                    </button>` : ''}
                     <button class="btn btn-sm btn-outline acc-cookie-btn" data-account-id="${idEsc}" data-account-label="${labelEsc}">
                         <i class="fas fa-cookie-bite"></i> ${t('accounts.updateCookie')}
                     </button>
@@ -542,6 +626,9 @@ async function loadAccounts() {
         // 通过 dataset 取回原始（已解码）值绑定事件，避免用户数据出现在 inline JS 字符串里
         container.querySelectorAll('.acc-check-btn').forEach(btn => {
             btn.addEventListener('click', () => checkAccount(btn.dataset.accountId));
+        });
+        container.querySelectorAll('.acc-probe-models-btn').forEach(btn => {
+            btn.addEventListener('click', () => probeAccountModels(btn));
         });
         container.querySelectorAll('.acc-cookie-btn').forEach(btn => {
             btn.addEventListener('click', () => openUpdateCookieModal(btn.dataset.accountId, btn.dataset.accountLabel || ''));
@@ -561,8 +648,7 @@ async function checkAccount(accountId) {
     try {
         showToast(t('accounts.checking'), 'info');
         const result = await apiCall('GET', `/admin/accounts/${accountId}/check`);
-        const msg = result.valid ? '账号有效' : '账号无效';
-        showToast(`${msg} | 模型: ${result.models_count || 0}`, result.valid ? 'success' : 'error');
+        showToast(t(result.valid ? 'accounts.checkValid' : 'accounts.checkFailed'), result.valid ? 'success' : 'error');
         await loadAccounts();
         await loadDashboard();
     } catch (error) {
@@ -605,31 +691,150 @@ function closeAddAccountModal() {
     }
 }
 
+function pingPluginBridge() {
+    window.postMessage(
+        { source: 'gemini2api-panel', type: 'gemini2api:ping' },
+        window.location.origin
+    );
+}
+
+function updatePluginBridgeStatus() {
+    const status = document.getElementById('pluginBridgeStatus');
+    if (!status) return;
+    status.textContent = pluginBridgeDetected
+        ? t('accounts.pluginDetected')
+        : t('accounts.pluginNotDetected');
+    status.className = `plugin-bridge-status ${pluginBridgeDetected ? 'ok' : 'warn'}`;
+}
+
+function openPluginImportModal() {
+    const modal = document.getElementById('pluginImportModal');
+    if (!modal) return;
+    modal.classList.add('active');
+    updatePluginBridgeStatus();
+    pingPluginBridge();
+}
+
+function closePluginImportModal() {
+    const modal = document.getElementById('pluginImportModal');
+    if (modal) {
+        modal.classList.remove('active');
+        const proxy = document.getElementById('plugin-import-proxy');
+        if (proxy) proxy.value = '';
+    }
+}
+
+async function downloadPluginBundle() {
+    const button = document.getElementById('downloadPluginBtn');
+    if (!button) return;
+    const original = button.innerHTML;
+    button.disabled = true;
+    try {
+        const token = getToken();
+        const response = await fetch('/admin/plugin/download', {
+            headers: token ? { Authorization: `Bearer ${token}` } : {}
+        });
+        if (!response.ok) throw new Error(`HTTP ${response.status}`);
+        const url = URL.createObjectURL(await response.blob());
+        const link = document.createElement('a');
+        link.href = url;
+        link.download = 'gemini2api-plugin.zip';
+        document.body.appendChild(link);
+        link.click();
+        link.remove();
+        setTimeout(() => URL.revokeObjectURL(url), 1000);
+        showToast(t('accounts.pluginDownloaded'), 'success');
+    } catch (error) {
+        showToast(`${t('accounts.pluginDownloadFailed')}: ${error.message}`, 'error');
+    } finally {
+        button.disabled = false;
+        button.innerHTML = original;
+    }
+}
+
+async function copyPanelOrigin() {
+    const ok = await copyToClipboard(window.location.origin);
+    showToast(ok ? t('accounts.pluginCopyOk') : t('accounts.pluginCopyFailed'), ok ? 'success' : 'error');
+}
+
+async function copyAdminKey() {
+    const token = getToken();
+    if (!token) {
+        showToast(t('accounts.pluginApiKeyMissing'), 'warning');
+        return;
+    }
+    const ok = await copyToClipboard(token);
+    showToast(ok ? t('accounts.pluginCopyOk') : t('accounts.pluginCopyFailed'), ok ? 'success' : 'error');
+}
+
+function openPluginSidePanel() {
+    window.postMessage(
+        { source: 'gemini2api-panel', type: 'gemini2api:open-plugin' },
+        window.location.origin
+    );
+    if (pluginBridgeDetected) {
+        showToast(t('accounts.pluginOpenHint'), 'info');
+    } else {
+        showToast(t('accounts.pluginNotDetected'), 'warning');
+    }
+}
+
+function setPluginImportStatus(text, kind = '') {
+    const status = document.getElementById('pluginImportStatus');
+    if (!status) return;
+    status.textContent = text;
+    status.className = `plugin-bridge-status ${kind}`;
+}
+
+function finishPluginImport(result) {
+    const button = document.getElementById('importNowBtn');
+    if (button) button.disabled = false;
+    if (!result || !result.ok) {
+        const detail = result?.error ? `: ${result.error}` : '';
+        setPluginImportStatus(`${t('accounts.pluginImportFailed')}${detail}`, 'warn');
+        showToast(`${t('accounts.pluginImportFailed')}${detail}`, 'error');
+        return;
+    }
+    const status = result.status ? ` / ${result.status}` : '';
+    const suffix = result.accountId ? ` (${result.accountId}${status})` : '';
+    setPluginImportStatus(`${t('accounts.pluginImportOk')}${suffix}`, 'ok');
+    showToast(`${t('accounts.pluginImportOk')}${suffix}`, 'success');
+    loadAccounts();
+    loadDashboard();
+}
+
+function importPluginNow() {
+    if (!pluginBridgeDetected) {
+        showToast(t('accounts.pluginImportNoPlugin'), 'warning');
+        return;
+    }
+    const button = document.getElementById('importNowBtn');
+    if (button) button.disabled = true;
+    setPluginImportStatus(t('accounts.pluginImporting'), '');
+    const proxy = (document.getElementById('plugin-import-proxy')?.value || '').trim();
+    const message = { source: 'gemini2api-panel', type: 'gemini2api:import-now' };
+    if (proxy) message.proxy = proxy;
+    window.postMessage(message, window.location.origin);
+}
+
 async function submitAddAccount() {
     const header = document.getElementById('add-cookie-header')?.value.trim() || '';
-    const psid = document.getElementById('add-psid')?.value.trim() || '';
-    const psidts = document.getElementById('add-psidts')?.value.trim() || '';
     const label = document.getElementById('add-label')?.value.trim() || '';
+    const proxy = document.getElementById('add-proxy')?.value.trim() || '';
 
-    let payload;
-    if (header) {
-        if (!_cookieFromHeader(header, '__Secure-1PSID')) {
-            showToast(t('accounts.fullCookieNoPsid'), 'warning');
-            return;
-        }
-        payload = { cookie_header: header, label };
-        if (psid) payload.psid = psid;
-        if (psidts) payload.psidts = psidts;
-    } else {
-        if (!psid) {
-            showToast(t('accounts.needPsid'), 'warning');
-            return;
-        }
-        payload = { psid, psidts, label };
+    if (!header) {
+        showToast(t('accounts.fullCookieRequired'), 'warning');
+        return;
+    }
+    if (!_cookieFromHeader(header, '__Secure-1PSID')) {
+        showToast(t('accounts.fullCookieNoPsid'), 'warning');
+        return;
     }
 
     try {
         showToast(t('accounts.adding'), 'info');
+        const payload = { cookie_header: header, label };
+        if (proxy) payload.proxy = proxy;
         await apiCall('POST', '/admin/accounts', payload);
         showToast(t('accounts.added'), 'success');
         closeAddAccountModal();
@@ -1372,32 +1577,12 @@ function updateCheckButton(data) {
     }
 }
 
-function extractLocalizedNotes(body) {
-    if (!body) return '';
-    const lang = localStorage.getItem('gemini2api_lang') || 'zh-CN';
-    const marker = `<!-- ${lang} -->`;
-    const idx = body.indexOf(marker);
-    if (idx === -1) {
-        const enIdx = body.indexOf('<!-- en-US -->');
-        if (enIdx !== -1) {
-            const start = enIdx + '<!-- en-US -->'.length;
-            const nextMarker = body.indexOf('<!--', start);
-            return (nextMarker === -1 ? body.slice(start) : body.slice(start, nextMarker)).trim();
-        }
-        return body.replace(/<!--.*?-->/g, '').trim().split('\n').slice(0, 10).join('\n');
-    }
-    const start = idx + marker.length;
-    const nextMarker = body.indexOf('<!--', start);
-    return (nextMarker === -1 ? body.slice(start) : body.slice(start, nextMarker)).trim();
-}
-
 async function handleCheckUpdate() {
     const btn = document.getElementById('checkUpdateBtn');
     if (!btn) return;
 
     if (updateInfo && updateInfo.has_update) {
-        const updateCmd = 'docker compose pull && docker compose up -d';
-        const releaseNotes = extractLocalizedNotes(updateInfo.release_notes || '');
+        const updateCmd = './deploy.sh';
 
         const overlay = document.createElement('div');
         overlay.className = 'modal-overlay active';
@@ -1408,8 +1593,7 @@ async function handleCheckUpdate() {
                     <div style="width:56px;height:56px;border-radius:50%;background:var(--primary-color)15;display:inline-flex;align-items:center;justify-content:center;margin-bottom:1rem">
                         <i class="fas fa-cloud-download-alt" style="font-size:1.5rem;color:var(--primary-color)"></i>
                     </div>
-                    <h3 style="margin:0 0 0.5rem;font-size:1.125rem;color:var(--text-primary)">${t('confirm.update.title')} v${updateInfo.latest}</h3>
-                    ${releaseNotes ? `<div style="max-height:120px;overflow-y:auto;text-align:left;padding:0.75rem;margin:0.75rem 0;background:var(--bg-tertiary);border-radius:var(--radius-lg,10px);border:1px solid var(--border-color);font-size:0.8rem;color:var(--text-secondary);line-height:1.5;white-space:pre-wrap">${escapeHtml(releaseNotes)}</div>` : ''}
+                    <h3 style="margin:0 0 0.5rem;font-size:1.125rem;color:var(--text-primary)">${t('confirm.update.title')} v${escapeHtml(String(updateInfo.latest ?? ''))}</h3>
                     <p style="margin:0.75rem 0 0.5rem;color:var(--text-secondary);font-size:0.85rem">${t('confirm.update.message')}</p>
                     <div style="display:flex;align-items:center;background:var(--bg-tertiary);border-radius:var(--radius-lg,10px);padding:0.6rem 1rem;margin:0.5rem 0;border:1px solid var(--border-color)">
                         <code style="flex:1;font-size:0.8rem;color:var(--text-primary);font-family:monospace;word-break:break-all">${updateCmd}</code>
@@ -1485,6 +1669,26 @@ function initEventListeners() {
             if (e.target === addModal) closeAddAccountModal();
         });
     }
+
+    // Browser-extension import
+    const pluginImportBtn = document.getElementById('pluginImportBtn');
+    if (pluginImportBtn) {
+        pluginImportBtn.addEventListener('click', openPluginImportModal);
+    }
+    const pluginModal = document.getElementById('pluginImportModal');
+    if (pluginModal) {
+        pluginModal.querySelectorAll('.modal-close, .modal-cancel').forEach(btn => {
+            btn.addEventListener('click', closePluginImportModal);
+        });
+        pluginModal.addEventListener('click', (e) => {
+            if (e.target === pluginModal) closePluginImportModal();
+        });
+    }
+    document.getElementById('downloadPluginBtn')?.addEventListener('click', downloadPluginBundle);
+    document.getElementById('importNowBtn')?.addEventListener('click', importPluginNow);
+    document.getElementById('copyPanelUrlBtn')?.addEventListener('click', copyPanelOrigin);
+    document.getElementById('copyAdminKeyBtn')?.addEventListener('click', copyAdminKey);
+    document.getElementById('openPluginBtn')?.addEventListener('click', openPluginSidePanel);
 
     // Update cookie modal
     const updateModal = document.getElementById('updateCookieModal');
@@ -1618,12 +1822,6 @@ function initEventListeners() {
         refreshBtn.addEventListener('click', loadDashboard);
     }
 
-    // Check update button
-    const checkUpdateBtn = document.getElementById('checkUpdateBtn');
-    if (checkUpdateBtn) {
-        checkUpdateBtn.addEventListener('click', handleCheckUpdate);
-    }
-
     // Mobile menu toggle
     const mobileToggle = document.getElementById('mobileMenuToggle');
     if (mobileToggle) {
@@ -1648,13 +1846,12 @@ async function initApp() {
     initLanguageSwitcher();
     initNavigation();
     initEventListeners();
+    setTimeout(pingPluginBridge, 500);
     initLogs();
     initUsageStats();
     initSettings();
-    initApiKeys();
     initAccessKeys();
     initGems();
-    initLightbox();
 
     console.log('Gemini2API 管理控制台已加载');
 }
@@ -1672,7 +1869,6 @@ window.app = {
     sendPlaygroundRequest,
     clearPlayground,
     copyModel,
-    openLightbox,
     reloadCurrentSection() {
         const activeSection = document.querySelector('.section.active');
         if (activeSection) {

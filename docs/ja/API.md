@@ -1268,7 +1268,7 @@ curl -X POST http://localhost:5918/admin/restart \
 
 ### GET /admin/check-update
 
-新しいバージョンの有無を確認します。
+新しいバージョンの有無を確認します。レスポンスには `current`、`latest`、`has_update` のみが含まれます。
 
 **リクエスト:**
 
@@ -1281,15 +1281,15 @@ curl http://localhost:5918/admin/check-update \
 
 ```json
 {
-  "current_version": "1.6.19",
-  "latest_version": "1.6.19",
+  "current": "1.6.61",
+  "latest": "1.6.61",
   "has_update": false
 }
 ```
 
 ### POST /admin/update
 
-最新バージョンへの更新をトリガーします。
+サーバー上のプロジェクトディレクトリで実行する更新コマンド `./deploy.sh` を返します。このエンドポイントはコマンドを実行しません。
 
 **リクエスト:**
 
@@ -1303,7 +1303,8 @@ curl -X POST http://localhost:5918/admin/update \
 ```json
 {
   "status": "ok",
-  "message": "Update started"
+  "message": "Run this command from the project directory on your server to update:",
+  "command": "./deploy.sh"
 }
 ```
 

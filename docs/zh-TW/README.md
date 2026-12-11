@@ -33,11 +33,6 @@
   📖 文件語言：<a href="../zh-CN/README.md">簡體中文</a> | 繁體中文 | <a href="../en/README.md">English</a> | <a href="../ja/README.md">日本語</a> | <a href="../ko/README.md">한국어</a>
 </p>
 
-<br>
-
-<a href="https://github.com/xwteam/gemini2api/issues"><img src="https://img.shields.io/github/issues/xwteam/gemini2api?style=flat-square" alt="Issues"></a>
-<a href="https://github.com/xwteam/gemini2api/stargazers"><img src="https://img.shields.io/github/stars/xwteam/gemini2api?style=flat-square" alt="Stars"></a>
-
 </div>
 
 ---
@@ -52,7 +47,7 @@
 > 建議搭配 Gemini Pro 及以上訂閱使用，以取得更完整的模型存取權限和更穩定的體驗。
 
 > [!IMPORTANT]
-> 由於 Google 風控策略限制，Cookie 會話目前約 2 小時後會被強制失效，暫未找到完美的長期保活方案。如果您在這方面有經驗或思路，非常歡迎透過 [Issue](https://github.com/xwteam/gemini2api/issues) 或 PR 分享，期待社群的智慧。
+> 由於 Google 風控策略限制，Cookie 會話目前約 2 小時後會被強制失效，暫未找到完美的長期保活方案。如果您在這方面有經驗或思路，非常歡迎透過 Issue 或 PR 分享，期待社群的智慧。
 
 ---
 
@@ -66,12 +61,12 @@
 | 日期 | 更新內容 |
 |------|----------|
 | 2026-12-06 12:23:09 | v1.6.61 - 🧮 **修清理的一處誤報**：帳號一條網頁會話都沒有時不再被當成「列表拉取失敗」（實機確認谷歌此時回傳空列表），dry-run 不再對乾淨帳號提示「沒列全」。只影響提示與名單確認，不影響刪除安全性。 |
-| 2026-12-06 12:15:25 | v1.6.60 - 🛑 **清理不再誤刪自己的會話（請升級）**：網頁會話清理改為白名單，只刪本服務自己建立的會話且預設關閉（CHAT_CLEANUP_ENABLED=false）；支援 Gemini 官方 SDK 的 x-goog-api-key 與 ?key= 兜底認證；帶 tools 的串流回覆補發正文事件，同時不再一律將帳號不可用報成會話過期並新增兩條拒答套話識別（感謝 @Gentle-Lijie，issue #23 / PR #19、#20、#22）。 |
-| 2026-12-03 08:58:16 | v1.6.59 - 🇻🇳 **面板新增越南語**：管理面板新增 Tiếng Việt（排在語言列表最後，預設仍是簡體中文）；登入頁改為跟隨面板語言並加入同一個語言切換器；六種語言的鍵集合由測試保證一致（越南語翻譯感謝 @mkbyme，PR #18）。 |
-| 2026-12-03 08:49:55 | v1.6.58 - 🔒 **安全更新（請儘快升級）**：修復特定請求下不帶金鑰也能呼叫業務介面的問題（連接埠直接暴露在公網時影響最大，管理介面不受影響）；升級 FastAPI 0.165 / Starlette 1.10；模型測試頁支援單獨設定的管理金鑰（感謝 @itachi114514，PR #17）。 |
+| 2026-12-06 12:15:25 | v1.6.60 - 🛑 **清理不再誤刪自己的會話（請升級）**：網頁會話清理改為白名單，只刪本服務自己建立的會話且預設關閉（CHAT_CLEANUP_ENABLED=false）；支援 Gemini 官方 SDK 的 x-goog-api-key 與 ?key= 兜底認證；帶 tools 的串流回覆補發正文事件，同時不再一律將帳號不可用報成會話過期並新增兩條拒答套話識別（感謝 `@Gentle-Lijie`，`issue #23` / `PR #19`、`#20`、`#22`）。 |
+| 2026-12-03 08:58:16 | v1.6.59 - 🇻🇳 **面板新增越南語**：管理面板新增 Tiếng Việt（排在語言列表最後，預設仍是簡體中文）；登入頁改為跟隨面板語言並加入同一個語言切換器；六種語言的鍵集合由測試保證一致（越南語翻譯感謝 `@mkbyme`，`PR #18`）。 |
+| 2026-12-03 08:49:55 | v1.6.58 - 🔒 **安全更新（請儘快升級）**：修復特定請求下不帶金鑰也能呼叫業務介面的問題（連接埠直接暴露在公網時影響最大，管理介面不受影響）；升級 FastAPI 0.165 / Starlette 1.10；模型測試頁支援單獨設定的管理金鑰（感謝 `@itachi114514`，`PR #17`）。 |
 | 2026-11-25 10:52:00 | v1.6.57 - 🩹 **修復模型測試頁直接開啟卡在載入中**：直接開啟或重新整理 #playground 不再卡在載入中；若尚無模型會自動載入一次，已載入則不重置已選，儀表板更新列表時也會保留所選模型。 |
 | 2026-11-25 10:39:00 | v1.6.56 - ⏱️ **真實耗時與測試指標**：修復串流日誌只記開始（2–5ms）錯誤，改記至串流結束並加 ttft_ms，日誌頁同步顯示；模型測試頁顯示思考、首字、字/秒與總耗時、實時等待計時及「不思考（最快）」。實測 gemini-4-neon 不思考約 8 秒、low 4～110 秒，正文輸出約 1 秒，閘道為毫秒級。 |
-| 2026-11-24 23:17:00 | v1.6.55 - 👤 **貼整段 Cookie、改標籤與小記憶體**：新增帳號可直接貼上完整瀏覽器 Cookie，免先加再補更新，並阻擋重複帳號或空白輸入；面板卡片可直接編輯標籤（限長度）；README 新增小記憶體指南（3 帳號約 85–105 MB 記憶體、閒置 CPU <1%、請求約 2 ms；推算 256 MB 可跑、建議 512 MB+，附精簡/停用統計建議）；感謝 @lianjiexu08-ui（PR #12/#13/#14）。 |
+| 2026-11-24 23:17:00 | v1.6.55 - 👤 **貼整段 Cookie、改標籤與小記憶體**：新增帳號可直接貼上完整瀏覽器 Cookie，免先加再補更新，並阻擋重複帳號或空白輸入；面板卡片可直接編輯標籤（限長度）；README 新增小記憶體指南（3 帳號約 85–105 MB 記憶體、閒置 CPU <1%、請求約 2 ms；推算 256 MB 可跑、建議 512 MB+，附精簡/停用統計建議）；感謝 `@lianjiexu08-ui`（`PR #12`/#13/#14）。 |
 | 2026-11-24 22:02:00 | v1.6.54 - 🏷️ **模型列表改用網頁實名並按帳號即時同步**：谷歌更名後，各介面與面板模型列表現直接列出真實名稱 gemini-auto、gemini-4-hydrogen、gemini-4-neon 與 gemini-4-carbon（原 4 Argon），日後隨網站自動更新。各帳號獨立維護自身即時模型，列表取可用或金鑰綁定帳號聯集，請求僅派發給持有該模型的帳號。舊名、無版本別名與歷史真名皆維持相容，白名單、熔斷與計費互通，並修復 4 Carbon 錯名與 300 秒逾時。 |
 | 2026-11-24 20:30:00 | v1.6.53 - 🔑 **谷歌改版後恢復登入**：11 月 20 日起谷歌要求整套 Cookie（含 gemini.google.com 的 OSID），只給 __Secure-1PSID/1PSIDTS 會被跳到登入頁，舊版卻把登入頁當成登入成功，一直以訪客身分執行（只剩一個 Auto 模型，其他模型報 400）。現在接收整套 Cookie 並按各自網域傳送，被跳到登入頁會如實報過期並提示處理方式；瀏覽器擴充功能需升級到 1.4.0，或在面板貼上整段 Cookie。GHCR 映像新增 arm64 |
 | 2026-10-27 11:41:00 | v1.6.52 - 🎚️ **模型名後綴選思考檔位**：只能填模型名、填不了推理參數的客戶端，寫 gemini-pro@think=high 就能選檔（none / low / medium / high），OpenAI chat、Responses、Anthropic 三個介面通用，後綴優先於請求體裡的思考參數 |
@@ -146,7 +141,7 @@
 - 熱更新 Cookie API，無需重啟容器
 - 支援透過 API 動態新增/移除帳號
 - 健康檢查歷史記錄，為 Web 面板提供資料支撐
-- **Cookie 輪換迴圈啟動即跑**：以前只有「啟動時拿不到 token」才會拉起輪換迴圈，正常啟動的閘道其實從不輪換、Cookie 過幾小時就死（[issue #11](https://github.com/xwteam/gemini2api/issues/11)）；現在無條件常駐
+- **Cookie 輪換迴圈啟動即跑**：以前只有「啟動時拿不到 token」才會拉起輪換迴圈，正常啟動的閘道其實從不輪換、Cookie 過幾小時就死（`issue #11`）；現在無條件常駐
 - **兩種保活方式自動區分**：瀏覽器擴充功能推送 cookie 的帳號自動改為瀏覽器保活、伺服器端不再輪換（雙方各自輪換會互相把工作階段擠下線）；工作階段被導回登入頁的帳號對外如實回報 `expired`，擴充功能據此及時補救
 - **辨識 HTTP 200 裡的拒絕區塊**：Gemini 有時會在 200 回應內文裡塞一個拒絕區塊（限流／工作階段過期／上下文超長／人機驗證）。以前這類請求表現為「空回覆」且不觸發任何自癒，現在會被轉成明確錯誤並走冷卻 + 換帳號重試，可用 `BARD_ERROR_CODES` 為具體 code 設定語意
 - **多輪續接釘回同一帳號**：`/v1/chat/completions` 帶 `conversation_id` 的多輪對話，後續輪次釘在服務上一輪的那個帳號上，帶完整的續接中繼資料（`[cid, rid, rcid]`）接著上游 Gemini 的同一個對話往下聊、只送最新一則使用者訊息（以前存的續接參數格式不對、也不記帳號，其實每一輪都新開了對話）。流式請求同樣續接，`conversation_id` 由用戶端自己帶上即可。那個帳號不可用（過期／被刪除／不在存取金鑰綁定的帳號裡／滿載）、記下的中繼資料用不了、上一輪由第三方兜底回答、或新的一輪不只是一則使用者訊息（例如帶著工具結果）時，自動改送完整歷史、新開對話，絕不只送最後一句而悄悄丟掉上下文；用 Gem 模型時以 Gem 綁定的帳號為準
@@ -165,8 +160,7 @@
 
 - 可視化管理介面，支援 简体中文 / 繁體中文 / English / 日本語 / 한국어 / Tiếng Việt 六種語言（右上角切換，登入頁同步），API Key 登入認證
 - 右上角控制欄：語言切換、主題切換、服務重啟、登出
-- 儀表板：執行時間實時計時、二維碼卡片（支援圖片放大）、系統資訊（版本/Python/OS/記憶體/CPU/PID/執行模式）、設定管理（輪換策略/並行上限）、帳號狀態總覽、可用模型列表
-- **熱更新資源**：`api/` 目錄 volume 掛載，二維碼圖片和文字設定修改後重新整理頁面即生效，無需重建容器
+- 儀表板：執行時間實時計時、系統資訊（版本/Python/OS/記憶體/CPU/PID/執行模式）、設定管理（輪換策略/並行上限）、帳號狀態總覽、可用模型列表
 - 帳號管理：新增帳號（可直接貼上整段 Cookie）/刪除帳號、線上編輯標籤、單獨更新 Cookie、健康檢測
 - **設定頁面**：可視化管理執行時設定（效能、速率限制、健康檢查、帳號管理等），修改即時生效並傳播到執行時
 - **模型對應**：將請求中的模型名對應到實際使用的模型（如 gpt-4o → gemini-2.5-pro）
@@ -229,7 +223,7 @@
 
 > [!IMPORTANT]
 > **Google 2026-11-20 改版後，只有下面這兩個值已經不夠了。** 只帶 `__Secure-1PSID` / `__Secure-1PSIDTS` 開啟 Gemini 會被導向 Google 登入頁、以未登入訪客身份執行（只剩一個 Auto 模型，其他模型一律報錯）。現在需要瀏覽器裡**完整的 Google Cookie**，包括 `gemini.google.com` 自己的 `OSID` / `__Secure-OSID`；只有這兩個值的帳號會被判為驗證失敗（狀態 `expired`），錯誤訊息是「谷歌要求完整 Cookie（含 gemini.google.com 的 OSID），請把瀏覽器插件升級到 1.4.0 或在面板貼上整段 Cookie」。
-> - **建議**：安裝瀏覽器擴充功能 [**gemini2api-plugin**](https://github.com/xwteam/gemini2api-plugin) **1.4.0 以上**，它會把整套 Cookie（含 `OSID`）自動推過來；1.3.x 及更早只推這兩個值，請升級。
+> - **建議**：安裝瀏覽器擴充功能 **gemini2api-plugin** **1.4.0 以上**，它會把整套 Cookie（含 `OSID`）自動推過來；1.3.x 及更早只推這兩個值，請升級。
 > - **手動**：直接在面板「帳號管理」→「新增帳號」或「更新 Cookie」裡貼上**整段 Cookie**（新增帳號時貼上整段後無需再填下面這兩個值）：開發者工具 → **Network**（網路）→ 任選一個發往 `gemini.google.com` 的請求 → Request Headers 裡的 `Cookie`，整段複製。（首次透過 `.env` / `accounts.json` 啟動時可依下面步驟填寫這兩個值，之後再到面板「更新 Cookie」貼上整段；帳號標籤也可在面板裡直接線上修改。）
 > - 完整 Cookie 只保存在該帳號的 `data/cookies/<hash>.json`，`.env` / `accounts.json` 照舊只存這兩個值；每個請求依 Cookie 的真實網域發送（`OSID` 只發給 gemini.google.com）。
 
@@ -323,7 +317,7 @@ gemini2api 內置 Cookie 自動輪換機制：預設每 30 分鐘（`REFRESH_INT
 
 > [!IMPORTANT]
 > **`REFRESH_INTERVAL` 的預設值已由 5 分鐘改為 30 分鐘，並在程式碼裡夾了 10 分鐘的硬性下限**（設定得更小會被自動抬到 10，並在啟動日誌裡點名）。
-> 原因：以前輪換迴圈**只在「啟動時拿不到 token」的情況下才會被拉起**，正常啟動的閘道其實從不輪換，Cookie 過幾個小時就死（[issue #11](https://github.com/xwteam/gemini2api/issues/11)）。現在改成啟動就常駐，同一個間隔下對 Google 的背景請求量會漲到約 3.5 倍，所以間隔必須相應放寬——輪換太勤在 Google 看來很像自動化，容易觸發風控、反而把工作階段搞死。
+> 原因：以前輪換迴圈**只在「啟動時拿不到 token」的情況下才會被拉起**，正常啟動的閘道其實從不輪換，Cookie 過幾個小時就死（`issue #11`）。現在改成啟動就常駐，同一個間隔下對 Google 的背景請求量會漲到約 3.5 倍，所以間隔必須相應放寬——輪換太勤在 Google 看來很像自動化，容易觸發風控、反而把工作階段搞死。
 
 如需手動新增帳號或更新 Cookie，可透過 Web 面板的「帳號管理」→「新增帳號」或「更新 Cookie」直接貼上**整段 Cookie**（含 `OSID`），無需重啟服務；帳號標籤也可在面板線上修改，見上面「1. 取得 Cookie」裡的說明。
 
@@ -335,7 +329,7 @@ gemini2api 內置 Cookie 自動輪換機制：預設每 30 分鐘（`REFRESH_INT
 同一個 Google 工作階段**只能由一方輪換**：瀏覽器和伺服器端各自呼叫 RotateCookies 時，後一方拿著已被對方換掉的舊 `__Secure-1PSIDTS` 去換就會 401、整個工作階段被踢下線（表現為「常常斷線、要重新登入」）。所以每個帳號在兩種方式裡二選一：
 
 - **伺服器端輪換**（預設）：本服務依 `REFRESH_INTERVAL` 定時呼叫 RotateCookies。新增的帳號、面板「更新 Cookie」、腳本 / curl 提交的 cookie 都走這種方式。
-- **瀏覽器保活**：配套瀏覽器擴充功能 [**gemini2api-plugin**](https://github.com/xwteam/gemini2api-plugin) 裝在你本機的瀏覽器（住宅 IP）裡，由瀏覽器維持工作階段，擴充功能把新 cookie 推給本服務。**擴充功能推送成功的帳號會自動改為瀏覽器保活，伺服器端從此不再輪換它**（依請求標頭 `X-Gemini2API-Keepalive` 辨識；不帶這個標頭的舊版擴充功能，依它請求自帶的 `Origin: chrome-extension://…` 辨識）。擴充功能需 **1.4.0 以上**：它推送整套 Cookie（含 `gemini.google.com` 的 `OSID`）；1.3.x 及更早只推 `__Secure-1PSID` / `__Secure-1PSIDTS`，Google 2026-11-20 改版後這樣的帳號只能以訪客身份執行，會被判為驗證失敗。
+- **瀏覽器保活**：配套瀏覽器擴充功能 **gemini2api-plugin** 裝在你本機的瀏覽器（住宅 IP）裡，由瀏覽器維持工作階段，擴充功能把新 cookie 推給本服務。**擴充功能推送成功的帳號會自動改為瀏覽器保活，伺服器端從此不再輪換它**（依請求標頭 `X-Gemini2API-Keepalive` 辨識；不帶這個標頭的舊版擴充功能，依它請求自帶的 `Origin: chrome-extension://…` 辨識）。擴充功能需 **1.4.0 以上**：它推送整套 Cookie（含 `gemini.google.com` 的 `OSID`）；1.3.x 及更早只推 `__Secure-1PSID` / `__Secure-1PSIDTS`，Google 2026-11-20 改版後這樣的帳號只能以訪客身份執行，會被判為驗證失敗。
 
 補充說明：
 
@@ -530,7 +524,7 @@ response = client.chat.completions.create(
 | GET | `/verify` | 驗證 API Key 有效性（登入用） |
 | POST | `/restart` | 重啟服務（面板右上角一鍵重啟） |
 | GET | `/check-update` | 檢查是否有新版本 |
-| POST | `/update` | 觸發更新到最新版本 |
+| POST | `/update` | 傳回更新指令，不會自動執行 |
 | GET | `/logs` | 結構化日誌分頁查詢 |
 | GET | `/logs/state` | 日誌記錄狀態 |
 | POST | `/logs/state` | 更新日誌記錄狀態 |
@@ -751,15 +745,13 @@ curl -X POST http://localhost:5918/admin/access-keys/3/reset-usage \
 - [x] 模型對應（別名→實際模型名）
 - [ ] 圖片/檔案上傳支援
 - [x] 自動清理 Gemini 網頁端堆積會話（預設關閉，開啟後白名單僅清理本服務自己建立的會話、保留置頂，不碰使用者手動建立的會話）
-- [x] [issues #2](https://github.com/xwteam/gemini2api/issues/2) 自訂 Gemini Gem 支援（管理面板列出/新建/修改/刪除 + 暴露為模型名呼叫）
-- [x] [issues #6](https://github.com/xwteam/gemini2api/issues/6) [#7](https://github.com/xwteam/gemini2api/issues/7) 原生 Gemini 擴展思考支援（`reasoning_effort` 開啟，思考過程逐幀串流、先於答案顯示 + 模型測試面板「思考」開關 + 一鍵關不影響一般聊天）
+- [x] `issues #2` 自訂 Gemini Gem 支援（管理面板列出/新建/修改/刪除 + 暴露為模型名呼叫）
+- [x] `issues #6` `#7` 原生 Gemini 擴展思考支援（`reasoning_effort` 開啟，思考過程逐幀串流、先於答案顯示 + 模型測試面板「思考」開關 + 一鍵關不影響一般聊天）
 - [x] API 管理頁 Gemini 兜底一鍵開關（即時開/關兜底鏈並持久化，無需改 .env 重啟）
 
 ---
 
-## ☕ 贊賞 & 共享
-
-覺得有幫助？請作者喝杯咖啡，或加入微信交流群獲取使用幫助。完整內容請查看 [SPONSORS.md](SPONSORS.md)。
+## 參與貢獻
 
 歡迎 PR 和 Issue。
 
@@ -772,32 +764,20 @@ curl -X POST http://localhost:5918/admin/access-keys/3/reset-usage \
 
 ## 🙏 致謝
 
-<div align="center">
-<table>
-  <tr>
-    <td align="center"><a href="https://github.com/lianjiexu08-ui"><img src="https://github.com/lianjiexu08-ui.png?size=128" width="64" height="64" alt="lianjiexu08-ui"><br><sub><b>@lianjiexu08-ui</b></sub></a><br><sub><a href="https://github.com/xwteam/gemini2api/pull/12">PR #12–14</a></sub></td>
-    <td align="center"><a href="https://github.com/Cznorth"><img src="https://github.com/Cznorth.png?size=128" width="64" height="64" alt="Cznorth"><br><sub><b>@Cznorth</b></sub></a><br><sub><a href="https://github.com/xwteam/gemini2api/pull/16">PR #16</a></sub></td>
-    <td align="center"><a href="https://github.com/itachi114514"><img src="https://github.com/itachi114514.png?size=128" width="64" height="64" alt="itachi114514"><br><sub><b>@itachi114514</b></sub></a><br><sub><a href="https://github.com/xwteam/gemini2api/pull/17">PR #17</a></sub></td>
-    <td align="center"><a href="https://github.com/mkbyme"><img src="https://github.com/mkbyme.png?size=128" width="64" height="64" alt="mkbyme"><br><sub><b>@mkbyme</b></sub></a><br><sub><a href="https://github.com/xwteam/gemini2api/pull/18">PR #18</a></sub></td>
-    <td align="center"><a href="https://github.com/Gentle-Lijie"><img src="https://github.com/Gentle-Lijie.png?size=128" width="64" height="64" alt="Gentle-Lijie"><br><sub><b>@Gentle-Lijie</b></sub></a><br><sub><a href="https://github.com/xwteam/gemini2api/pull/19">issue #23 / PR #19–24</a></sub></td>
-  </tr>
-</table>
-</div>
-
 <details>
 <summary><b>點擊展開致謝詳情</b></summary>
 
-感謝所有在 [Issues](https://github.com/xwteam/gemini2api/issues) 裡提交 bug 復現、日誌、相容性回饋和功能建議的使用者。這些回饋直接推動了 Cookie 保活、多帳號輪換、模型選擇、多語言支援、Web 面板等核心能力的迭代。
+感謝所有在 Issues 裡提交 bug 復現、日誌、相容性回饋和功能建議的使用者。這些回饋直接推動了 Cookie 保活、多帳號輪換、模型選擇、多語言支援、Web 面板等核心能力的迭代。
 
-特別感謝 [@Cznorth](https://github.com/Cznorth) 在 [PR #16](https://github.com/xwteam/gemini2api/pull/16) 裡第一時間指出：谷歌 2026-11-20 改版後，Google 登入頁裡也帶著 `SNlM0e`，服務會把它誤當成有效工作階段、實際以未登入訪客身分執行。這個判斷已經併入 [v1.6.53](https://github.com/xwteam/gemini2api/releases/tag/v1.6.53)，同一版還補上了整套 Cookie 登入與瀏覽器擴充功能 1.4.0。
+特別感謝 `@Cznorth` 在 `PR #16` 裡第一時間指出：谷歌 2026-11-20 改版後，Google 登入頁裡也帶著 `SNlM0e`，服務會把它誤當成有效工作階段、實際以未登入訪客身分執行。這個判斷已經併入 v1.6.53，同一版還補上了整套 Cookie 登入與瀏覽器擴充功能 1.4.0。
 
-同時感謝 [@lianjiexu08-ui](https://github.com/lianjiexu08-ui) 提交的 [PR #12](https://github.com/xwteam/gemini2api/pull/12)、[#13](https://github.com/xwteam/gemini2api/pull/13)、[#14](https://github.com/xwteam/gemini2api/pull/14)：#12 指出了面板新增的帳號在容器重建後會遺失的問題（自 v1.6.49 起帳號已預設持久化儲存至 `data/`），#13 線上編輯帳號標籤與 #14 新增帳號時直接貼上整段 Cookie 的思路已在 v1.6.55 實現。
+同時感謝 `@lianjiexu08-ui` 提交的 `PR #12`、`#13`、`#14`：`#12` 指出了面板新增的帳號在容器重建後會遺失的問題（自 v1.6.49 起帳號已預設持久化儲存至 `data/`），`#13` 線上編輯帳號標籤與 `#14` 新增帳號時直接貼上整段 Cookie 的思路已在 v1.6.55 實現。
 
-感謝 [@itachi114514](https://github.com/itachi114514) 在 [PR #17](https://github.com/xwteam/gemini2api/pull/17) 裡修復了單獨設定管理金鑰（`ADMIN_API_KEY`）時模型測試頁傳回 401 的問題。此提交已直接併入，並隨 [v1.6.58](https://github.com/xwteam/gemini2api/releases/tag/v1.6.58) 發布。
+感謝 `@itachi114514` 在 `PR #17` 裡修復了單獨設定管理金鑰（`ADMIN_API_KEY`）時模型測試頁傳回 401 的問題。此提交已直接併入，並隨 v1.6.58 發布。
 
-感謝 [@mkbyme](https://github.com/mkbyme) 在 [PR #18](https://github.com/xwteam/gemini2api/pull/18) 提供越南語（Tiếng Việt）翻譯：管理面板的越南語介面以這份翻譯為底稿，依專案原有的多語言結構重寫後隨 [v1.6.59](https://github.com/xwteam/gemini2api/releases/tag/v1.6.59) 發布；他在同一個 PR 裡用 pip-audit 指出的依賴漏洞，也促成了 v1.6.58 的安全更新。
+感謝 `@mkbyme` 在 `PR #18` 提供越南語（Tiếng Việt）翻譯：管理面板的越南語介面以這份翻譯為底稿，依專案原有的多語言結構重寫後隨 v1.6.59 發布；他在同一個 PR 裡用 pip-audit 指出的依賴漏洞，也促成了 v1.6.58 的安全更新。
 
-感謝 [@Gentle-Lijie](https://github.com/Gentle-Lijie) 回報了 [issue #23](https://github.com/xwteam/gemini2api/issues/23)（自動清理會誤刪使用者自己的網頁會話，已在 [v1.6.60](https://github.com/xwteam/gemini2api/releases/tag/v1.6.60) 修復），並提交了 [PR #19](https://github.com/xwteam/gemini2api/pull/19)（已合併）、[#20](https://github.com/xwteam/gemini2api/pull/20)（已合併）、[#22](https://github.com/xwteam/gemini2api/pull/22)（拒答樣本已採納）、[#21](https://github.com/xwteam/gemini2api/pull/21)、[#24](https://github.com/xwteam/gemini2api/pull/24)。
+感謝 `@Gentle-Lijie` 回報了 `issue #23`（自動清理會誤刪使用者自己的網頁會話，已在 v1.6.60 修復），並提交了 `PR #19`（已合併）、`#20`（已合併）、`#22`（拒答樣本已採納）、`#21`、`#24`。
 
 </details>
 

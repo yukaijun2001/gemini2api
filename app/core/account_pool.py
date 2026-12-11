@@ -11,7 +11,7 @@ from datetime import datetime, timezone
 from app.core.gemini_client import (
     GeminiFailureReply, GeminiRefusalReply, GeminiWebClient, GenerationStalled, GenerationTimedOut,
     HTTPStatusError, ModelUnavailable, NO_HEALTHY_ACCOUNT_MSG, BOUND_ACCOUNT_UNAVAILABLE_MSG, PinnedAccountUnavailable,
-    PUBLIC_MODELS, is_timeout_error, managed_cid_of, model_family, route_model,
+    GATEWAY_THINKING_LEVELS, PUBLIC_MODELS, is_timeout_error, managed_cid_of, model_family, route_model,
 )
 from app.core import keepalive_modes
 from app.core.managed_chats import managed_chats
@@ -21,6 +21,7 @@ from app.core.fallback import is_empty_result
 from app.config import settings
 from app.core.usage_metrics import live_metrics
 from app.utils.atomic_io import atomic_write_text
+from app.utils.proxy import mask_proxy, normalize_proxy
 
 logger = logging.getLogger(__name__)
 
@@ -40,6 +41,9 @@ HEALING_STALE_SECONDS = 120.0
 # 逐请求的敲门风暴。无绑定的请求只有在"一个 ACTIVE 账号都没有"时才会走到那里，
 # 行为保持改动前原样（见 _try_recover_expired）。
 EXPIRED_RECOVER_COOLDOWN = 60.0
+
+# 统一的低频定时检查。模型请求本身由各账号最后探测时间节流，设置改动无需重启。
+_MODEL_PROBE_TICK = 30.0
 
 # 连续多少次空响应才允许在面板的 Errors 上留痕（issue #11）。单次空响应太常见
 # （内容拒答、被安全策略拦下），不足以说明账号坏了，所以单次绝不降级账号。
@@ -285,6 +289,8 @@ class Account:
     healing_started_at: float = 0.0
     # 自愈失败后的冷却截止时间戳（loop.time()）；冷却期内不再触发自愈
     heal_cooldown_until: float = 0.0
+    # 该账号 Gemini 请求的出口代理（已规范化，可能含凭据；对外只展示 mask_proxy）。
+    proxy: str = ""
     # EXPIRED 恢复探测失败后的冷却截止时间戳（loop.time()）；只有绑定账号的请求会读它
     recover_cooldown_until: float = 0.0
     # EXPIRED 恢复探测的单飞标志（照 healing 的样子：锁外跑、只允许一个请求在跑）
@@ -358,6 +364,28 @@ def _account_models(client) -> list[str] | None:
         return None
     models = getattr(client, "_available_models", None)
     return list(models) if isinstance(models, list) else None
+
+
+def _account_can_probe_models(account: Account) -> bool:
+    client = account.client
+    return bool(account.status == AccountStatus.ACTIVE and client is not None
+                and client.is_healthy and not getattr(client, "auth_expired", False))
+
+
+def _account_model_probe(account: Account) -> dict:
+    read = getattr(account.client, "model_probe_status", None)
+    status = read() if callable(read) else None
+    if not isinstance(status, dict):
+        status = {"status": "unknown", "models": [], "model_names": {},
+                  "checked_at": None, "last_success_at": None}
+    state = status["status"] if _account_can_probe_models(account) else "unavailable"
+    if not settings.extended_thinking_enabled:
+        thinking_levels, source = [], "disabled"
+    elif state in ("ok", "stale") and status["models"]:
+        thinking_levels, source = list(GATEWAY_THINKING_LEVELS), "gateway"
+    else:
+        thinking_levels, source = [], "unknown"
+    return {**status, "status": state, "thinking_levels": thinking_levels, "thinking_levels_source": source}
 
 
 def _keepalive_mode(a: Account) -> str:
@@ -435,11 +463,20 @@ class AccountPool:
                 psid = item.get("psid")
                 if not psid:
                     raise KeyError("psid")
+                raw_proxy = str(item.get("proxy") or "").strip()
+                try:
+                    proxy = normalize_proxy(raw_proxy)
+                except ValueError as e:
+                    logger.warning(
+                        f"Account entry #{i} in {path} has an invalid proxy, ignoring it: {e}"
+                    )
+                    proxy = ""
                 account = Account(
                     id=item.get("id", f"account-{i}"),
                     psid=psid.strip().strip('"').strip("'").rstrip(";"),
                     psidts=(item.get("psidts") or "").strip().strip('"').strip("'").rstrip(";"),
                     label=item.get("label", f"account-{i}"),
+                    proxy=proxy,
                 )
             except Exception as e:
                 logger.warning(f"Skipping corrupt account entry #{i} in {path}: {e}")
@@ -479,7 +516,7 @@ class AccountPool:
 
     async def _init_account_client(self, account: Account, cookies: list | None = None):
         """cookies：添加账号时带来的整套 Cookie（见 add_account），在第一次 GET /app 之前装进罐。"""
-        client = GeminiWebClient(psid=account.psid, psidts=account.psidts)
+        client = GeminiWebClient(psid=account.psid, psidts=account.psidts, proxy=account.proxy)
         # 本服务新建的上游会话记进这个账号的自建会话名单（白名单清理，issue #23）。
         # client 自己不知道 account id，装在这里：名单按账号分区，不分区的话第一个账号清理时
         # 会把属于别的账号的 cid 全判成「网页里不存在」而剔出名单。
@@ -1027,7 +1064,7 @@ class AccountPool:
         return None
 
     async def add_account(self, psid: str, psidts: str, label: str = "",
-                          cookies: list | None = None) -> Account:
+                          cookies: list | None = None, proxy: str = "") -> Account:
         """cookies：整套 Cookie（v1.6.55 规格 C1，已由 admin 接口校验、且其中 .google.com 的
         __Secure-1PSID/1PSIDTS 与 psid/psidts 一致），第一次初始化之前装进新账号的罐；不给 = 与 v1.6.54 一致。
 
@@ -1035,6 +1072,10 @@ class AccountPool:
         哈希命名，两个 client 会写同一个 data/cookies/<hash>.json，互相覆盖。
         """
         psid = _clean_cookie(psid)
+        try:
+            proxy = normalize_proxy(proxy)
+        except ValueError as e:
+            raise ValueError(f"Invalid proxy: {e}") from e
         dup = self._account_using(psid)
         if dup is not None:
             raise DuplicateAccountError(dup.id)
@@ -1053,6 +1094,7 @@ class AccountPool:
             psid=psid,
             psidts=_clean_cookie(psidts),
             label=label or account_id,
+            proxy=proxy,
         )
         self._adding[psid] = account_id
         try:
@@ -1164,6 +1206,30 @@ class AccountPool:
             except Exception as e:
                 results.append({"account_id": account.id, "valid": False, "error": str(e)})
         return results
+
+    async def probe_account_models(self, account_id: str) -> dict | None:
+        account = self._get_account(account_id)
+        if account is None:
+            return None
+        if _account_can_probe_models(account):
+            await account.client.probe_models()
+        if self._get_account(account_id) is not account:
+            return None
+        return {"account_id": account.id, "model_probe": _account_model_probe(account)}
+
+    async def model_probe_loop(self) -> None:
+        """只在现有心跳没及时更新时补查；与手动探测共享账号的最近结果，且不占生成请求槽位。"""
+        while True:
+            await asyncio.sleep(_MODEL_PROBE_TICK)
+            for account in self.accounts:
+                if not settings.model_probe_enabled:
+                    break
+                if not _account_can_probe_models(account):
+                    continue
+                try:
+                    await account.client.probe_models(max_age=max(1, settings.model_probe_interval) * 60)
+                except Exception as e:
+                    logger.warning("Account %s: model probe failed (%s)", account.id, type(e).__name__)
 
     async def list_web_chats(self, recent: int = 300) -> list[dict]:
         """列出所有 active 账号的网页端会话（只读，用于验证/排查）。"""
@@ -1432,7 +1498,7 @@ class AccountPool:
                 "cooling_down": a.cooldown_until > loop_now,
                 # issue #11：下面这几个才是有鉴别力的健康信号。status 只有连挂 3 次或撞 401/403
                 # 才会变 EXPIRED，所以"cookie 已经死透但面板一直绿着 ACTIVE"是常态；
-                # models_count 只要 client 对象在就恒等于公开模型数，同样证明不了会话还活着。
+                # 兼容字段 models_count 可能包含默认模型数，不能据此判断会话健康或模型已确认。
                 "is_healthy": bool(a.client is not None and a.client.is_healthy),
                 "consecutive_failures": a.consecutive_failures,
                 "consecutive_empty": a.consecutive_empty,
@@ -1444,6 +1510,8 @@ class AccountPool:
                 # 这个账号**自己**的列表（R7：看得出哪个号是 pro、哪个不是）；还没心跳成功时是契约名
                 "models": own_models[a.id],
                 "models_count": len(own_models[a.id]),
+                "proxy": mask_proxy(a.proxy),
+                "model_probe": _account_model_probe(a),
                 # browser = cookie 由浏览器保活插件推送、服务端不轮换；server = 服务端轮换（默认）
                 "keepalive_mode": _keepalive_mode(a),
             })
@@ -1742,6 +1810,8 @@ class AccountPool:
                 "psidts": a.psidts,
                 "label": a.label,
             })
+            if a.proxy:
+                accounts_data[-1]["proxy"] = a.proxy
         path = Path(settings.accounts_file)
         # 原子写：accounts.json 存 PSID 凭据，写入中途崩溃/断电不得截断成半截 JSON（VULN-010）。
         atomic_write_text(path, json.dumps({"accounts": accounts_data}, indent=2, ensure_ascii=False))

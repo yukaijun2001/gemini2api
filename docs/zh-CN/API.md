@@ -358,7 +358,7 @@ curl -X POST http://localhost:5918/openai/v1/chat/completions \
 
 ### POST /openai/v1/responses
 
-OpenAI Responses API。为需要新版 Responses 协议（而非 Chat Completions）的客户端提供支持——例如 **Codex CLI**，它在 2026 年 2 月起砍掉了对 Chat Completions 的支持，要把 Codex CLI 接到 gemini2api 就得靠这个接口。支持文本对话、流式输出、工具（函数）调用，Gemini 模型和 API 管理里配置的第三方模型都能用。
+OpenAI Responses API。为需要新版 Responses 协议（而非 Chat Completions）的客户端提供支持——例如 **Codex CLI**，它在 2026 年 2 月起砍掉了对 Chat Completions 的支持，要把 Codex CLI 接到 gemini2api 就得靠这个接口。支持文本对话、流式输出、工具（函数）调用，Gemini 模型和 通过管理 API 配置的第三方模型都能用。
 
 **请求**：
 ```bash
@@ -376,7 +376,7 @@ curl -X POST http://localhost:5918/openai/v1/responses \
 
 | 参数 | 类型 | 必填 | 说明 |
 |------|------|------|------|
-| `model` | string | 是 | 模型名称，如 `gemini-flash`，或 API 管理里配置的第三方模型 |
+| `model` | string | 是 | 模型名称，如 `gemini-flash`，或 通过管理 API 配置的第三方模型 |
 | `input` | string 或 array | 是 | 字符串（等同一条 user 消息的简写），或输入条目数组（见下） |
 | `instructions` | string | 否 | 系统/开发者前置说明，加在对话最前面 |
 | `stream` | boolean | 否 | 是否流式返回，默认 false |
@@ -389,7 +389,7 @@ curl -X POST http://localhost:5918/openai/v1/responses \
 - `{"type":"message","role":"user"|"assistant"|"system","content":[...]}` —— 内容块：`{"type":"input_text","text":...}`、`{"type":"input_image","image_url":"..."}`、`{"type":"output_text","text":...}`
 - `{"type":"function_call","call_id","name","arguments"}` —— 历史里助手调用工具的那一轮（多轮续聊需要客户端自己重发完整历史）
 - `{"type":"function_call_output","call_id","output"}`（或 `"tool_result"`）—— 客户端回传的工具执行结果
-- 请求的是第三方模型（API 管理里配置的）时，`function_call` / `function_call_output` 按 OpenAI 原生格式转发（`assistant.tool_calls` + 带 `tool_call_id` 的 `tool` 消息，连续的调用并进同一条 assistant 消息）；只转发 `function` 类型的工具，`web_search` 等内置工具会被略过；第三方返回的工具调用（含流式）会变成 `function_call` 输出项（v1.6.48 起）。
+- 请求的是第三方模型（通过管理 API 配置的）时，`function_call` / `function_call_output` 按 OpenAI 原生格式转发（`assistant.tool_calls` + 带 `tool_call_id` 的 `tool` 消息，连续的调用并进同一条 assistant 消息）；只转发 `function` 类型的工具，`web_search` 等内置工具会被略过；第三方返回的工具调用（含流式）会变成 `function_call` 输出项（v1.6.48 起）。
 
 **明确不支持（会报错，不会假装支持）**：`previous_response_id`——本服务不保存服务端对话状态，传了这个字段会返回 400 `invalid_request_error`，而不是悄悄忽略。请每次请求都在 `input` 里带上完整对话历史（Codex CLI 本身就是这么做的）。
 
@@ -959,12 +959,14 @@ curl http://localhost:5918/admin/accounts \
 | `label` | string | ❌ | 账号标签；不填时用账号 id，填了须为 1～64 个字符、不含控制字符（否则 400 `invalid_request_error`） |
 | `cookies` | array | ❌ | 整套 Cookie（`BrowserCookie` 数组，格式同 `PUT /admin/accounts/{id}/cookies`） |
 | `cookie_header` | string | ❌ | 浏览器发往 `gemini.google.com` 的整段 `Cookie:` 请求头（面板「添加账号」粘贴的就是它） |
+| `proxy` | string | ❌ | 该账号访问 Gemini 的出口代理。支持 HTTP / HTTPS / SOCKS4 / SOCKS5 / SOCKS5H，兼容 `host:port`、`user:pass@host:port`、`host:port:user:pass`、IPv6 等常见格式；留空使用服务器默认出口。非法格式返回 400 `invalid_request_error` |
 
 **整套 Cookie 说明（v1.6.55 起）**：
 - `cookies` 与 `cookie_header` **二选一**（语义与 `PUT /admin/accounts/{id}/cookies` 一致）：带了任意一个即按整套 Cookie 处理，在新账号**首次初始化（首次 `GET /app`）前**装入其 Cookie 罐（`data/cookies/<hash>.json`，`accounts.json` 照旧存 `psid` / `psidts`），并按 Cookie 真实域名发送。
 - 带整套 Cookie 时，`psid` / `psidts` 可以不填，服务端会自动从整套里 `.google.com` 的 `__Secure-1PSID` / `__Secure-1PSIDTS` 提取；如果同时填了 `psid` / `psidts`，必须与整套里的取值一致。以下情况均返回 400（`"type": "invalid_cookies"`）：同时传了 `cookies` 和 `cookie_header`、整套里缺少 `.google.com` 的 `__Secure-1PSID`、没有可用的 google.com Cookie、或传入的 `psid` / `psidts` 与整套不一致。
 - 两者都不带时：`psid` 必填（缺失返回 400 `"type": "invalid_request_error"`），行为与 v1.6.54 一致。
 - **查重**：若池中已有账号使用相同的 PSID，返回 409（`"type": "duplicate_account"`），不会创建新账号。
+- **代理出口**：`proxy` 只作用于该账号的 Gemini 请求；代理凭据会随账号保存在 `data/accounts.json`，`GET /admin/status` / `GET /admin/accounts` 只返回 `user:***@host:port` 形式的脱敏值。
 - 错误信息、响应与日志中绝不暴露任何 Cookie 值（`/admin/*` 的 422 请求体校验错误也不回显请求体）。
 
 **请求示例（整段 Cookie，推荐）**：
@@ -1397,7 +1399,7 @@ curl -X POST http://localhost:5918/admin/restart \
 
 ### GET /admin/check-update
 
-检查是否有新版本。
+检查是否有新版本。响应仅包含 `current`、`latest` 和 `has_update`。
 
 **请求**：
 ```bash
@@ -1407,7 +1409,7 @@ curl http://localhost:5918/admin/check-update \
 
 ### POST /admin/update
 
-触发更新到最新版本。
+返回更新命令 `./deploy.sh`，请在服务器的项目目录运行。此接口不会执行命令。
 
 **请求**：
 ```bash
@@ -1944,4 +1946,3 @@ curl -X POST http://localhost:5918/openai/v1/chat/completions \
 - 查看 [DEPLOY.md](./DEPLOY.md) 了解部署方法
 - 查看 [USAGE.md](./USAGE.md) 了解使用方法
 - 查看 [README.md](../../README.md) 了解项目概况
-- 提交 Issue：[GitHub Issues](https://github.com/xwteam/gemini2api/issues)

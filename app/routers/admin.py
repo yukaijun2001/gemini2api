@@ -1,13 +1,16 @@
 import logging
+import io
 import os
 import platform
 import sys
 import time
+import zipfile
 from datetime import datetime
+from pathlib import Path
 from typing import Any, Optional
 
 from fastapi import APIRouter, Request
-from fastapi.responses import JSONResponse
+from fastapi.responses import JSONResponse, Response
 from pydantic import BaseModel
 
 from app.config import APP_VERSION, mask_secret
@@ -28,9 +31,12 @@ from app.core.fingerprint.cookie_jar import (
     cookies_from_header,
 )
 from app.core.model_breaker import model_breaker
+from app.utils.proxy import normalize_proxy
 
 logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/admin", tags=["Admin"])
+
+PLUGIN_DIR = Path(__file__).resolve().parents[2] / "plugin" / "gemini2api-plugin"
 
 _start_time = time.time()
 
@@ -221,6 +227,7 @@ class AddAccountRequest(BaseModel):
     label: str = ""
     cookies: Optional[list[BrowserCookie]] = None
     cookie_header: Optional[str] = None
+    proxy: Optional[str] = None
 
 
 MISSING_PSID = (
@@ -375,6 +382,10 @@ async def list_accounts():
 @router.post("/accounts")
 async def add_account(req: AddAccountRequest, request: Request):
     try:
+        proxy = normalize_proxy(req.proxy)
+    except ValueError as e:
+        return _invalid_request(f"Invalid proxy: {e}")
+    try:
         full = _full_cookie_set(req)
         if full is not None:
             psid, psidts = _session_pair_of(
@@ -399,7 +410,9 @@ async def add_account(req: AddAccountRequest, request: Request):
     # GeminiWebClient.initialize）；装罐用的是与 reload_cookies 同一个 replace_cookies。
     extra = {"cookies": full} if full is not None else {}
     try:
-        account = await account_pool.add_account(psid=psid, psidts=psidts, label=label, **extra)
+        account = await account_pool.add_account(
+            psid=psid, psidts=psidts, label=label, proxy=proxy, **extra,
+        )
     except DuplicateAccountError as e:
         return JSONResponse(
             status_code=409,
@@ -483,6 +496,18 @@ async def check_single_account(account_id: str):
             status_code=404,
             content={"error": {"message": str(e), "type": "not_found"}},
         )
+
+
+@router.post("/accounts/{account_id}/probe-models")
+async def probe_account_models(account_id: str):
+    """刷新已配置账号的模型目录，不发起生成。"""
+    result = await account_pool.probe_account_models(account_id)
+    if result is not None:
+        return result
+    return JSONResponse(
+        status_code=404,
+        content={"error": {"message": "Account not found", "type": "not_found"}},
+    )
 
 
 class UpdateCookiesRequest(BaseModel):
@@ -582,7 +607,7 @@ def _is_newer(latest: str, current: str) -> bool:
 
 @router.get("/check-update")
 async def check_update():
-    """Check if a new version is available via GitHub Releases"""
+    """Report version information only; do not forward links or external release content."""
     import httpx
 
     current = APP_VERSION
@@ -599,13 +624,11 @@ async def check_update():
                     "current": current,
                     "latest": latest,
                     "has_update": _is_newer(latest, current),
-                    "update_url": data.get("html_url", "https://github.com/xwteam/gemini2api/releases"),
-                    "release_notes": data.get("body", "")
                 }
     except Exception as e:
         logger.error(f"Failed to check update: {e}")
 
-    return {"current": current, "latest": current, "has_update": False, "update_url": "https://github.com/xwteam/gemini2api/releases"}
+    return {"current": current, "latest": current, "has_update": False}
 
 
 @router.post("/update")
@@ -613,9 +636,36 @@ async def perform_update():
     """Return update instructions"""
     return {
         "status": "ok",
-        "message": "Please run the following command on your server to update:",
-        "command": "cd /home/ubuntu/gemini2api && git pull origin main && docker compose up -d --build"
+        "message": "Run this command from the project directory on your server to update:",
+        "command": "./deploy.sh",
     }
+
+
+@router.get("/plugin/download")
+async def download_plugin():
+    """Download the bundled browser extension used by the account-import flow."""
+    if not PLUGIN_DIR.is_dir():
+        return JSONResponse(
+            status_code=404,
+            content={"error": {"message": "Plugin bundle not found", "type": "not_found"}},
+        )
+    buffer = io.BytesIO()
+    with zipfile.ZipFile(buffer, "w", zipfile.ZIP_DEFLATED) as archive:
+        for path in sorted(PLUGIN_DIR.rglob("*")):
+            if not path.is_file() or path.is_symlink():
+                continue
+            relative = path.relative_to(PLUGIN_DIR)
+            if "__pycache__" in relative.parts or path.name == ".DS_Store":
+                continue
+            archive.write(path, relative.as_posix())
+    return Response(
+        content=buffer.getvalue(),
+        media_type="application/zip",
+        headers={
+            "Content-Disposition": 'attachment; filename="gemini2api-plugin.zip"',
+            "Cache-Control": "no-store",
+        },
+    )
 
 
 class CleanupWebChatsRequest(BaseModel):

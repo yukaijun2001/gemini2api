@@ -14,13 +14,13 @@
 
 ### Security
 
-- 🛑 **网页会话清理不再误删用户自己的会话（issue #23，数据丢失，请升级）**：此前清理循环会删掉账号下**所有**超过保留期、未置顶的网页会话，不区分是本服务产生的还是用户自己在 gemini.google.com 上手动创建的。把日常在用的谷歌账号接进反代的用户，自己的会话会被悄悄删掉。现在改为白名单：只删除本服务自己创建的上游会话，名单外的会话从机制上不可能被删；名单读不全、列表拉取失败、会话 id 解析不出来等任何不确定情形，一律选择不删。
+- 🛑 **网页会话清理不再误删用户自己的会话（`issue #23`，数据丢失，请升级）**：此前清理循环会删掉账号下**所有**超过保留期、未置顶的网页会话，不区分是本服务产生的还是用户自己在 gemini.google.com 上手动创建的。把日常在用的谷歌账号接进反代的用户，自己的会话会被悄悄删掉。现在改为白名单：只删除本服务自己创建的上游会话，名单外的会话从机制上不可能被删；名单读不全、列表拉取失败、会话 id 解析不出来等任何不确定情形，一律选择不删。
 - 🔕 **`CHAT_CLEANUP_ENABLED` 默认改为 `false`**：清理从此需要显式开启。README 与面板设置项旁补了说明。升级后想继续自动清理的，在 `.env` 里显式写 `CHAT_CLEANUP_ENABLED=true`。
 
 ### Fixed
 
-- 🔑 **Gemini 官方 SDK 的两条认证通道只做兜底，不抢占既有接法**：[#19](https://github.com/xwteam/gemini2api/pull/19) 新增了 `x-goog-api-key` 头与 `?key=` 查询参数，但把它们排在了历史通道 `?token=` 前面。官方 SDK 必定会把 `api_key` 发成 `x-goog-api-key`，而在本服务认这个头之前，那批用户唯一能用的接法是「SDK 里填占位 key + 真 key 放 `?token=`」——新通道抢先就会拿占位值去比对，升级即 401。现在前三条通道（`Authorization: Bearer` / `x-api-key` / `?token=`）顺序与返回点逐字节不变，都没给出 key 时才读新通道。管理面 `/admin/*` 不认这两条通道（官方 SDK 不会打管理接口）。请求日志的脱敏正则同步补上 `key=`。
-- 📡 **带 tools 的流式回复不再丢正文**（[#20](https://github.com/xwteam/gemini2api/pull/20)，感谢 [@Gentle-Lijie](https://github.com/Gentle-Lijie)）：带工具的流式请求正文走 buffered 整段产出，此前事件序列从 `content_part.added` 直接跳到 `output_text.done`，一个 `output_text.delta` 都不发；只按 delta 累积正文的客户端收到空内容并报「must contain either output text or tool calls」。现在补发一次全量 delta，与 `function_call` 分支发 `arguments.delta` 的做法一致。
+- 🔑 **Gemini 官方 SDK 的两条认证通道只做兜底，不抢占既有接法**：`#19` 新增了 `x-goog-api-key` 头与 `?key=` 查询参数，但把它们排在了历史通道 `?token=` 前面。官方 SDK 必定会把 `api_key` 发成 `x-goog-api-key`，而在本服务认这个头之前，那批用户唯一能用的接法是「SDK 里填占位 key + 真 key 放 `?token=`」——新通道抢先就会拿占位值去比对，升级即 401。现在前三条通道（`Authorization: Bearer` / `x-api-key` / `?token=`）顺序与返回点逐字节不变，都没给出 key 时才读新通道。管理面 `/admin/*` 不认这两条通道（官方 SDK 不会打管理接口）。请求日志的脱敏正则同步补上 `key=`。
+- 📡 **带 tools 的流式回复不再丢正文**（`#20`，感谢 `@Gentle-Lijie`）：带工具的流式请求正文走 buffered 整段产出，此前事件序列从 `content_part.added` 直接跳到 `output_text.done`，一个 `output_text.delta` 都不发；只按 delta 累积正文的客户端收到空内容并报「must contain either output text or tool calls」。现在补发一次全量 delta，与 `function_call` 分支发 `arguments.delta` 的做法一致。
 - 🧭 **账号不可用的原因不再一律报成「会话已过期」**：取不到会话令牌时，此前只要页面里出现 `accounts.google.com` 或 `ServiceLogin` 就判定为「被打回登录页」——而实测**正常登录的 Gemini 页面同样含有这两个字符串**。于是「页面正常、但谷歌没有下发会话令牌」（例如账号被限制、订阅到期）也会被报成会话过期，用户只能反复去换 Cookie，浏览器插件也会每分钟白推一次并收到 503。现在按页面的构建标记区分两种情形，报错如实陈述。
 
 ### Added
@@ -29,17 +29,17 @@
 
 ### Changed
 
-- 🗣 **新增两条真机拒答套话识别**（样本来自 [@Gentle-Lijie](https://github.com/Gentle-Lijie) 的 [#22](https://github.com/xwteam/gemini2api/pull/22)）：`Sorry, something went wrong. Please try your request again.` 归入失败套话（换号 + 计入模型熔断）；`I'm having a hard time fulfilling your request. Can I help you with something else instead?` 是模型拒答而非服务故障，归入拒答套话（换号、不计熔断）——放进失败表的话，连着两条这样的 prompt 就会把整个模型族熔断。
+- 🗣 **新增两条真机拒答套话识别**（样本来自 `@Gentle-Lijie` 的 `#22`）：`Sorry, something went wrong. Please try your request again.` 归入失败套话（换号 + 计入模型熔断）；`I'm having a hard time fulfilling your request. Can I help you with something else instead?` 是模型拒答而非服务故障，归入拒答套话（换号、不计熔断）——放进失败表的话，连着两条这样的 prompt 就会把整个模型族熔断。
 
 ### Docs
 
-- 📚 六语言 README、五语言 API.md / DEPLOY.md 同步：清理的新语义与默认值、两条新认证通道、致谢 @Gentle-Lijie。
+- 📚 六语言 README、五语言 API.md / DEPLOY.md 同步：清理的新语义与默认值、两条新认证通道、致谢 `@Gentle-Lijie`。
 
 ## [1.6.59] - 2026-12-03
 
 ### Added
 
-- 🇻🇳 **管理面板新增越南语（Tiếng Việt）**：右上角语言切换器里排在最后一项，做法与其它语言完全一致（同结构、同键集合）。默认语言仍是简体中文，切换后会记住。翻译以 [@mkbyme](https://github.com/mkbyme) 在 [PR #18](https://github.com/xwteam/gemini2api/pull/18) 里提供的版本为底稿。
+- 🇻🇳 **管理面板新增越南语（Tiếng Việt）**：右上角语言切换器里排在最后一项，做法与其它语言完全一致（同结构、同键集合）。默认语言仍是简体中文，切换后会记住。翻译以 `@mkbyme` 在 `PR #18` 里提供的版本为底稿。
 - 🌐 **登录页跟随面板语言**：登录页的标题、标签、按钮和各类提示都改走多语言（中文原文一字不变），右上角加了和面板同一个语言切换器，在登录页选的语言进入面板后保持一致。
 
 ### Changed
@@ -48,7 +48,7 @@
 
 ### Docs
 
-- 📚 六语言 README：Web 管理面板说明补充六种界面语言与语言切换；致谢 @mkbyme。
+- 📚 六语言 README：Web 管理面板说明补充六种界面语言与语言切换；致谢 `@mkbyme`。
 
 ## [1.6.58] - 2026-12-03
 
@@ -60,7 +60,7 @@
 
 ### Fixed
 
-- 🧪 **单独设置 `ADMIN_API_KEY` 时模型测试页不再返回 401**：测试页改走新的管理接口 `POST /admin/playground/chat/completions`（管理密钥鉴权，请求和响应与 `/v1/chat/completions` 相同），普通客户端照旧使用原接口和业务密钥。感谢 [@itachi114514](https://github.com/itachi114514)（[PR #17](https://github.com/xwteam/gemini2api/pull/17)）。
+- 🧪 **单独设置 `ADMIN_API_KEY` 时模型测试页不再返回 401**：测试页改走新的管理接口 `POST /admin/playground/chat/completions`（管理密钥鉴权，请求和响应与 `/v1/chat/completions` 相同），普通客户端照旧使用原接口和业务密钥。感谢 `@itachi114514`（`PR #17`）。
 - 🖼️ **生成图片链接 webp/gif 也能直接打开**：`/images/<id>` 改为按路径前缀免密钥放行。以前只靠 `.png`/`.jpg` 后缀碰巧放行，谷歌返回 webp/gif 时客户端渲染图片会 401。
 
 ### Changed
@@ -72,7 +72,7 @@
 
 ### Docs
 
-- 📚 六语言 README、五语言 API.md / DEPLOY.md：补充 `POST /admin/playground/chat/completions`、公网部署安全提示，致谢 @itachi114514。
+- 📚 六语言 README、五语言 API.md / DEPLOY.md：补充 `POST /admin/playground/chat/completions`、公网部署安全提示，致谢 `@itachi114514`。
 
 ## [1.6.57] - 2026-11-25
 
@@ -103,18 +103,18 @@
 
 ### Added
 
-- 🍪 **添加账号支持直接粘贴整段 Cookie**：`POST /admin/accounts` 新增可选 `cookies` 与 `cookie_header` 字段（二选一，与 `PUT /admin/accounts/{id}/cookies` 同口径），支持在创建账号时直接提交包含 `gemini.google.com` `OSID` 在内的完整浏览器 Cookie；系统自动提取其中的 `__Secure-1PSID` 与 `__Secure-1PSIDTS`，并在新账号首次初始化（首次 `GET /app`）之前就将整套 Cookie 装入 Cookie 罐（装罐、落盘与配置快照复用既有更新 Cookie 路径，保活方式记录照旧），避免新添账号首次初始化即被判过期或需再等插件推送与二次点击「更新 Cookie」，成功响应同步新增 `"full_cookie_set"` 布尔标记。Web 面板 `#addAccountModal` 同步新增「整段 Cookie（推荐）」多行输入框，填写整段 Cookie 时 `psid` 与 `psidts` 自动变为可选。思路来自 [@lianjiexu08-ui](https://github.com/lianjiexu08-ui) 的 [PR #14](https://github.com/xwteam/gemini2api/pull/14)。
-- ✏️ **支持面板内在线编辑账号标签**：Web 面板账号卡片新增「编辑标签」按钮，支持直接修改已有账号的标签并刷新列表显示；后端新增 `PATCH /admin/accounts/{id}` 接口，接收 `{label}` 请求体，经去除首尾空白后校验长度为 1～64 个字符且不含控制字符（格式不合法返回 HTTP `400` `invalid_request_error`，账号不存在返回 HTTP `404` `not_found`），随后将新标签原子写回 `accounts.json` 并返回 `{"status":"ok","account":{"id","label"}}`，`/admin/status` 与 `/admin/accounts` 立即反映更新，且整个过程仅修改标签、不触碰凭据、状态或保活方式。思路来自 [@lianjiexu08-ui](https://github.com/lianjiexu08-ui) 的 [PR #13](https://github.com/xwteam/gemini2api/pull/13)。
+- 🍪 **添加账号支持直接粘贴整段 Cookie**：`POST /admin/accounts` 新增可选 `cookies` 与 `cookie_header` 字段（二选一，与 `PUT /admin/accounts/{id}/cookies` 同口径），支持在创建账号时直接提交包含 `gemini.google.com` `OSID` 在内的完整浏览器 Cookie；系统自动提取其中的 `__Secure-1PSID` 与 `__Secure-1PSIDTS`，并在新账号首次初始化（首次 `GET /app`）之前就将整套 Cookie 装入 Cookie 罐（装罐、落盘与配置快照复用既有更新 Cookie 路径，保活方式记录照旧），避免新添账号首次初始化即被判过期或需再等插件推送与二次点击「更新 Cookie」，成功响应同步新增 `"full_cookie_set"` 布尔标记。Web 面板 `#addAccountModal` 同步新增「整段 Cookie（推荐）」多行输入框，填写整段 Cookie 时 `psid` 与 `psidts` 自动变为可选。思路来自 `@lianjiexu08-ui` 的 `PR #14`。
+- ✏️ **支持面板内在线编辑账号标签**：Web 面板账号卡片新增「编辑标签」按钮，支持直接修改已有账号的标签并刷新列表显示；后端新增 `PATCH /admin/accounts/{id}` 接口，接收 `{label}` 请求体，经去除首尾空白后校验长度为 1～64 个字符且不含控制字符（格式不合法返回 HTTP `400` `invalid_request_error`，账号不存在返回 HTTP `404` `not_found`），随后将新标签原子写回 `accounts.json` 并返回 `{"status":"ok","account":{"id","label"}}`，`/admin/status` 与 `/admin/accounts` 立即反映更新，且整个过程仅修改标签、不触碰凭据、状态或保活方式。思路来自 `@lianjiexu08-ui` 的 `PR #13`。
 
 ### Changed
 
-- 🛡️ **收紧 `POST /admin/accounts` 参数校验与重复账号保护**：若待添加账号的 PSID 与已有账号重复，直接返回 HTTP `409` `duplicate_account` 拒绝创建（不再出现两个账号共用同一份 Cookie 文件的情况）；未提供整段 Cookie 时若 PSID 为空，返回 HTTP `400` `invalid_request_error`；同时传入 `psid` / `psidts` 与整段 Cookie 但值不一致时，返回 HTTP `400` `invalid_cookies`。所有错误信息与日志中绝不泄露任何 Cookie 值，面板端遇到 `400` / `409` 错误时直接展示服务端返回的提示信息。思路来自 [@lianjiexu08-ui](https://github.com/lianjiexu08-ui) 的 [PR #14](https://github.com/xwteam/gemini2api/pull/14)。
-- 🌐 **统一添加账号标签校验并补齐五语言面板国际化**：`POST /admin/accounts` 对 `label` 启用与 `PATCH /admin/accounts/{id}` 一致的校验规则（去除首尾空白后限制为 1～64 个字符且不含控制字符）；Web 面板同步为新增的账号管理界面与交互提示补齐 `zh-CN`、`zh-TW`、`en-US`、`ja-JP`、`ko-KR` 五种语言的 i18n 词条。思路来自 [@lianjiexu08-ui](https://github.com/lianjiexu08-ui) 的 [PR #13](https://github.com/xwteam/gemini2api/pull/13)。
+- 🛡️ **收紧 `POST /admin/accounts` 参数校验与重复账号保护**：若待添加账号的 PSID 与已有账号重复，直接返回 HTTP `409` `duplicate_account` 拒绝创建（不再出现两个账号共用同一份 Cookie 文件的情况）；未提供整段 Cookie 时若 PSID 为空，返回 HTTP `400` `invalid_request_error`；同时传入 `psid` / `psidts` 与整段 Cookie 但值不一致时，返回 HTTP `400` `invalid_cookies`。所有错误信息与日志中绝不泄露任何 Cookie 值，面板端遇到 `400` / `409` 错误时直接展示服务端返回的提示信息。思路来自 `@lianjiexu08-ui` 的 `PR #14`。
+- 🌐 **统一添加账号标签校验并补齐五语言面板国际化**：`POST /admin/accounts` 对 `label` 启用与 `PATCH /admin/accounts/{id}` 一致的校验规则（去除首尾空白后限制为 1～64 个字符且不含控制字符）；Web 面板同步为新增的账号管理界面与交互提示补齐 `zh-CN`、`zh-TW`、`en-US`、`ja-JP`、`ko-KR` 五种语言的 i18n 词条。思路来自 `@lianjiexu08-ui` 的 `PR #13`。
 
 ### Docs
 
 - 💾 **README 新增「小内存机器」运行指南**：给出实测资源占用参考——3 个账号约占用 85～105 MB 内存、空闲 CPU 不到 1%、服务自身每次请求开销约 2 毫秒；按此估算 256 MB 内存即可运行，推荐使用 512 MB 及以上配置；同时说明内存紧张时的调优选项（缩短用量统计保留天数、拉长采集间隔或直接关闭用量统计）。
-- 📚 **同步更新多语言 API 文档、账号说明及致谢名单**：更新五语言 `docs/*/API.md`（补充 `POST /admin/accounts` 新字段与 `409` 响应说明及 `PATCH /admin/accounts/{id}` 接口文档）与六语言 `README` 中的账号管理说明（注明添加账号可直接粘贴整段 Cookie、账号标签可在线修改）；并在六语言 `README` 致谢章节感谢 [@lianjiexu08-ui](https://github.com/lianjiexu08-ui) 贡献的 [PR #12](https://github.com/xwteam/gemini2api/pull/12)（指出面板添加的账号在容器重建后会丢失，该问题已自 v1.6.49 起通过账号默认存进 `data/` 目录解决）、[PR #13](https://github.com/xwteam/gemini2api/pull/13) 与 [PR #14](https://github.com/xwteam/gemini2api/pull/14)。
+- 📚 **同步更新多语言 API 文档、账号说明及致谢名单**：更新五语言 `docs/*/API.md`（补充 `POST /admin/accounts` 新字段与 `409` 响应说明及 `PATCH /admin/accounts/{id}` 接口文档）与六语言 `README` 中的账号管理说明（注明添加账号可直接粘贴整段 Cookie、账号标签可在线修改）；并在六语言 `README` 致谢章节感谢 `@lianjiexu08-ui` 贡献的 `PR #12`（指出面板添加的账号在容器重建后会丢失，该问题已自 v1.6.49 起通过账号默认存进 `data/` 目录解决）、`PR #13` 与 `PR #14`。
 
 ## [1.6.54] - 2026-11-24
 
@@ -152,7 +152,7 @@
 
 - 🧩 **接收整套 Cookie（插件 `1.4.0` 与面板整段粘贴）**：
   - `PUT /admin/accounts/{id}/cookies` 的 `UpdateCookiesRequest` 新增可选 `cookies` 字段（字段格式沿用 `chrome.cookies.Cookie`：`name`、`value`、`domain`、`path`、`expirationDate`、`secure`、`httpOnly`、`hostOnly`）。携带 `cookies` 时整套替换该账号 Cookie 罐里的谷歌相关条目，并校验其中 `__Secure-1PSID` / `__Secure-1PSIDTS` 与请求体 `psid` / `psidts` 一致（不一致返回 400）；不带时行为与之前一致，兼容旧版插件。
-  - 配套浏览器插件 [**gemini2api-plugin**](https://github.com/xwteam/gemini2api-plugin) 需升级至 **1.4.0** 才会抓取并推送整套 Cookie；`POST /admin/reload-cookies` 与 Web 面板「更新 Cookie」同样支持直接粘贴整段 `Cookie:` 请求头（无域信息时自动将 `OSID` / `__Secure-OSID` / `__Host-*` 按 `gemini.google.com` host-only 存储，其余按 `.google.com` 存储）。
+  - 配套浏览器插件 **gemini2api-plugin** 需升级至 **1.4.0** 才会抓取并推送整套 Cookie；`POST /admin/reload-cookies` 与 Web 面板「更新 Cookie」同样支持直接粘贴整段 `Cookie:` 请求头（无域信息时自动将 `OSID` / `__Secure-OSID` / `__Host-*` 按 `gemini.google.com` host-only 存储，其余按 `.google.com` 存储）。
 - 🏗️ **GHCR 容器镜像支持 `linux/amd64` + `linux/arm64` 双架构**：GitHub Actions 构建流程加入 `docker/setup-qemu-action@v3` 与 `docker/setup-buildx-action@v3`，自本版起发布的 GHCR 镜像同时提供 `linux/amd64` 与 `linux/arm64`，`arm64` 主机可直接拉取运行。
 
 ## [1.6.52] - 2026-10-27
@@ -327,7 +327,7 @@
 
 ## [1.6.41] - 2026-10-21
 
-> 两件事：**可分发的访问密钥**，以及对照两个开源同类实现（[gemini-web-to-api](https://github.com/ntthanh2603/gemini-web-to-api)、[gemini-web2api](https://github.com/Sophomoresty/gemini-web2api)）做的一轮稳定性与速度修复。后者治的是 [issue #11](https://github.com/xwteam/gemini2api/issues/11) 那类「跑一阵就死、面板还显示正常」的老毛病。
+> 两件事：**可分发的访问密钥**，以及对照两个开源同类实现（gemini-web-to-api、gemini-web2api）做的一轮稳定性与速度修复。后者治的是 `issue #11` 那类「跑一阵就死、面板还显示正常」的老毛病。
 
 ### Added
 
@@ -342,14 +342,14 @@
 ### Changed
 
 - ⚠️ **`REFRESH_INTERVAL` 默认值 5 → 30 分钟，并加了 10 分钟硬下限**（配得更小会被自动抬到 10 并打日志）。
-  原因：cookie 轮换循环此前**只在「启动时拿不到 token」才启动**，正常启动的网关从不轮换 → cookie 过几小时就死（issue #11）。本版改成**启动就跑**，间隔必须相应放宽，否则对 Google 的后台请求量会涨到约 3.5 倍、更容易触发风控。
+  原因：cookie 轮换循环此前**只在「启动时拿不到 token」才启动**，正常启动的网关从不轮换 → cookie 过几小时就死（`issue #11`）。本版改成**启动就跑**，间隔必须相应放宽，否则对 Google 的后台请求量会涨到约 3.5 倍、更容易触发风控。
 - 🧠 **思考档位不再一律走最高档**：`reasoning_effort` 的 `low` / `medium` / `high` 现在映射到不同的思考深度（`none`/`minimal` 归 low、`xhigh` 归 high）。此前只要传了任何值就一律按最高档处理 —— 而 Codex、Cursor 这类客户端**默认就带 `low` 或 `minimal`**，等于用户要「快」、我们给最慢。不传时行为与旧版一致。
 - ⏱️ **非流式超时按模型族分层**（flash-lite 60s / flash 120s / pro 300s / 生图 180s），**且超时不再重试三遍**。此前是 60 秒硬掐 + 重试放大，用户要等约 183 秒才看到失败；而 Pro 做难题经常 80 秒以上，必然被自己掐断。
   - ⚠️ 运维注意：pro 非流式最长等 300 秒且全程零字节，**会超过常见前置代理的首字节上限**（EdgeOne 免费版 15 秒、不少反代 60 秒）。这类场景建议用流式。
 
 ### Fixed
 
-- 🩺 **cookie 轮换循环现在启动就跑**（issue #11 的代码级根因）。此前正常启动的实例永不轮换，而 Google 的 `__Secure-1PSIDTS` 是小时级更换的 —— 账号必然在几小时后整体死掉，只能人工换 cookie。
+- 🩺 **cookie 轮换循环现在启动就跑**（`issue #11` 的代码级根因）。此前正常启动的实例永不轮换，而 Google 的 `__Secure-1PSIDTS` 是小时级更换的 —— 账号必然在几小时后整体死掉，只能人工换 cookie。
 - 🍪 **「HTTP 200 但没下发新 cookie」不再算失败**。Google 在旧 cookie 仍有效时就是这么返回的。此前记成轮换失败，导致①面板轮换成功率是假数字；②一个重试就能救回的账号被直接判死并进冷却。
 - 🔁 **手动改过的 cookie 不再被磁盘缓存覆盖**：只有「配置真的变了」才压过缓存，且面板「更新 Cookie」现在会**回写 `accounts.json`**，改完跨重启生效。此前改 `.env` 重启后会被磁盘上的旧值覆盖，账号依旧是过期的。
 - 🚨 **认出 Gemini 在 HTTP 200 正文里返回的拒绝块**。会话过期、限流、上下文超长、人机验证这四类，Google 都是用 **200** 返回的，错误藏在正文里。此前它们被当成「空回复」吞掉 —— **既不标账号不健康，也不触发任何自愈**，于是出现最难受的死法：健康检查一直绿、自愈永远不触发、用户一直收到空回复。现在会转成明确错误并走冷却/换号。
@@ -362,7 +362,7 @@
 
 ## [1.6.40] - 2026-09-12
 
-> 来自 [issue #11](https://github.com/xwteam/gemini2api/issues/11) 追加反馈的排查成果。报告人贴出的面板截图显示账号 **ACTIVE / Errors 0 / Models 4**、聊天框却只有一句「无响应内容」——排查后发现**这四个数字没有一个能用**，面板在故障时会掩盖真实原因。本版专治这一点。
+> 来自 `issue #11` 追加反馈的排查成果。报告人贴出的面板截图显示账号 **ACTIVE / Errors 0 / Models 4**、聊天框却只有一句「无响应内容」——排查后发现**这四个数字没有一个能用**，面板在故障时会掩盖真实原因。本版专治这一点。
 
 ### Fixed
 - 🔍 **模型测试页不再把真实错误显示成「无响应内容」**：流式响应的 HTTP 状态在第一个字节发出时就定死为 200，之后的失败只能以流内 error 帧表达。后端一直在发（`{"error":{"message","type","code"}}`），但前端只读 `chunk.choices[0].delta`，error 帧没有 `choices` → 取不到内容 → 落到「无响应内容」。
@@ -421,9 +421,9 @@
 ## [1.6.38] - 2026-09-01
 
 ### Fixed
-- 🍪 **修复「同名 Cookie 跨域并存」导致会话获取整体失败（issue #10 追加反馈）**：当 Google 把你重定向到国家域名（`.google.com.hk` / `.com.tw` / `.co.jp` 等）时，`NID` 之类的 Cookie 会同时存在于两个域，而底层 HTTP 库在按名取值时会直接抛 `CookieConflict`。该异常会中断整个 Cookie 更新流程并冒泡到会话令牌获取，日志表现为 `Token extraction failed: Multiple cookies exist with name=NID ...` → 账号被标记为不健康。
+- 🍪 **修复「同名 Cookie 跨域并存」导致会话获取整体失败（`issue #10` 追加反馈）**：当 Google 把你重定向到国家域名（`.google.com.hk` / `.com.tw` / `.co.jp` 等）时，`NID` 之类的 Cookie 会同时存在于两个域，而底层 HTTP 库在按名取值时会直接抛 `CookieConflict`。该异常会中断整个 Cookie 更新流程并冒泡到会话令牌获取，日志表现为 `Token extraction failed: Multiple cookies exist with name=NID ...` → 账号被标记为不健康。
   - 现改为逐个 Cookie 对象读取（天然无同名冲突），同名多域时**确定性**优先采用规范域（`*.google.com`）的值；并给整个 Cookie 更新加了兜底，**Cookie 层的问题不再有机会打断会话获取**。
-  - 这也是 [issue #11](https://github.com/xwteam/gemini2api/issues/11) 里「跑一阵就卡死」的一个真实触发源；且 v1.6.37 的按需自愈**救不了这一条**（自愈同样要走会话获取，会撞同一个异常），因此本版是该场景的必要补充。
+  - 这也是 `issue #11` 里「跑一阵就卡死」的一个真实触发源；且 v1.6.37 的按需自愈**救不了这一条**（自愈同样要走会话获取，会撞同一个异常），因此本版是该场景的必要补充。
 - 🔁 **工具调用 JSON 畸形时自动重新生成一次**：Gemini 网页版没有原生 function calling，工具调用靠提示词模拟，模型偶尔会输出被截断或转义错误的 JSON，此前直接放弃并回复「模型返回的工具调用格式有误」。现在会**自动重新生成一次**再解析（仅一次、仅在声明了工具且判定为畸形时；重试期间流式连接有保活心跳，不会静默断开）。
   - 明确**不做**「截断 JSON 自动补全」——补全等于拿猜出来的参数去执行工具，风险远大于收益。
 - 🛡️ 日志记录失败不再截断响应：响应体在任何情况下都完整返回给客户端，记录失败只会丢掉日志字段。
@@ -436,7 +436,7 @@
 ## [1.6.37] - 2026-08-30
 
 ### Fixed
-- 🩺 **修复账号池永久卡死并误报「All accounts busy」（[issue #11](https://github.com/xwteam/gemini2api/issues/11)）**：当账号的会话失效（Google 轮换 `__Secure-1PSIDTS` 后拿不到 session token）时，账号在池里的状态仍是 `active`（所以面板看着 cookie 正常），但挑选账号时会因「不健康」而跳过它。旧代码判断「是不是只是忙」时**只看状态、不看健康**，于是每个请求都去排队等满 `ACQUIRE_TIMEOUT`（默认 60 秒），最后抛出 `All accounts busy (max_concurrent=8)` → HTTP 529。**这条信息是错的：并发槽位占用其实是 0。**
+- 🩺 **修复账号池永久卡死并误报「All accounts busy」（`issue #11`）**：当账号的会话失效（Google 轮换 `__Secure-1PSIDTS` 后拿不到 session token）时，账号在池里的状态仍是 `active`（所以面板看着 cookie 正常），但挑选账号时会因「不健康」而跳过它。旧代码判断「是不是只是忙」时**只看状态、不看健康**，于是每个请求都去排队等满 `ACQUIRE_TIMEOUT`（默认 60 秒），最后抛出 `All accounts busy (max_concurrent=8)` → HTTP 529。**这条信息是错的：并发槽位占用其实是 0。**
   - 现在两处判断口径一致；这种情况会**立即**返回准确的 `503 No healthy account (session expired, cookie refresh required)`，不再让人误以为是并发或 cookie 过期问题。
   - 并且会**自动尝试自愈**：检测到「活跃但会话失效」的账号时，池会在**不持锁**的前提下调用一次 cookie 重载来恢复会话（单账号也能自己爬起来）。自愈是单飞的（并发请求只触发一次）、失败后有冷却（不会对上游形成请求潮）、且受本次请求的剩余超时预算约束。
   - 此前这种状态**无法自愈**：池的恢复逻辑只在「完全没有活跃账号」时才跑；客户端自带的自愈代码因为池从不把账号交出去而是死代码。
@@ -481,7 +481,7 @@
 ## [1.6.33] - 2026-08-28
 
 ### Fixed
-- 🔌 **修复 Claude Code 无法接入（issue #10）**，共三处：
+- 🔌 **修复 Claude Code 无法接入（`issue #10`）**，共三处：
   - `/v1/messages` 的 `system` 现在同时接受**字符串**与 Anthropic 合法的**文本块数组**形态（Claude Code 发的是数组、块上带 `cache_control`），不再返回 422。
   - 会话中的 `tool_use` / `tool_result` 内容块不再被丢弃：此前工具调用与工具结果都拿不到，导致 agent 工具循环从第二轮起就是空的。
   - Anthropic 流式改为标准的 `event:` + `data:` 两行制（此前只发 `data:`，按 `event` 字段分发的官方客户端会解析不到事件）。
@@ -579,7 +579,7 @@
 ## [1.6.19] - 2026-06-19
 
 ### Security
-- 🔒 **管理面板存储/反射型 XSS 全面加固**：日志面板（`r.path`/`model`，中间件在鉴权前记录，未认证即可注入）、账号面板（`account.label` 注入 `onclick` 单引号字符串）、API Key 表、模型映射编辑器、Playground 图片 URL、远程二维码配置——所有动态字段统一 HTML 转义；内联 `onclick` 改 `data-*` + `addEventListener`（单引号无法靠 escapeHtml 兜住），属性值用专门的 `escapeAttr`。
+- 🔒 **管理面板存储/反射型 XSS 全面加固**：日志面板（`r.path`/`model`，中间件在鉴权前记录，未认证即可注入）、账号面板（`account.label` 注入 `onclick` 单引号字符串）、API Key 表、模型映射编辑器、Playground 图片 URL——所有动态字段统一 HTML 转义；内联 `onclick` 改 `data-*` + `addEventListener`（单引号无法靠 escapeHtml 兜住），属性值用专门的 `escapeAttr`。
 - 🔒 **SSRF 修复**：远程附件下载改为禁跟随重定向并对每一跳 `Location` 重新校验（堵住经 3xx 跳转到 `169.254.169.254`/内网的绕过），并提前按 Content-Length 限制大小；统一转发引擎对存储的 `base_url` 增加出站 SSRF 校验，报错不再回显内网 IP。
 - 🔒 **设置写坏 `.env` 的永久 DoS**：`POST /admin/settings` 改为先做取值域校验（拒绝非法 `rotation_strategy`、拒绝把 bool 当 int）、再更新内存、最后写盘，失败回滚，杜绝畸形值落盘导致重启崩溃。
 - 🔒 **路径穿越**：客户端可控的 `conversation_id` 作文件名时做安全字符校验/哈希，无法逃逸数据目录读写删。
@@ -598,7 +598,7 @@
 
 ### Changed
 - ⚙️ 让此前"声明了但未生效"的配置真正生效：`MODEL_WHITELIST`（过滤 /models）、`JITTER_ENABLED`、`VERSION_SYNC_INTERVAL`、`FINGERPRINT_CONFIG_PATH`。
-- 🐳 主镜像与 refresher 镜像改非 root 运行 + 内置 HEALTHCHECK；`docker-publish` 确保 `api/` 热更新资源进镜像；refresher 接入 compose（`--profile refresher`）并修复鉴权（支持 `ADMIN_API_KEY`）/状态回注/间隔单位/空 PSIDTS。
+- 🐳 主镜像与 refresher 镜像改非 root 运行 + 内置 HEALTHCHECK；refresher 接入 compose（`--profile refresher`）并修复鉴权（支持 `ADMIN_API_KEY`）/状态回注/间隔单位/空 PSIDTS。
 - 🚦 CI 的 ruff + pytest 改为阻塞式门禁（不再 `continue-on-error`）。
 - 🖼 生图代下载移出事件循环（`asyncio.to_thread`）。
 
@@ -819,7 +819,7 @@
 - 模型发现 regex 改进：只匹配含版本号的完整模型名，过滤无效短名
 - 新增 `MODEL_WHITELIST` 配置项，支持逗号分隔的模型白名单过滤
 - 用量统计面板全面中文化（图例、空状态、加载提示）
-- 柱状图颜色从蓝色改为项目主题绿色（#059669）
+- 柱状图颜色从蓝色改为项目主题绿色（`#059669`）
 - 日志面板 UI 优化：选中行样式改为绿色调，与侧边栏风格统一
 - 日志面板全面汉化：标题、筛选按钮、表头、搜索框、分页、详情面板
 - 方向徽章中文化：ingress → 入站，egress → 出站

@@ -25,10 +25,10 @@
 
 - **端口**：宿主机 `10006` → 容器 `5918`；面板地址为 `http://服务器IP:10006/`。使用反向代理时，也把上游指向宿主机 `10006`。
 - **首次登录**：没配置过 `ADMIN_API_KEY` 或 `API_KEY` 时，在服务器运行 `./deploy.sh --show-key` 查看自动生成的登录密钥。旧部署已配置密钥的，继续使用原密钥。
-- **业务配置**：在面板「账号管理」「API 管理」和「设置」中操作。脚本不创建或修改宿主机 `.env`；旧部署已有的 `.env` 仍会被读取。自动生成的密钥和面板数据都保存在 `data/`，更新时请保留此目录。
+- **业务配置**：在面板「账号管理」和「设置」中操作；第三方出站 Key 通过管理 API 配置。脚本不创建或修改宿主机 `.env`；旧部署已有的 `.env` 仍会被读取。自动生成的密钥和面板数据都保存在 `data/`，更新时请保留此目录。
 - **查看日志**：`docker compose -f docker-compose.yml -f docker-compose.deploy.yml logs --tail=100 gemini2api`。
 
-下方手动部署章节使用预构建镜像和原端口；不是运行 `deploy.sh` 的前置步骤。
+下方手动部署章节使用上游预构建镜像和原端口；不是运行 `deploy.sh` 的前置步骤。要使用本仓库的面板，请按上方步骤从源码部署。
 
 ## 获取 Cookie
 
@@ -580,18 +580,13 @@ docker compose logs -f --tail=50
 
 ## 升级服务
 
+使用一键部署的服务，在服务器的项目目录中运行：
+
 ```bash
-# 拉取最新代码
-git pull origin main
-
-# 重新构建镜像
-docker compose build --no-cache
-
-# 重启服务
-docker compose up -d
+./deploy.sh
 
 # 查看升级日志
-docker compose logs -f
+docker compose -f docker-compose.yml -f docker-compose.deploy.yml logs -f
 ```
 
 ## 备份和恢复
@@ -633,4 +628,3 @@ docker compose restart
 - 查看 [README.md](../../README.md) 了解项目概况
 - 查看 [USAGE.md](./USAGE.md) 了解使用方法
 - 查看 [API.md](./API.md) 了解 API 文档
-- 提交 Issue：[GitHub Issues](https://github.com/xwteam/gemini2api/issues)

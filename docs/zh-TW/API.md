@@ -1147,7 +1147,7 @@ curl -X POST http://localhost:5918/admin/restart \
 
 ### GET /admin/check-update
 
-檢查是否有新版本。
+檢查是否有新版本。回應只包含 `current`、`latest` 和 `has_update`。
 
 **請求：**
 ```bash
@@ -1157,7 +1157,7 @@ curl http://localhost:5918/admin/check-update \
 
 ### POST /admin/update
 
-觸發更新到最新版本。
+傳回更新指令 `./deploy.sh`，請在伺服器的專案目錄執行。此端點不會執行指令。
 
 **請求：**
 ```bash

@@ -20,6 +20,7 @@ _NEW_KEYS = {
     "accounts.fullCookieHint",
     "accounts.singleValueHint",
     "accounts.fullCookieNoPsid",
+    "accounts.fullCookieRequired",
     "accounts.needPsid",
 }
 
@@ -76,6 +77,28 @@ def test_modal_has_the_full_cookie_textarea_and_psid_is_no_longer_mandatory():
     update = html[html.index('id="updateCookieModal"'):]
     psid_input = re.search(r'<input[^>]*id="update-psid"[^>]*>', update).group(0)
     assert "required" not in psid_input, "粘贴整段 Cookie 时 PSID 输入框可以留空"
+
+
+def test_add_account_modal_only_accepts_the_full_cookie_header():
+    html = _HTML.read_text(encoding="utf-8")
+    add = html[html.index('id="addAccountModal"'):html.index('id="pluginImportModal"')]
+    assert 'id="add-cookie-header"' in add
+    assert 'id="add-psid"' not in add
+    assert 'id="add-psidts"' not in add
+    assert 'id="add-proxy"' in add
+    app = _app_js()
+    assert "getElementById('add-psid')" not in app
+    assert "getElementById('add-psidts')" not in app
+    assert "getElementById('add-proxy')" in app
+    assert "accounts.fullCookieRequired" in app
+
+
+def test_submit_add_account_sends_the_optional_proxy():
+    js = _app_js()
+    body = js[js.index("async function submitAddAccount"):]
+    body = body[:body.index("\n}\n")]
+    assert "getElementById('add-proxy')" in body
+    assert "payload.proxy = proxy" in body
 
 
 def test_submit_sends_the_pasted_header_as_cookie_header():

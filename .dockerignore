@@ -1,5 +1,4 @@
 # Keep the Docker build context small and secret-free.
-# Keep runtime data out of the build, including local additions to api/.
 
 # VCS
 .git
@@ -32,10 +31,8 @@ accounts.json
 *_rsa
 .cookies
 data
-api/*
-!api/qr-config.json
-!api/sponsor-qr.png
-!api/wechat-qr.png
+api
+.local
 
 # Python caches / virtualenvs
 __pycache__

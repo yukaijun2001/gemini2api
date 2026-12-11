@@ -119,6 +119,9 @@ class Settings(BaseSettings):
     rate_limit_max: int = 10
     health_check_enabled: bool = True
     health_check_interval: int = 5
+    # 现有健康检查或保活未能及时刷新目录时，按账号额外补查。
+    model_probe_enabled: bool = True
+    model_probe_interval: int = 15
     # 多账号文件。默认放在挂载卷 data/ 里（v1.6.49 起）：过去默认 accounts.json 落在容器层，
     # `docker compose pull && up -d` 重建容器后，面板里加的账号全丢。旧默认位置有文件时启动会复制过来。
     accounts_file: str = "data/accounts.json"

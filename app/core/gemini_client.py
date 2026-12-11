@@ -31,6 +31,7 @@ from app.core.fingerprint.cookie_jar import (
 from app.core.fingerprint.jitter import apply_jitter, random_delay_factor
 from app.core.usage_metrics import live_metrics
 from app.utils.tools import maybe_image_generation_intent
+from app.utils.proxy import split_proxy_auth
 
 logger = logging.getLogger(__name__)
 
@@ -307,6 +308,8 @@ _THINKING_LEVELS = {
     "medium": THINKING_LEVEL_MEDIUM,
     "high": THINKING_LEVEL_HIGH,
 }
+# 网关支持传给生成接口的请求档位；不是心跳报出的账号级权限。
+GATEWAY_THINKING_LEVELS = tuple(_THINKING_LEVELS)
 # Codex / Cursor 这类客户端会带 minimal/xhigh，夹到合法档位（同参考实现口径）。
 # none 不在这里：OpenAI 官方语义是"不推理"，parse_effort_request 直接把它落成不思考。
 _THINKING_ALIASES = {"minimal": "low", "xhigh": "high"}
@@ -1207,8 +1210,8 @@ GEMINI_MODELS = {
 # 或者某个账号的真实名字和契约名 / 老别名撞了、被拒（见 _base_real_name）。
 # 内部按账号当前真实可用的模型动态映射（每个账号按自己的 pro / flash / flash-lite 族解析，
 # 各账号 id 可以不同），账号订阅等级/Google 灰度怎么变都不影响 API。
-# 过去还有 gemini-flash-thinking：它只是"flash + 思考模式"的假模型。思考现在是每个模型都有的
-# low/medium/high 档位（见 THINKING_LEVEL_*），这个名字只作为隐藏别名指向 gemini-flash。
+# 过去还有 gemini-flash-thinking：它只是"flash + 思考模式"的假模型。low/medium/high
+# 是请求的思考档位（见 THINKING_LEVEL_*），这个名字只作为隐藏别名指向 gemini-flash。
 PUBLIC_MODELS = ["gemini-pro", "gemini-flash", "gemini-flash-lite"]
 # 这 3 个 family 是上面那 3 个契约公开名的唯一来源。心跳自动发现（见
 # _describe_discovered_model）**绝不允许**往这几个 family 里写东西：一条被污染/异常的
@@ -1340,10 +1343,18 @@ def _entry_real_name(entry: list):
         value = _entry_field(entry, idx)
         if not (isinstance(value, str) and value.strip()):
             continue
+        if value.strip().casefold() in _MODEL_MENU_CAPTIONS:
+            continue
         if idx in (12, 11) and _looks_like_description(value):
             continue
         return value
     return None
+
+
+# 已知的网页菜单说明（不是模型名）；即使上游把它们挪到优先的名字位置也不采用。
+_MODEL_MENU_CAPTIONS = frozenset({
+    "adapts to your needs", "everyday help", "deeper analysis", "code & complex work",
+})
 
 
 # 日志里的 display_name 与对外名字同一口径（被丢掉的条目日志里写的就是它本来会叫的名字）
@@ -2368,6 +2379,15 @@ def _rand_reqid() -> int:
     return random.randint(10000, 99999)
 
 
+class _ModelProbeAttempt(NamedTuple):
+    checked_at: str
+    completed_at: float  # 单调时间，仅用于请求去重和后台探测间隔
+    ok: bool
+
+
+_MODEL_PROBE_COOLDOWN = 10.0  # 同一账号手动连点（或多个面板）复用最近一次结果
+_MODEL_PROBE_TIMEOUT = 20.0
+
 
 class GeminiWebClient:
     # 类级默认值：测试替身常用 __new__ 绕开 __init__ 造实例，刷新循环 / 状态导出照样读得到它。
@@ -2375,6 +2395,8 @@ class GeminiWebClient:
     _auth_error = ""
     _rotation_rejected_for: tuple | None = None
     _browser_pushes_in_flight = 0
+    # 账号级出口代理（规范化后的 URL）。测试替身用 __new__ 绕过 __init__ 时按空串处理。
+    _proxy = ""
     # 「本服务新建了一个上游会话」的记录回调，由 AccountPool._init_account_client 装上（它手里
     # 才有 account id）。None = 不记（独立使用 client 的脚本、测试替身）。见 _note_new_conversation。
     conversation_observer = None
@@ -2382,10 +2404,14 @@ class GeminiWebClient:
     _real_names: dict | None = None
     _reported_families: frozenset | None = None
     _reported_ids: dict | None = None
+    _model_probe_attempt: _ModelProbeAttempt | None = None
+    _model_probe_last_success: str | None = None
+    _model_probe_closed = False
 
-    def __init__(self, psid: str | None = None, psidts: str | None = None):
+    def __init__(self, psid: str | None = None, psidts: str | None = None, proxy: str = ""):
         self._psid = psid or settings.gemini_psid
         self._psidts = psidts or settings.gemini_psidts
+        self._proxy = (proxy or "").strip()
         self._session_uuid: str = str(uuid.uuid4()).upper()
         self._session_token: str = ""
         self._push_id: str = ""
@@ -2435,11 +2461,21 @@ class GeminiWebClient:
         # 真实名字 → (网页名字, 定位说明)，给 /v1beta/models 的 description 用
         self._model_notes: dict[str, tuple] = {}
 
+    def _make_http_session(self, **kwargs):
+        """Build an account HTTP session; keep proxy credentials out of the URL."""
+        proxy_url, proxy_auth = split_proxy_auth(self._proxy)
+        if proxy_url:
+            kwargs["proxy"] = proxy_url
+        if proxy_auth is not None:
+            kwargs["proxy_auth"] = proxy_auth
+        return AsyncSession(**kwargs)
+
     async def initialize(self, cookies: list[StoredCookie] | None = None):
         """cookies：添加账号时带来的整套 Cookie（POST /admin/accounts，v1.6.55 规格 C1；已由 admin 接口
         校验、转好域名，且其中 .google.com 的 __Secure-1PSID/1PSIDTS 与构造时的 psid/psidts 一致）。
         给了就在第一次 GET /app 之前整套装进罐（与 reload_cookies 同一个 replace_cookies），否则第一次
         初始化只带着 PSID / PSIDTS 落在谷歌登录页、账号一加上就是过期。不给 = 与 v1.6.54 一致。"""
+        self._model_probe_closed = False
         fingerprint_config.load()
 
         # 构造时传入的值（.env 的 GEMINI_PSID/PSIDTS，或 accounts.json 的条目）就是运维
@@ -2504,7 +2540,7 @@ class GeminiWebClient:
             self._psidts = self._cookie_jar.get("__Secure-1PSIDTS") or ""
 
         self._current_target = header_builder.get_impersonate_target()
-        self._http = AsyncSession(
+        self._http = self._make_http_session(
             impersonate=self._current_target,
             timeout=60,
         )
@@ -2626,6 +2662,47 @@ class GeminiWebClient:
     def models(self) -> list[str]:
         return list(self._available_models)
 
+    def _can_probe_models(self) -> bool:
+        return (self._healthy and bool(getattr(self, "_session_token", ""))
+                and not (self.auth_expired or self._model_probe_closed))
+
+    def model_probe_status(self) -> dict:
+        """已确认的目录与最后尝试分开；没有可解析的响应时保留上次的实际目录，不拿默认列表充数。"""
+        attempt = self._model_probe_attempt
+        last_success = self._model_probe_last_success
+        if not self._can_probe_models():
+            status = "unavailable"
+        elif attempt is None:
+            status = "unknown"
+        elif attempt.ok:
+            status = "ok"
+        else:
+            status = "stale" if last_success else "failed"
+        models = self.models if last_success else []
+        notes = getattr(self, "_model_notes", {})
+        names = {model: display.strip() for model in models
+                 if (display := notes.get(model, (None,))[0])}
+        return {"status": status, "models": models, "model_names": names,
+                "checked_at": attempt.checked_at if attempt else None, "last_success_at": last_success}
+
+    async def probe_models(self, *, max_age: float = _MODEL_PROBE_COOLDOWN) -> dict:
+        """复用现有已登录会话刷新目录；不生成内容，不尝试登录或更换账号。"""
+        if self._can_probe_models():
+            await self._send_heartbeat(max_age=max_age)
+        return self.model_probe_status()
+
+    def _reset_model_catalog(self) -> None:
+        """换成另一账号后，之前的模型不能再显示，也不能用来给新账号路由。"""
+        self._available_models = []
+        self._family_model = {}
+        self._discovered_models = {}
+        self._real_names = None
+        self._reported_families = None
+        self._reported_ids = None
+        self._model_notes = {}
+        self._model_probe_attempt = None
+        self._model_probe_last_success = None
+
     @property
     def last_check_result(self) -> dict | None:
         return self._last_check_result
@@ -2650,7 +2727,7 @@ class GeminiWebClient:
                 return
             logger.info(f"TLS 指纹更新: {self._current_target} -> {target}")
             old = self._http
-            self._http = AsyncSession(impersonate=target, timeout=60)
+            self._http = self._make_http_session(impersonate=target, timeout=60)
             self._current_target = target
             if old is not None:
                 try:
@@ -2960,15 +3037,44 @@ class GeminiWebClient:
             live_metrics.record_rotation(False)
             return RotationResult.FAILED
 
-    async def _send_heartbeat(self) -> bool:
+    async def _send_heartbeat(self, *, max_age: float = 0) -> bool:
+        """共享手动探测、定时探测和保活；同账号正在进行的探测只发一次。"""
+        previous = self._model_probe_attempt
+        lock = self.__dict__.get("_model_probe_lock")
+        if lock is None:
+            lock = self._model_probe_lock = asyncio.Lock()
+        async with lock:
+            if not self._session_token or self._model_probe_closed or self.auth_expired:
+                return False
+            last = self._model_probe_attempt
+            if last is not None and (last is not previous or time.monotonic() - last.completed_at < max_age):
+                return last.ok
+            ok = await self._fetch_model_catalog()
+            if ok is None:
+                return False  # 等待期间会话已经变了，不把旧会话的结果记到新会话上
+            now = datetime.now(timezone.utc).isoformat()
+            self._model_probe_attempt = _ModelProbeAttempt(now, time.monotonic(), ok)
+            if ok:
+                self._model_probe_last_success = now
+            return ok
+
+    async def _fetch_model_catalog(self) -> bool | None:
         """调 otAQ7b(GetUserStatus) RPC：既保活又拉取账号真实可用模型。
         必须带正确的 URL params 和 x-goog-ext header，否则 Google 返回 400。
         """
-        if not self._session_token:
-            return False
+        psid = self._psid
+        http = None
+
+        def session_changed() -> bool:
+            return (self._psid != psid or self._model_probe_closed or self.auth_expired
+                    or not self._session_token or (http is not None and self._http is not http))
+
         try:
             await apply_jitter("api_call")
             await self._ensure_session_current()
+            if session_changed():
+                return None
+            http = self._http
             self._clear_session_cookies()
 
             rpc_id = "otAQ7b"
@@ -2994,20 +3100,23 @@ class GeminiWebClient:
                 "X-Same-Domain": "1",
             })
 
-            resp = await self._http.post(
-                BATCHEXECUTE_URL, params=params, data=form_data, cookies=cookies, headers=headers
+            resp = await http.post(
+                BATCHEXECUTE_URL, params=params, data=form_data, cookies=cookies, headers=headers,
+                timeout=_MODEL_PROBE_TIMEOUT,
             )
+            if session_changed():
+                return None
             self._cookie_jar.update_from_response(resp)
 
             if resp.status_code == 200:
-                logger.debug("Heartbeat OK")
-                self._parse_models_from_status(resp.text)
-                return True
+                return self._parse_models_from_status(resp.text)
             else:
                 logger.warning(f"Heartbeat returned {resp.status_code}")
                 return False
         except Exception as e:
-            logger.warning(f"Heartbeat error: {e}")
+            if session_changed():
+                return None
+            logger.warning("Heartbeat error: %s", type(e).__name__)
             return False
 
     async def _batchexecute(self, rpc_id: str, payload_str: str) -> str | None:
@@ -3415,7 +3524,7 @@ class GeminiWebClient:
             display, model_id, why, family, _FAMILY_PUBLIC.get(family),
         )
 
-    def _parse_models_from_status(self, raw: str):
+    def _parse_models_from_status(self, raw: str) -> bool:
         """从 otAQ7b（GetUserStatus）响应解析**本账号**此刻的模型列表（实例隔离，P0-5 / R7）。
 
         响应结构：part_body[15] 是模型数组，每项是 20 格的条目（字段见 _entry_real_name）。
@@ -3438,7 +3547,8 @@ class GeminiWebClient:
                 except (json.JSONDecodeError, ValueError):
                     continue
                 for item in outer:
-                    if not (isinstance(item, list) and len(item) >= 3 and item[0] == "wrb.fr"):
+                    if not (isinstance(item, list) and len(item) >= 3
+                            and item[0] == "wrb.fr" and item[1] in ("otAQ7b", None)):
                         continue
                     body_str = item[2]
                     if not isinstance(body_str, str):
@@ -3455,9 +3565,10 @@ class GeminiWebClient:
                         if isinstance(m, list) and m and isinstance(m[0], str):
                             discovered.append(m)
                     if self._apply_heartbeat_entries(discovered):
-                        return
+                        return True
         except Exception as e:
             logger.debug(f"Model parse from status skipped: {e}")
+        return False
 
     def _apply_heartbeat_entries(self, discovered: list) -> bool:
         """把一轮心跳的模型条目落到本账号（见 _parse_models_from_status）。采纳了返回 True。"""
@@ -3903,8 +4014,10 @@ class GeminiWebClient:
         # 都没有才以 code 28 断开），会被心跳重置、也不可靠（#215）。过去写死 180，会先于 pro 的
         # 300 秒期限把一个还在慢思考的请求打断（规格 I.15）；现在给到「预算 + 余量」，让下面我们
         # 自己的期限先到，万一它还是先到了也按流式无进展超时处理。
-        session = AsyncSession(impersonate=self._current_target,
-                               timeout=budget + _STREAM_CURL_TIMEOUT_MARGIN)
+        session = self._make_http_session(
+            impersonate=self._current_target,
+            timeout=budget + _STREAM_CURL_TIMEOUT_MARGIN,
+        )
         session_closed = False
 
         async def _abort_transport():
@@ -4445,6 +4558,7 @@ class GeminiWebClient:
             return []
 
     async def shutdown(self):
+        self._model_probe_closed = True
         if self._refresh_task:
             self._refresh_task.cancel()
             try:
@@ -4609,7 +4723,7 @@ class GeminiWebClient:
             # Recreate HTTP session to avoid accumulated cookie conflicts
             if self._http:
                 await self._http.close()
-            self._http = AsyncSession(impersonate=self._current_target, timeout=60)
+            self._http = self._make_http_session(impersonate=self._current_target, timeout=60)
 
             if cookies is not None:
                 # 整套换上：其中的 __Secure-1PSID/1PSIDTS 已由 admin 接口核对过与 psid/psidts 一致
@@ -4621,6 +4735,8 @@ class GeminiWebClient:
 
             await self._obtain_session_token()
             if self._session_token:
+                if self._psid != prev_state[0]:
+                    self._reset_model_catalog()
                 self._healthy = True
                 self._auth_expired = False
                 self._auth_error = ""
@@ -4636,11 +4752,14 @@ class GeminiWebClient:
             if rotated:
                 await self._obtain_session_token()
                 if self._session_token:
+                    if self._psid != prev_state[0]:
+                        self._reset_model_catalog()
                     self._healthy = True
                     self._auth_expired = False
                     self._auth_error = ""
                     self._rotation_rejected_for = None
                     self._ensure_refresh_task()
+                    await self._send_heartbeat()
                     logger.info("Cookies reloaded after rotation")
                     return {"success": True}
 

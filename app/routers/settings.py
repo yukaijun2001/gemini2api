@@ -33,6 +33,7 @@ class SettingsResponse(BaseModel):
     performance: Dict[str, Any] = Field(description="Performance-related settings")
     rate_limiting: Dict[str, Any] = Field(description="Rate limiting configuration")
     health_check: Dict[str, Any] = Field(description="Health check configuration")
+    model_probe: Dict[str, Any] = Field(default_factory=dict, description="Model discovery configuration")
     account_management: Dict[str, Any] = Field(description="Account rotation settings")
     usage_stats: Dict[str, Any] = Field(description="Usage statistics settings")
     chat_cleanup: Dict[str, Any] = Field(default_factory=dict, description="Web chat auto-cleanup settings")
@@ -71,6 +72,10 @@ def _get_grouped_settings() -> Dict[str, Dict[str, Any]]:
         "health_check": {
             "health_check_enabled": settings.health_check_enabled,
             "health_check_interval": settings.health_check_interval,
+        },
+        "model_probe": {
+            "model_probe_enabled": settings.model_probe_enabled,
+            "model_probe_interval": settings.model_probe_interval,
         },
         "account_management": {
             "rotation_strategy": settings.rotation_strategy,

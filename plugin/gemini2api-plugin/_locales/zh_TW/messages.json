@@ -1,0 +1,778 @@
+{
+  "extName": {
+    "message": "Gemini Cookie 保活幫手"
+  },
+  "extDescription": {
+    "message": "定時偵測中轉站帳號狀態，過期時以本機瀏覽器（住宅 IP）重新整理並提交新 Cookie，突破 2 小時限制以保持長期在線。"
+  },
+  "actionTitle": {
+    "message": "Gemini Cookie 保活（點擊開啟外掛）"
+  },
+  "popupTitle": {
+    "message": "Gemini Cookie 保活"
+  },
+  "optionsTitle": {
+    "message": "Gemini Cookie 保活 - 設定"
+  },
+  "openOptions": {
+    "message": "中轉站設定"
+  },
+  "bindBoxHead": {
+    "message": "本瀏覽器負責的帳號"
+  },
+  "accountIdPlaceholder": {
+    "message": "account-0"
+  },
+  "accountIdTitle": {
+    "message": "本瀏覽器執行個體綁定的中轉站帳號 ID"
+  },
+  "saveAccountIdBtn": {
+    "message": "綁定"
+  },
+  "bindHint": {
+    "message": "綁定既有帳號時，請填中繼站分配的帳號 ID（如 account-1），而不是電子郵件或備註。每個瀏覽器設定檔綁定不同帳號；留空則按 PSID 自動比對。"
+  },
+  "pollNow": {
+    "message": "立即檢查"
+  },
+  "refreshNow": {
+    "message": "強制重新整理提交"
+  },
+  "createAccountBtn": {
+    "message": "新增帳號"
+  },
+  "confirmCreateAnotherAccount": {
+    "message": "使用目前瀏覽器已登入的 Gemini Cookie，在中轉站新增一個帳號？"
+  },
+  "cookieBoxTitle": {
+    "message": "本機瀏覽器 Cookie"
+  },
+  "toggleCookieShow": {
+    "message": "👁 顯示完整"
+  },
+  "toggleCookieHide": {
+    "message": "🙈 隱藏"
+  },
+  "readCookie": {
+    "message": "↻ 讀取"
+  },
+  "toggleCookieTitle": {
+    "message": "顯示/隱藏完整值"
+  },
+  "readCookieTitle": {
+    "message": "重新讀取"
+  },
+  "cookieEmptyHint": {
+    "message": "點「讀取」查看本機 Cookie"
+  },
+  "logHeader": {
+    "message": "動作日誌"
+  },
+  "clearLog": {
+    "message": "清空"
+  },
+  "loading": {
+    "message": "載入中…"
+  },
+  "querying": {
+    "message": "查詢中…"
+  },
+  "checking": {
+    "message": "檢查中…"
+  },
+  "processing": {
+    "message": "處理中…"
+  },
+  "statusActive": {
+    "message": "活動"
+  },
+  "statusExpired": {
+    "message": "已過期"
+  },
+  "statusDisabled": {
+    "message": "已停用"
+  },
+  "statusRefreshing": {
+    "message": "重新整理中"
+  },
+  "statusCoolingDown": {
+    "message": "冷卻中"
+  },
+  "statusUnknown": {
+    "message": "未知"
+  },
+  "statusSessionInvalid": {
+    "message": "工作階段失效"
+  },
+  "statusUnhealthy": {
+    "message": "不健康"
+  },
+  "statusRecovered": {
+    "message": "已恢復活動"
+  },
+  "statusLabel": {
+    "message": "狀態：$1",
+    "placeholders": {
+      "1": {
+        "content": "$1"
+      }
+    }
+  },
+  "noRelayConfigured": {
+    "message": "未設定中轉站，請點右上角「設定」"
+  },
+  "queryFailed": {
+    "message": "查詢失敗：$1",
+    "placeholders": {
+      "1": {
+        "content": "$1"
+      }
+    }
+  },
+  "noAccounts": {
+    "message": "中轉站無帳號"
+  },
+  "noLogEntries": {
+    "message": "暫無動作記錄"
+  },
+  "cookieNotRead": {
+    "message": "✗ 未讀到"
+  },
+  "cookieChars": {
+    "message": "✓ $1 字",
+    "placeholders": {
+      "1": {
+        "content": "$1"
+      }
+    }
+  },
+  "notLoggedInGemini": {
+    "message": "本瀏覽器未登入 Gemini，請先開啟並登入 gemini.google.com"
+  },
+  "relayNoAccount": {
+    "message": "⚠ 中轉站沒有帳號 $1，請檢查設定",
+    "placeholders": {
+      "1": {
+        "content": "$1"
+      }
+    }
+  },
+  "cookieMatchOk": {
+    "message": "✓ 本機 Cookie 與帳號 $1 一致，將提交給它",
+    "placeholders": {
+      "1": {
+        "content": "$1"
+      }
+    }
+  },
+  "cookieMismatchWarn": {
+    "message": "本機 PSID 與帳號 $1 在中轉站的記錄不同：該帳號正常時主動同步不會覆蓋它；過期/工作階段失效需要救火、或按「強制重新整理提交」時仍會提交給它",
+    "placeholders": {
+      "1": {
+        "content": "$1"
+      }
+    }
+  },
+  "autoMatchOk": {
+    "message": "✓ 自動比對到帳號 $1，將提交給它",
+    "placeholders": {
+      "1": {
+        "content": "$1"
+      }
+    }
+  },
+  "noAccountIdMismatch": {
+    "message": "無法依 PSID 唯一比對帳號，請綁定中繼站分配的帳號 ID。"
+  },
+  "boundAccount": {
+    "message": "已綁定帳號 $1",
+    "placeholders": {
+      "1": {
+        "content": "$1"
+      }
+    }
+  },
+  "clearedBinding": {
+    "message": "已清除綁定，將使用 PSID 自動比對"
+  },
+  "confirmRefresh": {
+    "message": "將重新整理本機 Gemini 分頁並把新 Cookie 提交到中轉站，確定？"
+  },
+  "optionsHeading": {
+    "message": "Gemini Cookie 保活幫手"
+  },
+  "optionsSub": {
+    "message": "設定中轉站連線（API 位址、金鑰、輪詢參數）。帳號綁定請在擴充功能主面板填寫。"
+  },
+  "labelBaseUrl": {
+    "message": "中轉站位址"
+  },
+  "hintBaseUrl": {
+    "message": "如 http://your-server-ip:5918"
+  },
+  "placeholderBaseUrl": {
+    "message": "http://你的中轉站:連接埠"
+  },
+  "labelApiKey": {
+    "message": "API Key"
+  },
+  "hintApiKey": {
+    "message": "中轉站的 sk- 開頭金鑰；若設定了獨立的 ADMIN_API_KEY（gemini2api ≥ v1.6.16），此處填管理金鑰"
+  },
+  "labelInterval": {
+    "message": "輪詢間隔（秒）"
+  },
+  "hintIntervalMin": {
+    "message": "最小 30"
+  },
+  "labelCooldown": {
+    "message": "重新整理冷卻（秒）"
+  },
+  "hintCooldown": {
+    "message": "同帳號重新整理後不重複"
+  },
+  "saveBtn": {
+    "message": "儲存"
+  },
+  "testBtn": {
+    "message": "測試連線"
+  },
+  "msgFillBaseUrl": {
+    "message": "請填寫中轉站位址"
+  },
+  "msgSavedOk": {
+    "message": "✅ 已儲存，設定生效"
+  },
+  "msgSavedNoPerm": {
+    "message": "⚠ 設定已儲存，但未授予該中轉站存取權限，請求會失敗——請重新點儲存並允許權限"
+  },
+  "msgFillBaseUrlFirst": {
+    "message": "請先填寫中轉站位址"
+  },
+  "msgNoPerm": {
+    "message": "未授予存取權限"
+  },
+  "msgTesting": {
+    "message": "測試中…"
+  },
+  "msgConnectOk": {
+    "message": "連線成功，帳號：$1",
+    "placeholders": {
+      "1": {
+        "content": "$1"
+      }
+    }
+  },
+  "msgConnectFail": {
+    "message": "連線失敗：$1",
+    "placeholders": {
+      "1": {
+        "content": "$1"
+      }
+    }
+  },
+  "msgNoAccounts": {
+    "message": "（無）"
+  },
+  "errTabTimeout": {
+    "message": "分頁載入逾時"
+  },
+  "errNoGeminiTab": {
+    "message": "未找到已開啟的 gemini.google.com 分頁，請先開啟一個並登入"
+  },
+  "errNoBaseUrl": {
+    "message": "未設定中轉站位址"
+  },
+  "errRequestFail": {
+    "message": "請求失敗: $1",
+    "placeholders": {
+      "1": {
+        "content": "$1"
+      }
+    }
+  },
+  "errAccountNotFound": {
+    "message": "帳號 $1 不存在（HTTP 404），請檢查設定",
+    "placeholders": {
+      "1": {
+        "content": "$1"
+      }
+    }
+  },
+  "errPutFail": {
+    "message": "Cookie 提交遭拒（HTTP $1）",
+    "placeholders": {
+      "1": {
+        "content": "$1"
+      }
+    }
+  },
+  "errPutRequestFail": {
+    "message": "PUT 請求失敗: $1",
+    "placeholders": {
+      "1": {
+        "content": "$1"
+      }
+    }
+  },
+  "errReloadFail": {
+    "message": "Cookie 重新載入遭拒（HTTP $1）",
+    "placeholders": {
+      "1": {
+        "content": "$1"
+      }
+    }
+  },
+  "errReloadRequestFail": {
+    "message": "reload 請求失敗: $1",
+    "placeholders": {
+      "1": {
+        "content": "$1"
+      }
+    }
+  },
+  "errMissingConfig": {
+    "message": "缺少設定或帳號 ID"
+  },
+  "logTabSlow": {
+    "message": "分頁載入較慢，繼續等待 Google 輪換 PSIDTS…"
+  },
+  "logAccountCooldown": {
+    "message": "帳號 $1 處於冷卻期，跳過本輪",
+    "placeholders": {
+      "1": {
+        "content": "$1"
+      }
+    }
+  },
+  "logAccountExpiredSubmit": {
+    "message": "帳號 $1 已過期且與本機帳號相符，提交新 Cookie…",
+    "placeholders": {
+      "1": {
+        "content": "$1"
+      }
+    }
+  },
+  "logAccountSessionInvalidSubmit": {
+    "message": "帳號 $1 工作階段失效（中轉站仍回報活動）且與本機帳號相符，提交新 Cookie…",
+    "placeholders": {
+      "1": {
+        "content": "$1"
+      }
+    }
+  },
+  "logCookieSubmitted": {
+    "message": "帳號 $1 新 Cookie 已提交（$2；$3）",
+    "placeholders": {
+      "1": {
+        "content": "$1"
+      },
+      "2": {
+        "content": "$2"
+      },
+      "3": {
+        "content": "$3"
+      }
+    }
+  },
+  "logCheckAfterSubmitActive": {
+    "message": "帳號 $1 提交後檢測：已恢復活動",
+    "placeholders": {
+      "1": {
+        "content": "$1"
+      }
+    }
+  },
+  "logCheckAfterSubmitStatus": {
+    "message": "帳號 $1 提交後檢測：$2",
+    "placeholders": {
+      "1": {
+        "content": "$1"
+      },
+      "2": {
+        "content": "$2"
+      }
+    }
+  },
+  "logCheckAfterSubmitFail": {
+    "message": "帳號 $1 提交後檢測失敗：$2，下輪輪詢再驗證",
+    "placeholders": {
+      "1": {
+        "content": "$1"
+      },
+      "2": {
+        "content": "$2"
+      }
+    }
+  },
+  "logSubmitFail": {
+    "message": "帳號 $1 提交失敗：$2",
+    "placeholders": {
+      "1": {
+        "content": "$1"
+      },
+      "2": {
+        "content": "$2"
+      }
+    }
+  },
+  "logNoRelayUrl": {
+    "message": "未設定中轉站位址，請先到設定頁填寫"
+  },
+  "logStatusQueryFail": {
+    "message": "查詢狀態失敗：$1",
+    "placeholders": {
+      "1": {
+        "content": "$1"
+      }
+    }
+  },
+  "logCheckOk": {
+    "message": "檢查完成：帳號正常（$1 個活動$2）",
+    "placeholders": {
+      "1": {
+        "content": "$1"
+      },
+      "2": {
+        "content": "$2"
+      }
+    }
+  },
+  "logCheckOkIds": {
+    "message": "：$1",
+    "placeholders": {
+      "1": {
+        "content": "$1"
+      }
+    }
+  },
+  "logNoPsidAfterRefresh": {
+    "message": "重新整理後讀不到本機 __Secure-1PSID，本瀏覽器未登入 Gemini，無法保活"
+  },
+  "logPsidMismatchStillSubmit": {
+    "message": "注意：本機 PSID 與帳號 $1 記錄不同（cookie 已變，屬正常），仍按指定帳號提交",
+    "placeholders": {
+      "1": {
+        "content": "$1"
+      }
+    }
+  },
+  "logNoAccountIdNoMatch": {
+    "message": "未指定帳號 ID，且本機 PSID($1…)與所有過期/工作階段失效的帳號都不相符，無法判斷該提交給誰。請在側邊欄填寫本瀏覽器負責的帳號 ID",
+    "placeholders": {
+      "1": {
+        "content": "$1"
+      }
+    }
+  },
+  "logSkipMismatch": {
+    "message": "跳過 $1 個 PSID 不相符的帳號：$2",
+    "placeholders": {
+      "1": {
+        "content": "$1"
+      },
+      "2": {
+        "content": "$2"
+      }
+    }
+  },
+  "logInstalled": {
+    "message": "擴充功能已安裝/更新，定時輪詢已啟動"
+  },
+  "logCleared": {
+    "message": "日誌已清空"
+  },
+  "logForceRefreshFail": {
+    "message": "強制重新整理失敗：$1",
+    "placeholders": {
+      "1": {
+        "content": "$1"
+      }
+    }
+  },
+  "logNoLocalPsid": {
+    "message": "讀不到本機 PSID，本瀏覽器未登入 Gemini"
+  },
+  "logForceRefreshNoAccount": {
+    "message": "中繼站還沒有帳號，請確認是否新增第一個帳號。"
+  },
+  "confirmCreateAccount": {
+    "message": "中繼站還沒有帳號。是否重新整理已開啟的 Gemini 分頁，使用此瀏覽器的 Cookie 新增第一個帳號，並綁定中繼站分配的 ID？原有綁定內容只會用作備註。"
+  },
+  "forceRefreshDone": {
+    "message": "已提交到中繼站帳號 $1",
+    "placeholders": {
+      "1": {
+        "content": "$1"
+      }
+    }
+  },
+  "forceRefreshDoneCreated": {
+    "message": "已在中繼站建立並綁定帳號 $1",
+    "placeholders": {
+      "1": {
+        "content": "$1"
+      }
+    }
+  },
+  "forceRefreshFailed": {
+    "message": "強制重新整理失敗：$1",
+    "placeholders": {
+      "1": {
+        "content": "$1"
+      }
+    }
+  },
+  "logCreateAccountOk": {
+    "message": "已在中轉站建立帳號 $1（$2）",
+    "placeholders": {
+      "1": {
+        "content": "$1"
+      },
+      "2": {
+        "content": "$2"
+      }
+    }
+  },
+  "logCreateAccountFail": {
+    "message": "建立中轉站帳號失敗：$1",
+    "placeholders": {
+      "1": {
+        "content": "$1"
+      }
+    }
+  },
+  "logRelayNoAccount": {
+    "message": "中繼站沒有 ID 為 $1 的帳號。請綁定管理頁顯示的帳號 ID，不要填電子郵件或備註。",
+    "placeholders": {
+      "1": {
+        "content": "$1"
+      }
+    }
+  },
+  "logSyncPushed": {
+    "message": "帳號 $1 主動同步：瀏覽器 Cookie 有更新，已推送到中轉站（$2，$3；$4）",
+    "placeholders": {
+      "1": {
+        "content": "$1"
+      },
+      "2": {
+        "content": "$2"
+      },
+      "3": {
+        "content": "$3"
+      },
+      "4": {
+        "content": "$4"
+      }
+    }
+  },
+  "logSyncPushFail": {
+    "message": "帳號 $1 主動同步失敗：$2，稍後自動重試",
+    "placeholders": {
+      "1": {
+        "content": "$1"
+      },
+      "2": {
+        "content": "$2"
+      }
+    }
+  },
+  "logSyncNoLocalCookie": {
+    "message": "主動同步跳過：讀不到本機 PSID/PSIDTS，本瀏覽器未登入 Gemini"
+  },
+  "logSyncNoMatch": {
+    "message": "主動同步跳過：未指定帳號 ID，且本機 PSID($1…)與中轉站所有帳號都不相符，請在側邊欄填寫帳號 ID",
+    "placeholders": {
+      "1": {
+        "content": "$1"
+      }
+    }
+  },
+  "logSyncAmbiguous": {
+    "message": "主動同步跳過：本機 PSID($1…)同時符合多個帳號（$2），無法判斷推給誰，請在側邊欄填寫帳號 ID",
+    "placeholders": {
+      "1": {
+        "content": "$1"
+      },
+      "2": {
+        "content": "$2"
+      }
+    }
+  },
+  "logSyncBoundMissing": {
+    "message": "主動同步跳過：中轉站沒有帳號 $1，請檢查側邊欄綁定",
+    "placeholders": {
+      "1": {
+        "content": "$1"
+      }
+    }
+  },
+  "logSyncBoundMismatch": {
+    "message": "主動同步跳過：本機 PSID($1…)與綁定帳號 $2 在中轉站的記錄不一致，而該帳號目前正常，不覆蓋它（本瀏覽器是否改登了別的 Google 帳號？）。確實要替換請按「強制重新整理提交」；該帳號過期或工作階段失效時仍會照常救火",
+    "placeholders": {
+      "1": {
+        "content": "$1"
+      },
+      "2": {
+        "content": "$2"
+      }
+    }
+  },
+  "logSyncDisabled": {
+    "message": "主動同步跳過：帳號 $1 已停用",
+    "placeholders": {
+      "1": {
+        "content": "$1"
+      }
+    }
+  },
+  "logSyncStatusFail": {
+    "message": "主動同步：查詢中轉站狀態失敗：$1",
+    "placeholders": {
+      "1": {
+        "content": "$1"
+      }
+    }
+  },
+  "syncTriggerCookie": {
+    "message": "Cookie 變化觸發"
+  },
+  "syncTriggerPoll": {
+    "message": "定時輪詢補推"
+  },
+  "syncSetOsid": {
+    "message": "已同步 $1 個 Cookie，含 OSID",
+    "placeholders": {
+      "1": {
+        "content": "$1"
+      }
+    }
+  },
+  "syncSetNoOsid": {
+    "message": "已同步 $1 個 Cookie，缺 OSID",
+    "placeholders": {
+      "1": {
+        "content": "$1"
+      }
+    }
+  },
+  "syncSetPsidOnly": {
+    "message": "只同步了 PSID/PSIDTS（讀不到完整 Cookie）"
+  },
+  "cookieSetLabel": {
+    "message": "完整 Cookie"
+  },
+  "copyCookieSet": {
+    "message": "複製完整 Cookie"
+  },
+  "copyCookieSetTitle": {
+    "message": "將 Gemini 的完整 Cookie 複製到剪貼簿"
+  },
+  "copyCookieSetDone": {
+    "message": "已複製"
+  },
+  "copyCookieSetFail": {
+    "message": "無法複製 Cookie"
+  },
+  "cookieSetRead": {
+    "message": "讀到 $1 個（含 OSID）",
+    "placeholders": {
+      "1": {
+        "content": "$1"
+      }
+    }
+  },
+  "cookieSetReadNoOsid": {
+    "message": "讀到 $1 個（缺 OSID）",
+    "placeholders": {
+      "1": {
+        "content": "$1"
+      }
+    }
+  },
+  "cookieSetNoOsidHint": {
+    "message": "沒讀到 gemini.google.com 的 OSID：gemini2api ≥ v1.6.53 需要它，請在本瀏覽器開啟並登入 gemini.google.com"
+  },
+  "cookieEmpty": {
+    "message": "（空）"
+  },
+  "errHttpStatus": {
+    "message": "HTTP $1: $2",
+    "placeholders": {
+      "1": {
+        "content": "$1"
+      },
+      "2": {
+        "content": "$2"
+      }
+    }
+  },
+  "errCreateFail": {
+    "message": "帳號建立遭拒（HTTP $1）",
+    "placeholders": {
+      "1": {
+        "content": "$1"
+      }
+    }
+  },
+  "errCreateRequestFail": {
+    "message": "無法確認是否成功建立帳號。請檢查連線和中繼站帳號清單後再重試。"
+  },
+  "placeholderApiKey": {
+    "message": "sk-..."
+  },
+  "forceRefreshStatus": {
+    "message": "中繼站帳號狀態：$1",
+    "placeholders": {
+      "1": {
+        "content": "$1"
+      }
+    }
+  },
+  "logForceRefreshSubmit": {
+    "message": "強制重新整理：正在向帳號 $1 提交 Cookie",
+    "placeholders": {
+      "1": {
+        "content": "$1"
+      }
+    }
+  },
+  "errStatusResponseInvalid": {
+    "message": "中繼站未傳回有效的帳號清單。"
+  },
+  "errCreateRelayNotEmpty": {
+    "message": "中繼站已有帳號，本次未提交。請綁定正確的帳號 ID 後重試。"
+  },
+  "errCreateResponseInvalid": {
+    "message": "中繼站未傳回新帳號 ID。請先檢查中繼站的帳號清單，再重試。"
+  },
+  "errForceNoMatch": {
+    "message": "此瀏覽器的工作階段與中繼站帳號均不相符，請綁定目標帳號 ID 後重試。"
+  },
+  "errForceAmbiguous": {
+    "message": "此瀏覽器的工作階段比對到多個帳號，請綁定目標帳號 ID 後重試。"
+  },
+  "errForceDisabled": {
+    "message": "中繼站帳號 $1 已停用。如需更新，請先明確綁定該帳號 ID。",
+    "placeholders": {
+      "1": {
+        "content": "$1"
+      }
+    }
+  },
+  "errForceUnexpected": {
+    "message": "強制重新整理未完成。請檢查中繼站帳號清單後再重試。"
+  },
+  "errForceConfigChanged": {
+    "message": "重新整理期間中繼站設定或帳號綁定已變更，本次未提交。請重試。"
+  },
+  "errCreatedNotBound": {
+    "message": "帳號 $1 已建立，但綁定前設定已變更。請到中繼站確認後手動綁定。",
+    "placeholders": {
+      "1": {
+        "content": "$1"
+      }
+    }
+  }
+}

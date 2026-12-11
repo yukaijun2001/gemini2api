@@ -1,0 +1,188 @@
+// api.js —— 与中转站（gemini2api）admin API 的对接封装
+import { t } from "./i18n.js";
+
+async function getConfig() {
+  const defaults = {
+    baseUrl: "",
+    apiKey: "",
+    accountId: "",
+    intervalSeconds: 60,
+    cooldownSeconds: 120,
+  };
+  const local = await chrome.storage.local.get(defaults);
+  if (local.baseUrl) return local;
+  const sync = await chrome.storage.sync.get(defaults);
+  if (sync.baseUrl) {
+    await chrome.storage.local.set(sync);
+    return sync;
+  }
+  return local;
+}
+
+function normalizeBase(baseUrl) {
+  return (baseUrl || "").replace(/\/+$/, "");
+}
+
+function authHeaders(apiKey) {
+  const h = { "Content-Type": "application/json" };
+  if (apiKey) h["Authorization"] = `Bearer ${apiKey}`;
+  return h;
+}
+
+// 插件身份请求头：gemini2api ≥ 1.6.44 看到它就把该账号标成「浏览器保活」、不再由服务端轮换
+// （避免两边各自换 PSIDTS 互相顶掉）；旧服务端会忽略这个头。
+const KEEPALIVE_HEADER = "X-Gemini2API-Keepalive";
+
+function keepaliveHeaderValue(version = chrome.runtime.getManifest().version) {
+  return `gemini2api-plugin/${version}`;
+}
+
+/** 提交 cookie 用的请求头。 */
+function submitHeaders(apiKey) {
+  return { ...authHeaders(apiKey), [KEEPALIVE_HEADER]: keepaliveHeaderValue() };
+}
+
+async function httpError(resp) {
+  const body = (await resp.text()).slice(0, 120);
+  return t("errHttpStatus", String(resp.status), body);
+}
+
+async function fetchStatus(cfg) {
+  const base = normalizeBase(cfg.baseUrl);
+  if (!base) return { ok: false, error: t("errNoBaseUrl") };
+  try {
+    const resp = await fetch(`${base}/admin/status`, {
+      method: "GET",
+      headers: authHeaders(cfg.apiKey),
+      cache: "no-store",
+    });
+    if (!resp.ok) return { ok: false, error: await httpError(resp) };
+    const data = await resp.json().catch(() => null);
+    const accounts = data?.accounts;
+    // 只有服务端明确返回 [] 才表示无账号。登录页、代理占位响应等不能被误当成空站。
+    if (!Array.isArray(accounts) || accounts.some((a) =>
+      typeof a?.id !== "string" || !a.id.trim() || (a.psid != null && typeof a.psid !== "string")
+    ) || new Set(accounts.map((a) => a.id)).size !== accounts.length) {
+      return { ok: false, error: t("errStatusResponseInvalid") };
+    }
+    return { ok: true, accounts, raw: data };
+  } catch (e) {
+    return { ok: false, error: t("errRequestFail", e.message) };
+  }
+}
+
+function cookiePayload(psid, psidts, cookies) {
+  const payload = { psid, psidts: psidts || "" };
+  if (Array.isArray(cookies) && cookies.length) payload.cookies = cookies;
+  return payload;
+}
+
+/**
+ * 提交 cookie：有账号 ID 走 PUT /admin/accounts/{id}/cookies，没有走 POST /admin/reload-cookies。
+ * cookies 是 readGeminiSession() 读到的完整 cookie 列表（字段名照 chrome.cookies.Cookie）：
+ * 非空就在 { psid, psidts } 之外带上 cookies（gemini2api ≥ 1.6.53 用它整套换上，含 gemini.google.com
+ * 的 OSID；旧中转站按 pydantic 默认忽略未知字段，无需版本协商）；为空 / null 时照 1.3.0 只发 psid/psidts。
+ */
+async function submitCookies(cfg, accountId, psid, psidts, cookies = null) {
+  const base = normalizeBase(cfg.baseUrl);
+  if (!base) return { ok: false, error: t("errNoBaseUrl") };
+  const body = JSON.stringify(cookiePayload(psid, psidts, cookies));
+
+  if (accountId) {
+    try {
+      const resp = await fetch(`${base}/admin/accounts/${encodeURIComponent(accountId)}/cookies`, {
+        method: "PUT",
+        headers: submitHeaders(cfg.apiKey),
+        body,
+        redirect: "error",
+      });
+      if (resp.ok) return { ok: true, via: `PUT accounts/${accountId}` };
+      if (resp.status === 404) {
+        return { ok: false, error: t("errAccountNotFound", accountId) };
+      }
+      // 服务端的校验错误可能回显请求体；不要把原文带到界面或日志。
+      return { ok: false, error: t("errPutFail", String(resp.status)) };
+    } catch (e) {
+      return { ok: false, error: t("errPutRequestFail", e.message) };
+    }
+  }
+
+  try {
+    const resp = await fetch(`${base}/admin/reload-cookies`, {
+      method: "POST",
+      headers: submitHeaders(cfg.apiKey),
+      body,
+      redirect: "error",
+    });
+    if (resp.ok) return { ok: true, via: "POST reload-cookies" };
+    return { ok: false, error: t("errReloadFail", String(resp.status)) };
+  } catch (e) {
+    return { ok: false, error: t("errReloadRequestFail", e.message) };
+  }
+}
+
+const ACCOUNT_STATES = new Set(["active", "expired", "disabled", "refreshing", "unhealthy"]);
+
+function knownAccountStatus(status) {
+  return ACCOUNT_STATES.has(status) ? status : "";
+}
+
+async function checkAccount(cfg, accountId) {
+  const base = normalizeBase(cfg.baseUrl);
+  if (!base || !accountId) return { ok: false, error: t("errMissingConfig") };
+  try {
+    const resp = await fetch(`${base}/admin/accounts/${encodeURIComponent(accountId)}/check`, {
+      method: "GET",
+      headers: authHeaders(cfg.apiKey),
+    });
+    if (!resp.ok) return { ok: false, error: await httpError(resp) };
+    const data = await resp.json();
+    const reported = knownAccountStatus(data.status);
+    const status = data.valid === false && (!reported || reported === "active")
+      ? "expired"
+      : reported || (data.valid === true ? "active" : "");
+    return { ok: true, status, valid: data.valid, raw: data };
+  } catch (e) {
+    return { ok: false, error: t("errRequestFail", e.message) };
+  }
+}
+
+/**
+ * 用户确认后，调用中转站的新增账号接口。绑定必须使用服务端返回的 ID，
+ * 用户在侧栏填写的文本只作可选标签。创建成功不保证账号已激活。
+ */
+async function createAccount(cfg, label, psid, psidts, cookies = null, proxy = "") {
+  const base = normalizeBase(cfg.baseUrl);
+  if (!base) return { ok: false, error: t("errNoBaseUrl") };
+  const payload = cookiePayload(psid, psidts, cookies);
+  if (typeof label === "string" && label.trim()) payload.label = label.trim();
+  if (typeof proxy === "string" && proxy.trim()) payload.proxy = proxy.trim();
+  try {
+    const resp = await fetch(`${base}/admin/accounts`, {
+      method: "POST",
+      headers: submitHeaders(cfg.apiKey),
+      body: JSON.stringify(payload),
+      redirect: "error",
+    });
+    if (!resp.ok) return { ok: false, error: t("errCreateFail", String(resp.status)) };
+    const data = await resp.json().catch(() => null);
+    const account = data?.account;
+    if (data?.status !== "ok" || typeof account?.id !== "string" || !account.id.trim()) {
+      return { ok: false, error: t("errCreateResponseInvalid") };
+    }
+    return { ok: true, accountId: account.id, status: knownAccountStatus(account.status) };
+  } catch {
+    return { ok: false, error: t("errCreateRequestFail") };
+  }
+}
+
+export {
+  getConfig,
+  fetchStatus,
+  submitCookies,
+  checkAccount,
+  createAccount,
+  normalizeBase,
+  KEEPALIVE_HEADER,
+  keepaliveHeaderValue,
+};

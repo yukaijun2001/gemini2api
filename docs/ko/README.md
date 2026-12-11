@@ -32,11 +32,6 @@
   📖 문서 언어: <a href="../zh-CN/README.md">简体中文</a> | <a href="../zh-TW/README.md">繁體中文</a> | <a href="../en/README.md">English</a> | <a href="../ja/README.md">日本語</a> | 한국어
 </p>
 
-<br>
-
-<a href="https://github.com/xwteam/gemini2api/issues"><img src="https://img.shields.io/github/issues/xwteam/gemini2api?style=flat-square" alt="Issues"></a>
-<a href="https://github.com/xwteam/gemini2api/stargazers"><img src="https://img.shields.io/github/stars/xwteam/gemini2api?style=flat-square" alt="Stars"></a>
-
 </div>
 
 ---
@@ -51,7 +46,7 @@
 > 완전한 모델 액세스 및 안정적인 경험을 위해 Gemini Pro 이상 구독을 사용하는 것이 좋습니다.
 
 > [!IMPORTANT]
-> Google의 보안 정책 제한으로 인해 쿠키 세션은 현재 약 2시간 후 강제로 만료됩니다. 완벽한 장기 유지 솔루션을 아직 찾지 못했습니다. 이 분야에 경험이나 아이디어가 있으시면 [Issue](https://github.com/xwteam/gemini2api/issues) 또는 PR을 통해 공유해 주시기 바랍니다.
+> Google의 보안 정책 제한으로 인해 쿠키 세션은 현재 약 2시간 후 강제로 만료됩니다. 완벽한 장기 유지 솔루션을 아직 찾지 못했습니다. 이 분야에 경험이나 아이디어가 있으시면 Issue 또는 PR을 통해 공유해 주시기 바랍니다.
 
 ---
 
@@ -65,12 +60,12 @@
 | 날짜 | 업데이트 내용 |
 |------|----------|
 | 2026-12-06 12:23:09 | v1.6.61 - 🧮 **정리 오탐 수정**: 웹 대화가 하나도 없는 계정을 "목록 조회 실패"로 오판하지 않습니다(실기 확인: 이 경우 Google은 빈 목록을 반환). 깨끗한 계정에서 dry-run이 "목록이 불완전"이라고 알리지 않습니다. 표시와 명단 확인에만 영향을 주며 삭제 안전성에는 영향이 없습니다. |
-| 2026-12-06 12:15:25 | v1.6.60 - 🛑 **정리 기능이 사용자 세션을 오삭제하지 않도록 수정(업그레이드 권장)**: 웹 세션 자동 정리를 화이트리스트 방식으로 바꿔 본 서비스가 직접 만든 세션만 삭제하며 기본값을 비활성화(CHAT_CLEANUP_ENABLED=false)했습니다. Gemini 공식 SDK의 x-goog-api-key / ?key= 폴백 인증을 지원하고, tools 포함 스트리밍의 본문 delta 이벤트 누락을 수정했으며, 세션 만료 오보고 분리와 정형 거절 문구 2건을 추가했습니다(@Gentle-Lijie 감사, issue #23 / PR #19·#20·#22). |
-| 2026-12-03 08:58:16 | v1.6.59 - 🇻🇳 **패널 베트남어 추가**: 관리 패널이 Tiếng Việt를 지원합니다(언어 목록 맨 끝, 기본값은 계속 간체 중국어). 로그인 페이지도 패널 언어를 따르며 같은 언어 전환기를 추가했고, 6개 언어의 키 일치를 테스트로 보장합니다(베트남어 번역은 @mkbyme 감사, PR #18). |
-| 2026-12-03 08:49:55 | v1.6.58 - 🔒 **보안 업데이트(즉시 업그레이드 권장)**: 특정 요청에서 키 없이 업무 API를 호출할 수 있는 문제를 수정했습니다(포트를 공용 인터넷에 직접 노출한 배포가 가장 큰 영향, 관리 API는 영향 없음). FastAPI 0.165 / Starlette 1.10으로 업그레이드했으며, 모델 테스트가 별도 설정된 관리 키를 지원합니다(@itachi114514, PR #17 감사). |
+| 2026-12-06 12:15:25 | v1.6.60 - 🛑 **정리 기능이 사용자 세션을 오삭제하지 않도록 수정(업그레이드 권장)**: 웹 세션 자동 정리를 화이트리스트 방식으로 바꿔 본 서비스가 직접 만든 세션만 삭제하며 기본값을 비활성화(CHAT_CLEANUP_ENABLED=false)했습니다. Gemini 공식 SDK의 x-goog-api-key / ?key= 폴백 인증을 지원하고, tools 포함 스트리밍의 본문 delta 이벤트 누락을 수정했으며, 세션 만료 오보고 분리와 정형 거절 문구 2건을 추가했습니다(`@Gentle-Lijie` 감사, `issue #23` / `PR #19`·`#20`·`#22`). |
+| 2026-12-03 08:58:16 | v1.6.59 - 🇻🇳 **패널 베트남어 추가**: 관리 패널이 Tiếng Việt를 지원합니다(언어 목록 맨 끝, 기본값은 계속 간체 중국어). 로그인 페이지도 패널 언어를 따르며 같은 언어 전환기를 추가했고, 6개 언어의 키 일치를 테스트로 보장합니다(베트남어 번역은 `@mkbyme` 감사, `PR #18`). |
+| 2026-12-03 08:49:55 | v1.6.58 - 🔒 **보안 업데이트(즉시 업그레이드 권장)**: 특정 요청에서 키 없이 업무 API를 호출할 수 있는 문제를 수정했습니다(포트를 공용 인터넷에 직접 노출한 배포가 가장 큰 영향, 관리 API는 영향 없음). FastAPI 0.165 / Starlette 1.10으로 업그레이드했으며, 모델 테스트가 별도 설정된 관리 키를 지원합니다(`@itachi114514`, `PR #17` 감사). |
 | 2026-11-25 10:52:00 | v1.6.57 - 🩹 **모델 테스트 로딩 수정**: #playground 직접 접속·새로고침 시 목록이 비면 1회 자동 로드하고, 이미 로드됐거나 대시보드 갱신 때도 선택을 유지합니다. |
 | 2026-11-25 10:39:00 | v1.6.56 - ⏱️ **실제 시간·테스트 지표**: 스트리밍 시작(2–5ms) 오류를 종료까지로 수정, ttft_ms 추가·로그 표시. 테스트에 사고·TTFT·자/초·총 시간·대기 타이머·'사고 안 함(가장 빠름)' 추가. gemini-4-neon 사고 없음 약 8초·low 4~110초, 본문 약 1초, 게이트웨이 밀리초 수준. |
-| 2026-11-24 23:17:00 | v1.6.55 - 👤 **전체 Cookie·라벨·저메모리**: 계정 추가 시 브라우저 Cookie 전체를 바로 붙여 재갱신 불필요, 중복·빈 입력 차단. 패널 카드 라벨 직접 수정(길이 제한). README 저메모리 가이드(3계정 RAM~85–105MB·유휴CPU<1%·요청~2ms; 256MB 가능(추산)·512MB+권장, 통계 축소/해제). @lianjiexu08-ui(PR #12/#13/#14) 감사. |
+| 2026-11-24 23:17:00 | v1.6.55 - 👤 **전체 Cookie·라벨·저메모리**: 계정 추가 시 브라우저 Cookie 전체를 바로 붙여 재갱신 불필요, 중복·빈 입력 차단. 패널 카드 라벨 직접 수정(길이 제한). README 저메모리 가이드(3계정 RAM~85–105MB·유휴CPU<1%·요청~2ms; 256MB 가능(추산)·512MB+권장, 통계 축소/해제). `@lianjiexu08-ui`(`PR #12`/#13/#14) 감사. |
 | 2026-11-24 22:02:00 | v1.6.54 - 🏷️ **웹 실제 모델명 표시 및 계정별 동기화**：구글 개편으로 API·패널에 gemini-auto, gemini-4-hydrogen, gemini-4-neon, gemini-4-carbon(구 4 Argon)을 직접 표시하며 웹 변경도 자동 반영합니다. 계정마다 최신 목록을 유지해 활성·키연결 계정의 합집합으로 보유 계정에만 라우팅합니다. 기존 별칭·과거명도 호환되며 4 Carbon 오표기 수정 및 300초 시간제한을 적용했습니다. |
 | 2026-11-24 20:30:00 | v1.6.53 - 🔑 **Google 11/20 변경 후 로그인 복구**: Google이 gemini.google.com의 OSID를 포함한 쿠키 전체를 요구하면서 __Secure-1PSID/1PSIDTS만으로는 로그인 페이지로 이동되는데, 구버전은 이를 로그인 성공으로 오인해 게스트로 동작했습니다(Auto 모델만, 나머지는 400). 이제 쿠키 전체를 받아 도메인별로 보내고, 로그인 페이지 이동은 만료로 보고하며 해결 방법을 안내합니다. 브라우저 확장을 1.4.0으로 올리거나 패널에 Cookie 전체를 붙여 넣으세요. GHCR 이미지에 arm64 추가 |
 | 2026-10-27 11:41:00 | v1.6.52 - 🎚️ **모델명으로 사고 수준 지정**: 모델명만 설정할 수 있는 클라이언트도 gemini-pro@think=high(none / low / medium / high)로 지정 가능. OpenAI chat·Responses·Anthropic 공통이며 접미사가 요청 본문의 사고 파라미터보다 우선 |
@@ -145,7 +140,7 @@
 - 쿠키 핫 업데이트 API, 컨테이너 재시작 불필요
 - API를 통한 계정 동적 추가/제거 지원
 - 건강 검사 기록, 웹 패널에 데이터 제공
-- **쿠키 로테이션 루프가 시작 시점부터 상주**: 이전에는 "시작할 때 토큰을 가져오지 못한" 경우에만 로테이션 루프가 올라왔기 때문에, 정상적으로 시작한 게이트웨이는 한 번도 로테이션하지 않고 쿠키가 몇 시간 만에 죽었습니다([issue #11](https://github.com/xwteam/gemini2api/issues/11)). 이제는 무조건 상주합니다
+- **쿠키 로테이션 루프가 시작 시점부터 상주**: 이전에는 "시작할 때 토큰을 가져오지 못한" 경우에만 로테이션 루프가 올라왔기 때문에, 정상적으로 시작한 게이트웨이는 한 번도 로테이션하지 않고 쿠키가 몇 시간 만에 죽었습니다(`issue #11`). 이제는 무조건 상주합니다
 - **두 가지 유지 방식을 자동으로 구분**: 브라우저 확장 프로그램이 쿠키를 보낸 계정은 자동으로 브라우저 유지로 바뀌고 서버는 로테이션하지 않습니다(양쪽이 각자 로테이션하면 서로 세션을 밀어냄). Google 세션이 로그인 페이지로 리디렉션된 계정은 `expired`로 보고되어 확장 프로그램이 바로 구할 수 있습니다
 - **HTTP 200 안의 거부 블록 인식**: Gemini는 때때로 200 응답 본문에 거부 블록(속도 제한 / 세션 만료 / 컨텍스트 초과 / CAPTCHA)을 담아 보냅니다. 예전에는 이런 요청이 "빈 응답"으로 나타나고 자가 복구도 전혀 작동하지 않았지만, 이제는 명확한 오류로 변환되어 쿨다운 + 계정 전환 재시도를 거칩니다. `BARD_ERROR_CODES`로 개별 코드에 의미를 지정할 수 있습니다
 - **멀티턴 `conversation_id`는 같은 계정에서 이어감**: `/v1/chat/completions`에서 `conversation_id`를 붙인 대화는 이후 턴이 직전 턴을 처리한 계정에 고정되고, 완전한 이어가기 메타데이터(`[cid, rid, rcid]`)를 실어 업스트림 Gemini의 같은 대화를 이어 갑니다(최신 사용자 메시지만 전송). 이전에는 저장한 이어가기 파라미터 형식이 잘못되었고 계정도 기록하지 않아 실제로는 매 턴 새 대화가 열렸습니다. 스트리밍 요청도 클라이언트가 `conversation_id`를 직접 붙이면 똑같이 이어 갑니다. 그 계정을 쓸 수 없거나(만료 / 삭제 / 액세스 키의 바인딩 계정 밖 / 포화) 저장된 메타데이터를 쓸 수 없거나 직전 턴을 타사 폴백이 답했거나 새 턴이 사용자 메시지 한 개가 아닌 경우(예: 도구 결과를 담고 있음)에는 전체 기록을 다시 보내 새 대화를 시작합니다 —— 마지막 한 문장만 보내 조용히 컨텍스트를 잃는 일은 없습니다. Gem 모델에서는 Gem에 바인딩된 계정이 우선합니다
@@ -164,8 +159,7 @@
 
 - 简体中文 / 繁體中文 / English / 日本語 / 한국어 / Tiếng Việt 6개 언어를 지원하는 시각화 관리 인터페이스(오른쪽 위에서 전환, 로그인 페이지도 연동), API Key 로그인 인증
 - 우측 상단 제어 바: 언어 전환, 테마 전환, 서비스 재시작, 로그아웃
-- 대시보드: 실시간 가동 시간 카운터, QR 코드 카드(이미지 확대 지원), 시스템 정보(버전/Python/OS/메모리/CPU/PID/실행 모드), 구성 관리(로테이션 전략/동시성 제한), 계정 상태 개요, 사용 가능한 모델 목록
-- **핫 업데이트 리소스**: `api/` 디렉토리 볼륨 마운트, QR 코드 이미지 및 텍스트 구성 수정 후 페이지 새로고침만으로 적용, 컨테이너 재빌드 불필요
+- 대시보드: 실시간 가동 시간 카운터, 시스템 정보(버전/Python/OS/메모리/CPU/PID/실행 모드), 구성 관리(로테이션 전략/동시성 제한), 계정 상태 개요, 사용 가능한 모델 목록
 - 계정 관리: 계정 추가(전체 Cookie 헤더를 바로 붙여넣기 가능)/삭제, 라벨 온라인 편집, 개별 쿠키 업데이트, 건강 검사
 - **설정 페이지**: 런타임 구성 시각화 관리(성능, 속도 제한, 건강 검사, 계정 관리 등), 수정 즉시 적용 및 런타임에 전파
 - **모델 매핑**: 요청의 모델 이름을 실제 사용 모델로 매핑(예: gpt-4o → gemini-2.5-pro)
@@ -228,7 +222,7 @@
 
 > [!IMPORTANT]
 > **Google의 2026-11-20 변경 이후로는 아래 두 값만으로는 부족합니다.** `__Secure-1PSID` / `__Secure-1PSIDTS`만으로 Gemini를 열면 Google 로그인 페이지로 리디렉션되어 로그아웃된 게스트로 동작합니다(모델은 Auto 하나뿐이고 다른 모델은 모두 오류). 이제 브라우저의 **Google 쿠키 전체**가 필요하며, 여기에는 `gemini.google.com` 자체의 `OSID` / `__Secure-OSID`도 포함됩니다. 이 두 값만 있는 계정은 인증 실패(상태 `expired`)로 처리되며, 오류 메시지는 "Google now requires the full cookie set (including the OSID cookie of gemini.google.com) … / 谷歌要求完整 Cookie（含 gemini.google.com 的 OSID）…" 입니다.
-> - **권장**: 브라우저 확장 프로그램 [**gemini2api-plugin**](https://github.com/xwteam/gemini2api-plugin) **1.4.0 이상**을 설치하면 전체 쿠키(`OSID` 포함)를 자동으로 보냅니다. 1.3.x 이하는 이 두 값만 보내므로 업그레이드하세요.
+> - **권장**: 브라우저 확장 프로그램 **gemini2api-plugin** **1.4.0 이상**을 설치하면 전체 쿠키(`OSID` 포함)를 자동으로 보냅니다. 1.3.x 이하는 이 두 값만 보내므로 업그레이드하세요.
 > - **수동**: 패널의 "계정 관리" → "계정 추가" 또는 "Cookie 갱신"에 **전체 Cookie 헤더**를 바로 붙여넣으세요(계정 추가 시 전체 헤더를 붙여넣으면 아래 두 값은 비워 두어도 됩니다): 개발자 도구 → **Network**(네트워크) → `gemini.google.com`으로 가는 요청 하나 선택 → Request Headers의 `Cookie`를 통째로 복사.(`.env` / `accounts.json`으로 처음 기동할 때는 아래 단계대로 두 값을 입력한 뒤 "Cookie 갱신"에서 전체 헤더를 붙여넣을 수도 있으며, 계정 라벨도 패널에서 온라인으로 편집할 수 있습니다.)
 > - 전체 쿠키는 해당 계정의 `data/cookies/<hash>.json`에만 저장되고, `.env` / `accounts.json`에는 예전처럼 이 두 값만 있습니다. 각 요청은 쿠키의 실제 도메인에 맞춰 보냅니다(`OSID`는 gemini.google.com에만 전송).
 
@@ -299,7 +293,7 @@ gemini2api는 기본적으로 `REFRESH_INTERVAL`(기본 30분, 하한 10분)마�
 같은 Google 세션은 **한쪽만 로테이션할 수 있습니다**. 브라우저와 서버가 각자 RotateCookies를 호출하면, 나중에 호출한 쪽은 상대가 이미 바꿔 버린 예전 `__Secure-1PSIDTS`로 갱신하려다 401을 받고 세션 전체가 로그아웃됩니다("자주 끊기고 다시 로그인해야 함"으로 나타남). 그래서 계정마다 두 방식 중 하나만 씁니다.
 
 - **서버 측 로테이션**(기본): 이 서비스가 `REFRESH_INTERVAL`마다 RotateCookies를 호출합니다. 새로 추가한 계정, 패널의 "Cookie 갱신", 스크립트 / curl로 제출한 쿠키는 모두 이 방식입니다.
-- **브라우저 유지**: 함께 제공되는 브라우저 확장 프로그램 [**gemini2api-plugin**](https://github.com/xwteam/gemini2api-plugin)을 로컬 브라우저(주거용 IP)에 설치하면, 브라우저가 세션을 유지하고 확장 프로그램이 새 쿠키를 이 서비스로 보냅니다. **확장 프로그램이 쿠키 전송에 성공한 계정은 자동으로 브라우저 유지로 바뀌고, 서버는 더 이상 이 계정을 로테이션하지 않습니다**(요청 헤더 `X-Gemini2API-Keepalive`로 식별하며, 이 헤더를 보내지 않는 구버전 확장 프로그램은 요청에 붙는 `Origin: chrome-extension://…`로 식별). 확장 프로그램은 **1.4.0 이상**이어야 합니다: 전체 쿠키(`gemini.google.com`의 `OSID` 포함)를 보냅니다. 1.3.x 이하는 `__Secure-1PSID` / `__Secure-1PSIDTS`만 보내며, Google의 2026-11-20 변경 이후 그런 계정은 게스트로만 동작해 인증 실패로 처리됩니다.
+- **브라우저 유지**: 함께 제공되는 브라우저 확장 프로그램 **gemini2api-plugin**을 로컬 브라우저(주거용 IP)에 설치하면, 브라우저가 세션을 유지하고 확장 프로그램이 새 쿠키를 이 서비스로 보냅니다. **확장 프로그램이 쿠키 전송에 성공한 계정은 자동으로 브라우저 유지로 바뀌고, 서버는 더 이상 이 계정을 로테이션하지 않습니다**(요청 헤더 `X-Gemini2API-Keepalive`로 식별하며, 이 헤더를 보내지 않는 구버전 확장 프로그램은 요청에 붙는 `Origin: chrome-extension://…`로 식별). 확장 프로그램은 **1.4.0 이상**이어야 합니다: 전체 쿠키(`gemini.google.com`의 `OSID` 포함)를 보냅니다. 1.3.x 이하는 `__Secure-1PSID` / `__Secure-1PSIDTS`만 보내며, Google의 2026-11-20 변경 이후 그런 계정은 게스트로만 동작해 인증 실패로 처리됩니다.
 
 참고:
 
@@ -636,15 +630,13 @@ curl -X POST http://localhost:5918/admin/access-keys/3/reset-usage \
 - [x] 대화 컨텍스트 지속성
 - [ ] 이미지/파일 업로드 지원
 - [x] Gemini 웹 측 누적 세션 자동 정리(기본 비활성화, 활성화 시 화이트리스트 방식으로 본 서비스가 직접 생성한 세션만 정리하고 고정 세션은 보존하며 사용자가 수동 생성한 세션은 건드리지 않음)
-- [x] [issues #2](https://github.com/xwteam/gemini2api/issues/2) 사용자 지정 Gemini Gem 지원(패널 목록/생성/수정/삭제 + 모델 이름으로 노출)
-- [x] [issues #6](https://github.com/xwteam/gemini2api/issues/6) [#7](https://github.com/xwteam/gemini2api/issues/7) 네이티브 Gemini 확장 사고 지원(`reasoning_effort`로 활성화, 사고가 프레임 단위로 스트리밍되어 답변보다 먼저 표시 + 모델 테스트 패널 "사고" 토글 + 원클릭 끄기, 일반 채팅에 영향 없음)
+- [x] `issues #2` 사용자 지정 Gemini Gem 지원(패널 목록/생성/수정/삭제 + 모델 이름으로 노출)
+- [x] `issues #6` `#7` 네이티브 Gemini 확장 사고 지원(`reasoning_effort`로 활성화, 사고가 프레임 단위로 스트리밍되어 답변보다 먼저 표시 + 모델 테스트 패널 "사고" 토글 + 원클릭 끄기, 일반 채팅에 영향 없음)
 - [x] API 관리 페이지 Gemini 폴백 토글(즉시 온/오프 및 영구 저장, .env 수정·재시작 불필요)
 
 ---
 
-## ☕ 후원 & 기여
-
-도움이 되셨나요? 작성자에게 커피를 사주거나 WeChat 그룹에 가입하여 지원을 받으세요. 자세한 내용은 [SPONSORS.md](SPONSORS.md)를 참조하세요.
+## 기여
 
 PR과 Issue를 환영합니다.
 
@@ -657,32 +649,20 @@ PR과 Issue를 환영합니다.
 
 ## 🙏 감사의 말
 
-<div align="center">
-<table>
-  <tr>
-    <td align="center"><a href="https://github.com/lianjiexu08-ui"><img src="https://github.com/lianjiexu08-ui.png?size=128" width="64" height="64" alt="lianjiexu08-ui"><br><sub><b>@lianjiexu08-ui</b></sub></a><br><sub><a href="https://github.com/xwteam/gemini2api/pull/12">PR #12–14</a></sub></td>
-    <td align="center"><a href="https://github.com/Cznorth"><img src="https://github.com/Cznorth.png?size=128" width="64" height="64" alt="Cznorth"><br><sub><b>@Cznorth</b></sub></a><br><sub><a href="https://github.com/xwteam/gemini2api/pull/16">PR #16</a></sub></td>
-    <td align="center"><a href="https://github.com/itachi114514"><img src="https://github.com/itachi114514.png?size=128" width="64" height="64" alt="itachi114514"><br><sub><b>@itachi114514</b></sub></a><br><sub><a href="https://github.com/xwteam/gemini2api/pull/17">PR #17</a></sub></td>
-    <td align="center"><a href="https://github.com/mkbyme"><img src="https://github.com/mkbyme.png?size=128" width="64" height="64" alt="mkbyme"><br><sub><b>@mkbyme</b></sub></a><br><sub><a href="https://github.com/xwteam/gemini2api/pull/18">PR #18</a></sub></td>
-    <td align="center"><a href="https://github.com/Gentle-Lijie"><img src="https://github.com/Gentle-Lijie.png?size=128" width="64" height="64" alt="Gentle-Lijie"><br><sub><b>@Gentle-Lijie</b></sub></a><br><sub><a href="https://github.com/xwteam/gemini2api/pull/19">issue #23 / PR #19–24</a></sub></td>
-  </tr>
-</table>
-</div>
-
 <details>
 <summary><b>클릭하여 감사의 말 자세히 보기</b></summary>
 
-[Issues](https://github.com/xwteam/gemini2api/issues)에서 버그 재현, 로그, 호환성 피드백, 기능 제안을 제출해 주신 모든 사용자에게 감사드립니다. 이러한 피드백이 Cookie 유지, 다중 계정 순환, 모델 선택, 다국어 지원, Web 패널 등 핵심 기능의 발전을 직접적으로 이끌었습니다.
+Issues에서 버그 재현, 로그, 호환성 피드백, 기능 제안을 제출해 주신 모든 사용자에게 감사드립니다. 이러한 피드백이 Cookie 유지, 다중 계정 순환, 모델 선택, 다국어 지원, Web 패널 등 핵심 기능의 발전을 직접적으로 이끌었습니다.
 
-[@Cznorth](https://github.com/Cznorth) 님께 특별히 감사드립니다. [PR #16](https://github.com/xwteam/gemini2api/pull/16)에서 Google의 2026-11-20 변경 이후 로그인 페이지에도 `SNlM0e`가 들어 있어, 서비스가 이를 유효한 세션으로 오인하고 실제로는 로그인하지 않은 게스트로 동작하고 있었다는 점을 가장 먼저 짚어 주셨습니다. 이 판정은 [v1.6.53](https://github.com/xwteam/gemini2api/releases/tag/v1.6.53)에 반영했고, 같은 버전에서 전체 쿠키 로그인과 브라우저 확장 1.4.0도 추가했습니다.
+`@Cznorth` 님께 특별히 감사드립니다. `PR #16`에서 Google의 2026-11-20 변경 이후 로그인 페이지에도 `SNlM0e`가 들어 있어, 서비스가 이를 유효한 세션으로 오인하고 실제로는 로그인하지 않은 게스트로 동작하고 있었다는 점을 가장 먼저 짚어 주셨습니다. 이 판정은 v1.6.53에 반영했고, 같은 버전에서 전체 쿠키 로그인과 브라우저 확장 1.4.0도 추가했습니다.
 
-또한 [@lianjiexu08-ui](https://github.com/lianjiexu08-ui) 님의 [PR #12](https://github.com/xwteam/gemini2api/pull/12), [#13](https://github.com/xwteam/gemini2api/pull/13), [#14](https://github.com/xwteam/gemini2api/pull/14)에도 감사드립니다. #12에서는 패널로 추가한 계정이 컨테이너 재빌드 후 사라지는 문제를 짚어 주셨고(v1.6.49부터 계정은 기본적으로 `data/`에 저장됩니다), #13의 온라인 라벨 편집과 #14의 계정 추가 시 전체 Cookie 헤더 붙여넣기 아이디어는 v1.6.55에 구현했습니다.
+또한 `@lianjiexu08-ui` 님의 `PR #12`, `#13`, `#14`에도 감사드립니다. `#12`에서는 패널로 추가한 계정이 컨테이너 재빌드 후 사라지는 문제를 짚어 주셨고(v1.6.49부터 계정은 기본적으로 `data/`에 저장됩니다), `#13`의 온라인 라벨 편집과 `#14`의 계정 추가 시 전체 Cookie 헤더 붙여넣기 아이디어는 v1.6.55에 구현했습니다.
 
-아울러 [@itachi114514](https://github.com/itachi114514) 님의 [PR #17](https://github.com/xwteam/gemini2api/pull/17)에도 감사드립니다. 관리 키(`ADMIN_API_KEY`)를 별도로 설정했을 때 모델 테스트 페이지에서 401이 반환되는 문제를 수정해 주셨습니다. 이 커밋은 그대로 병합되어 [v1.6.58](https://github.com/xwteam/gemini2api/releases/tag/v1.6.58)으로 릴리스되었습니다.
+아울러 `@itachi114514` 님의 `PR #17`에도 감사드립니다. 관리 키(`ADMIN_API_KEY`)를 별도로 설정했을 때 모델 테스트 페이지에서 401이 반환되는 문제를 수정해 주셨습니다. 이 커밋은 그대로 병합되어 v1.6.58으로 릴리스되었습니다.
 
-또한 [@mkbyme](https://github.com/mkbyme) 님이 [PR #18](https://github.com/xwteam/gemini2api/pull/18)에서 베트남어(Tiếng Việt) 번역을 제공해 주셨습니다. 관리 패널의 베트남어 UI는 이 번역을 바탕으로 프로젝트의 기존 다국어 구조에 맞게 다시 작성해 [v1.6.59](https://github.com/xwteam/gemini2api/releases/tag/v1.6.59)에 포함했습니다. 같은 PR에서 pip-audit로 짚어 주신 의존성 취약점은 v1.6.58 보안 업데이트로 이어졌습니다.
+또한 `@mkbyme` 님이 `PR #18`에서 베트남어(Tiếng Việt) 번역을 제공해 주셨습니다. 관리 패널의 베트남어 UI는 이 번역을 바탕으로 프로젝트의 기존 다국어 구조에 맞게 다시 작성해 v1.6.59에 포함했습니다. 같은 PR에서 pip-audit로 짚어 주신 의존성 취약점은 v1.6.58 보안 업데이트로 이어졌습니다.
 
-또한 [@Gentle-Lijie](https://github.com/Gentle-Lijie) 님께도 감사드립니다. [issue #23](https://github.com/xwteam/gemini2api/issues/23)(자동 정리가 사용자의 웹 세션을 잘못 삭제하던 문제, [v1.6.60](https://github.com/xwteam/gemini2api/releases/tag/v1.6.60)에서 수정)을 제보해 주셨고, [PR #19](https://github.com/xwteam/gemini2api/pull/19)(병합됨), [#20](https://github.com/xwteam/gemini2api/pull/20)(병합됨), [#22](https://github.com/xwteam/gemini2api/pull/22)(거절 응답 샘플 채택), [#21](https://github.com/xwteam/gemini2api/pull/21), [#24](https://github.com/xwteam/gemini2api/pull/24)을 제출해 주셨습니다.
+또한 `@Gentle-Lijie` 님께도 감사드립니다. `issue #23`(자동 정리가 사용자의 웹 세션을 잘못 삭제하던 문제, v1.6.60에서 수정)을 제보해 주셨고, `PR #19`(병합됨), `#20`(병합됨), `#22`(거절 응답 샘플 채택), `#21`, `#24`을 제출해 주셨습니다.
 
 </details>
 

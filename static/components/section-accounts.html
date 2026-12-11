@@ -3,9 +3,14 @@
 <section id="accounts" class="section" aria-labelledby="accounts-title">
     <div class="section-header">
         <h2 id="accounts-title" data-i18n="accounts.title">账号管理</h2>
-        <button class="btn btn-primary" id="addAccountBtn">
-            <i class="fas fa-plus"></i> <span data-i18n="accounts.add">添加账号</span>
-        </button>
+        <div class="section-header-actions">
+            <button class="btn btn-outline" id="pluginImportBtn">
+                <i class="fas fa-puzzle-piece"></i> <span data-i18n="accounts.pluginImport">插件导入</span>
+            </button>
+            <button class="btn btn-primary" id="addAccountBtn">
+                <i class="fas fa-plus"></i> <span data-i18n="accounts.add">添加账号</span>
+            </button>
+        </div>
     </div>
 
     <!-- 模型熔断横幅（谷歌某个模型族故障中时显示，见 app.js 的 _modelBreakerBanner） -->
@@ -35,21 +40,74 @@
             <div class="form-group">
                 <label for="add-cookie-header" data-i18n="accounts.fullCookieLabel">整段 Cookie（推荐）</label>
                 <textarea id="add-cookie-header" class="form-control" rows="4" spellcheck="false" autocomplete="off" data-i18n-placeholder="accounts.fullCookiePlaceholder" placeholder="SID=…; HSID=…; OSID=…; __Secure-1PSID=…; __Secure-1PSIDTS=…"></textarea>
-                <span class="form-hint" data-i18n="accounts.fullCookieHint">谷歌现在需要整段 Cookie（含 gemini.google.com 的 OSID），只填下面两项会被当成未登录访客。在浏览器打开 gemini.google.com → 开发者工具 → 网络 → 任选一个发往 gemini.google.com 的请求，把请求头里整段 Cookie 复制到这里；或用浏览器插件 1.4.0 及以上自动同步。</span>
+                <span class="form-hint" data-i18n="accounts.fullCookieHint">谷歌现在需要整段 Cookie（含 gemini.google.com 的 OSID），只填 PSID / PSIDTS 两项会被当成未登录访客。在浏览器打开 gemini.google.com → 开发者工具 → 网络 → 任选一个发往 gemini.google.com 的请求，把请求头里整段 Cookie 复制到这里；或用浏览器插件 1.4.0 及以上自动同步。</span>
             </div>
             <div class="form-group">
-                <label for="add-psid">__Secure-1PSID</label>
-                <input type="text" id="add-psid" class="form-control" data-i18n-placeholder="accounts.psidPlaceholder" placeholder="输入 __Secure-1PSID">
-            </div>
-            <div class="form-group">
-                <label for="add-psidts">__Secure-1PSIDTS</label>
-                <input type="text" id="add-psidts" class="form-control" data-i18n-placeholder="accounts.psidtsPlaceholder" placeholder="输入 __Secure-1PSIDTS">
-                <span class="form-hint" data-i18n="accounts.singleValueHint">粘贴了整段 Cookie 时这两项留空即可（从整段里读取）；只填这两项是旧用法。</span>
+                <label for="add-proxy" data-i18n="accounts.proxyLabel">代理出口（可选）</label>
+                <input type="text" id="add-proxy" class="form-control" autocomplete="off" spellcheck="false"
+                       data-i18n-placeholder="accounts.proxyPlaceholder"
+                       placeholder="http://user:pass@host:port / socks5://... / host:port:user:pass">
+                <span class="form-hint" data-i18n="accounts.proxyHint">支持 HTTP / HTTPS / SOCKS4 / SOCKS5 / SOCKS5H；可粘贴 host:port、user:pass@host:port、host:port:user:pass 等常见格式。留空使用服务器默认出口。</span>
             </div>
         </div>
         <div class="modal-footer">
             <button class="btn btn-secondary modal-cancel" data-i18n="confirm.cancel">取消</button>
             <button class="btn btn-primary" id="confirmAddAccount" data-i18n="accounts.confirmAdd">确认添加</button>
+        </div>
+    </div>
+</div>
+
+<!-- Plugin Import Modal -->
+<div id="pluginImportModal" class="modal" role="dialog" aria-modal="true" aria-labelledby="pluginImportTitle">
+    <div class="modal-content">
+        <div class="modal-header">
+            <h3 id="pluginImportTitle" data-i18n="accounts.pluginImportTitle">通过浏览器插件导入账号</h3>
+            <button class="modal-close" aria-label="Close">
+                <i class="fas fa-times"></i>
+            </button>
+        </div>
+        <div class="modal-body">
+            <p class="form-hint" data-i18n="accounts.pluginImportIntro">支持 Chrome / Edge / Chromium 内核的指纹浏览器，普通窗口、无痕窗口都可以。插件只在你的浏览器本地读取 Gemini Cookie，确认后推送到当前面板；服务器不会主动读取浏览器 Cookie。</p>
+            <div class="form-group">
+                <label for="plugin-import-proxy" data-i18n="accounts.pluginProxyLabel">代理出口（可选）</label>
+                <input type="text" id="plugin-import-proxy" class="form-control" autocomplete="off" spellcheck="false"
+                       data-i18n-placeholder="accounts.proxyPlaceholder"
+                       placeholder="http://user:pass@host:port / socks5://... / host:port:user:pass">
+                <span class="form-hint" data-i18n="accounts.pluginProxyHint">支持 HTTP / HTTPS / SOCKS4 / SOCKS5 / SOCKS5H 及常见 host:port 格式。导入请求由浏览器发出，自动走浏览器当前代理；这里留空时，账号后续的 Gemini 请求使用服务器默认出口。</span>
+            </div>
+            <ol class="plugin-steps">
+                <li data-i18n="accounts.pluginStepDownload">下载并解压插件，在扩展管理页开启开发者模式，选择「加载已解压的扩展程序」。如需在无痕窗口使用，再开启「允许在无痕模式下运行」。</li>
+                <li data-i18n="accounts.pluginStepLogin">在目标浏览器窗口（普通窗口、无痕窗口或指纹浏览器环境）打开 Gemini 并登录，确认能正常对话。</li>
+                <li data-i18n="accounts.pluginStepConfig">打开插件设置，确认服务器地址和管理密钥已填入；安装后首次打开本面板会自动填入。</li>
+                <li data-i18n="accounts.pluginStepPush">回到本面板点击「一键导入」；如果没有自动读取，再点击「打开插件」，在侧栏点击「读取 Cookie」或「立即推送」完成导入。</li>
+            </ol>
+            <div class="plugin-actions">
+                <button type="button" class="btn btn-primary" id="importNowBtn">
+                    <i class="fas fa-bolt"></i> <span data-i18n="accounts.pluginImportNow">一键导入</span>
+                </button>
+                <button type="button" class="btn btn-outline" id="downloadPluginBtn">
+                    <i class="fas fa-download"></i> <span data-i18n="accounts.pluginDownload">下载插件 ZIP</span>
+                </button>
+                <button type="button" class="btn btn-outline" id="copyPanelUrlBtn">
+                    <i class="fas fa-copy"></i> <span data-i18n="accounts.copyPanelUrl">复制面板地址</span>
+                </button>
+                <button type="button" class="btn btn-outline" id="copyAdminKeyBtn">
+                    <i class="fas fa-key"></i> <span data-i18n="accounts.copyAdminKey">复制管理密钥</span>
+                </button>
+                <a class="btn btn-outline" href="https://gemini.google.com/app" target="_blank" rel="noopener">
+                    <i class="fas fa-external-link-alt"></i> <span data-i18n="accounts.openGemini">打开 Gemini</span>
+                </a>
+                <button type="button" class="btn btn-outline" id="openPluginBtn">
+                    <i class="fas fa-puzzle-piece"></i> <span data-i18n="accounts.openPlugin">打开插件</span>
+                </button>
+            </div>
+            <div id="pluginBridgeStatus" class="plugin-bridge-status" role="status"></div>
+            <div id="pluginImportStatus" class="plugin-bridge-status" role="status"></div>
+            <p class="form-hint" data-i18n="accounts.pluginKeyHint">管理密钥只复制到剪贴板，不会显示在页面上。</p>
+            <p class="form-hint" data-i18n="accounts.pluginPermissionHint">插件会注入一个仅用于检测面板的小脚本；在非面板页面会立即退出。</p>
+        </div>
+        <div class="modal-footer">
+            <button class="btn btn-secondary modal-cancel" data-i18n="common.close">关闭</button>
         </div>
     </div>
 </div>

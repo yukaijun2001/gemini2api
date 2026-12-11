@@ -125,6 +125,8 @@ async def lifespan(app: FastAPI):
         version_task = asyncio.create_task(version_sync_loop())
         logger.info("Chrome version sync task started")
 
+    model_probe_task = asyncio.create_task(account_pool.model_probe_loop())
+
     # 用量统计 store 始终实例化（即使 usage_stats_enabled=False 或运行时再开启），
     # 这样 /admin/usage-stats/* 端点恒有可读对象，不会因 app.state 缺失而 500（修复 #30/#14）。
     # 仅快照后台循环受开关控制：关闭时不落新快照，端点返回已加载/空数据。
@@ -140,6 +142,11 @@ async def lifespan(app: FastAPI):
     yield
 
     logger.info("Shutting down...")
+    model_probe_task.cancel()
+    try:
+        await model_probe_task
+    except asyncio.CancelledError:
+        pass
     log_flush_task.cancel()
     try:
         await log_flush_task
@@ -568,9 +575,6 @@ async def root_page():
     return await index_page()
 
 
-API_DIR = Path(__file__).parent.parent / "api"
-
-
 class RevalidatingStaticFiles(StaticFiles):
     """给面板的 JS/CSS/HTML 加 ``Cache-Control: no-cache``。
 
@@ -593,7 +597,6 @@ class RevalidatingStaticFiles(StaticFiles):
         return response
 
 
-app.mount("/api-assets", StaticFiles(directory=str(API_DIR)), name="api-assets")
 app.mount("/", RevalidatingStaticFiles(directory=str(STATIC_DIR), html=True), name="static")
 
 

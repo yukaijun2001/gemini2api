@@ -38,13 +38,6 @@ http://服务器IP:5918
 - **运行模式**：Docker 或直接运行
 - **运行时间**：服务启动以来的运行时长
 
-#### 二维码卡片
-
-显示二维码图片和文字配置，支持：
-- 点击图片放大查看
-- 从 `api/` 目录动态加载配置
-- 修改无需重建容器
-
 #### 账号状态总览
 
 显示账号池的实时状态：
@@ -73,8 +66,8 @@ http://服务器IP:5918
 #### 添加账号
 
 点击"添加账号"按钮，填入以下信息：
-- **PSID**：`__Secure-1PSID` Cookie 值
-- **PSIDTS**：`__Secure-1PSIDTS` Cookie 值
+- **整段 Cookie（推荐）**：从 `gemini.google.com` 请求头复制的完整 `Cookie`，需包含 `__Secure-1PSID` / `__Secure-1PSIDTS` / `OSID` 等
+- **代理出口（可选）**：该账号访问 Gemini 时使用的 HTTP / HTTPS / SOCKS4 / SOCKS5 / SOCKS5H 代理。支持 `host:port`、`user:pass@host:port`、`host:port:user:pass`、IPv6 等常见格式；留空使用服务器默认出口。面板只显示 `user:***@host:port`，不会明文回显密码
 - **标签**：账号描述（可选）
 
 #### 更新 Cookie
@@ -116,35 +109,9 @@ http://服务器IP:5918
 - Cookie 轮换成功率
 - 历史趋势图表
 
-### API Key 管理
-
-集中管理第三方大模型 API Key：
-- **OpenAI**：支持 GPT-4、GPT-4o 等模型
-- **Anthropic**：支持 Claude 系列模型
-- **Google Gemini**：支持 Gemini API Key
-- **OpenRouter**：支持 OpenRouter 平台的模型
-- **自定义**：支持其他兼容 OpenAI 格式的 API
-
-#### 添加 API Key
-
-1. 点击"添加 Key"按钮
-2. 选择 Provider（OpenAI、Anthropic 等）
-3. 输入 API Key
-4. 选择模型
-5. 点击保存
-
-#### 导入导出
-
-- **导出**：导出所有 API Key（默认脱敏，可加 `?reveal=true` 取明文）
-- **导入**：批量导入 API Key（JSON 格式）
-
-#### 启用/禁用
-
-点击 Key 行的开关按钮，可快速启用或禁用该 Key。
-
 ### 访问密钥
 
-签发可分发给不同人的入站访问密钥。与上面的「API Key 管理」无关——那管的是第三方**出站** Key，这里管的是「谁能调用本服务」。
+签发可分发给不同人的入站访问密钥。这里管的是「谁能调用本服务」；第三方出站 Key 通过管理 API 配置。
 
 #### 签发密钥
 
@@ -793,4 +760,3 @@ print(message.content[0].text)
 - 查看 [DEPLOY.md](./DEPLOY.md) 了解部署方法
 - 查看 [API.md](./API.md) 了解 API 文档
 - 查看 [README.md](../../README.md) 了解项目概况
-- 提交 Issue：[GitHub Issues](https://github.com/xwteam/gemini2api/issues)

@@ -870,12 +870,14 @@ Add a new account.
 | `label` | string | ❌ | Account label; defaults to the account id when empty. If given, it must be 1–64 characters with no control characters (otherwise 400 `invalid_request_error`) |
 | `cookies` | array | ❌ | Full cookie set (`BrowserCookie` array, same format as `PUT /admin/accounts/{id}/cookies`) |
 | `cookie_header` | string | ❌ | Whole `Cookie:` request header sent to `gemini.google.com` (what the panel's "Add Account" pastes) |
+| `proxy` | string | ❌ | Per-account egress proxy for Gemini requests. Supports HTTP / HTTPS / SOCKS4 / SOCKS5 / SOCKS5H and common forms such as `host:port`, `user:pass@host:port`, `host:port:user:pass`, and IPv6; leave empty for the server default. Invalid values return 400 `invalid_request_error` |
 
 **Full cookie set (from v1.6.55):**
 - `cookies` and `cookie_header` are **mutually exclusive** (same semantics as `PUT /admin/accounts/{id}/cookies`): when either is provided, it is treated as a full cookie set and loaded into the account's cookie jar (`data/cookies/<hash>.json`, while `accounts.json` still stores `psid` / `psidts`) **before** the new account's first initialization (first `GET /app`), with each cookie sent to its real domain.
 - When `cookies` or `cookie_header` is provided, `psid` / `psidts` may be omitted and are extracted from `.google.com`'s `__Secure-1PSID` / `__Secure-1PSIDTS` in the set; if `psid` / `psidts` are also supplied, they must match the set. Sending both `cookies` and `cookie_header`, a set missing `.google.com`'s `__Secure-1PSID`, a set with no usable google.com cookies, or a `psid` / `psidts` mismatch returns 400 (`"type": "invalid_cookies"`).
 - When neither is provided, `psid` is required (missing returns 400 `"type": "invalid_request_error"`), matching v1.6.54 behavior.
 - **Duplicate check**: if an existing account already has the same PSID, returns 409 (`"type": "duplicate_account"`) without creating an account.
+- **Proxy exit**: `proxy` applies only to that account's Gemini requests; credentials are stored with the account in `data/accounts.json`, while `GET /admin/status` / `GET /admin/accounts` only return a masked `user:***@host:port` value.
 - Cookie values never appear in error messages, responses, or logs (and 422 body-validation errors on `/admin/*` do not echo the request body).
 
 **Request example (whole Cookie header, recommended):**
@@ -1426,7 +1428,7 @@ curl -X POST http://localhost:5918/admin/restart \
 
 ### GET /admin/check-update
 
-Check whether a new version is available.
+Check whether a new version is available. The response contains only `current`, `latest`, and `has_update`.
 
 **Request:**
 ```bash
@@ -1436,7 +1438,7 @@ curl http://localhost:5918/admin/check-update \
 
 ### POST /admin/update
 
-Trigger an update to the latest version.
+Return the `./deploy.sh` update command to run from the project directory on the server. The endpoint does not run it.
 
 **Request:**
 ```bash

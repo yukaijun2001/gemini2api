@@ -427,7 +427,6 @@ services:
       - "5918:5918"
     volumes:
       - ./data:/app/data           # ログ・Cookie 保存
-      - ./api:/app/api             # 二次元コード設定
       - /etc/localtime:/etc/localtime:ro
     healthcheck:
       test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://localhost:5918/health"]
@@ -468,17 +467,10 @@ ls -la ./data/logs.json
 
 ## アップデート
 
-新しいバージョンに更新する場合：
+本リポジトリのソースからデプロイした場合は、サーバー上のプロジェクトディレクトリで次を実行します：
 
 ```bash
-# リポジトリを更新
-git pull origin main
-
-# イメージを再構築
-docker compose build --no-cache
-
-# サービスを再起動
-docker compose up -d
+./deploy.sh
 ```
 
 ## 停止・削除
