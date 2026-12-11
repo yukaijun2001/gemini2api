@@ -4,6 +4,31 @@
 
 ---
 
+## [1.6.62] - 2026-12-11
+
+### Fixed
+
+- 🔁 **生成通道切到网页端同款 `processSession`（WebChannel）**：此前网关走的是旧的
+  `BardChatUi/.../StreamGenerate` + 81 槽 `f.req`，与 gemini.google.com 当前页面不是同一套协议，
+  同样的输入在网页端正常、经网关却可能拿到空回答、串台回答或「我只是个语言模型」的固定失败套话。
+  现在按网页端的 99 槽 payload 构造 `req0___data__` / `req1___data__`：用户输入只进 `req1` 的
+  prompt 槽，不再拼 `Human:` 等额外字段；响应帧也按 WebChannel 的
+  `[[id, content]]` 结构解析。
+- 🧠 **思考档位 / 模型 mode 直接写进网页端模型头**：`x-goog-ext-525001261-bin` 现在携带账号层级、
+  模型 mode 与思考档位，避免旧接口下「选了高思考档却按默认档回答」。
+- 🩹 **固定失败套话的同账号重试**：网页端偶发返回「我只是个语言模型，无法提供这方面的帮助。」
+  这类随机反滥用套话；新通道会先在同一账号重试（默认 2 次，`PROCESS_SESSION_FAILURE_RETRIES`），
+  仍失败才交给账号池换号 / 兜底，不再把套话当答案直接回给客户端。
+- 🧵 **多轮上下文改由本服务完整重发**：`processSession` 使用网页端的 Temporary Chat 形态
+  （上游不保存会话、也不需要 BotGuard 令牌），继续只发最后一句会静默丢历史；OpenAI 路由在
+  该模式下不再续接上游会话，而是把完整历史作为本轮 prompt 发送。
+
+### Added
+
+- ⚙️ `GEMINI_PROCESS_SESSION`（默认 `1`）：`1` 走 `processSession`，`0` 回退旧
+  `StreamGenerate`（排障 / 兼容用）。
+- ⚙️ `PROCESS_SESSION_FAILURE_RETRIES`（默认 `2`）：固定失败套话的同账号重试次数。
+
 ## [1.6.61] - 2026-12-06
 
 ### Fixed

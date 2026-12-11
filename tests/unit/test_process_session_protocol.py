@@ -1,0 +1,157 @@
+"""processSession/WebChannel 协议层单测：JSPB 编码、99 槽 payload、帧解析。"""
+
+import base64
+import json
+
+from app.core import process_session as ps
+
+
+def _decode_jspb(data: bytes) -> dict:
+    """极简 protobuf 解码（仅测试用）：字段号 -> 值/字节。"""
+    out: dict[int, list] = {}
+    i = 0
+    while i < len(data):
+        key = 0
+        shift = 0
+        while True:
+            byte = data[i]
+            i += 1
+            key |= (byte & 0x7F) << shift
+            shift += 7
+            if not byte & 0x80:
+                break
+        field, wire = key >> 3, key & 7
+        if wire == 0:
+            value = 0
+            shift = 0
+            while True:
+                byte = data[i]
+                i += 1
+                value |= (byte & 0x7F) << shift
+                shift += 7
+                if not byte & 0x80:
+                    break
+        elif wire == 2:
+            length = 0
+            shift = 0
+            while True:
+                byte = data[i]
+                i += 1
+                length |= (byte & 0x7F) << shift
+                shift += 7
+                if not byte & 0x80:
+                    break
+            value = data[i:i + length]
+            i += length
+        else:  # pragma: no cover
+            raise AssertionError(f"unexpected wire type {wire}")
+        out.setdefault(field, []).append(value)
+    return out
+
+
+def test_encode_jspb_scalar_and_nested():
+    raw = ps.encode_jspb([1, None, "en", [4, 27, 28], [0], [1]])
+    fields = _decode_jspb(raw)
+    assert fields[1] == [1]
+    assert 2 not in fields  # None 省略
+    assert fields[3] == [b"en"]
+    assert fields[4] == [b"\x04\x1b\x1c"]  # packed
+    assert fields[5] == [b"\x00"]
+    assert fields[6] == [b"\x01"]  # 全 int 列表按 packed 编码
+
+
+def test_build_inner_temporary_chat_slots():
+    request = ps.ProcessSessionRequest(
+        prompt="1+1等于几？",
+        model_hash="797f3d0293f288ad",
+        model_mode=3,
+        thinking_level=2,
+    )
+    inner = ps.build_inner(request)
+    assert inner[0][0] == ""  # 正文槽为空，prompt 在 req1
+    assert inner[1] == ["en"]
+    assert len(inner[4]) == 32  # 随机盐
+    assert inner[7] == 1
+    assert inner[17] == [[0]]
+    assert inner[30] == [4, 27, 28, 16, 19, 12]
+    assert inner[41] == [2]
+    assert inner[45] == 1  # Temporary Chat
+    assert inner[59] == request.request_id
+    assert inner[79] == 3
+    assert inner[80] == 2
+    assert inner[98] == 1
+
+
+def _candidate_frame(text: str = "hello", token: str = "", cid: str = "c_x") -> list:
+    candidate = [
+        "rc_x",
+        [text],
+        None, None, None, None, None, None,
+        [1],
+    ]
+    payload = [None, [cid, "r_x"], None, None, [candidate]]
+    if token:
+        payload.extend([None] * (25 - len(payload)))
+        payload.append(token)
+    container = [0, ["r_x"], None, [None, None, None, payload]]
+    message = [None, ["1", None, None, None, None, None, [container]]]
+    return [[4, [message]]]
+
+
+def test_parse_frame_items_candidate_and_token():
+    events = ps.parse_frame_items(_candidate_frame("你好"))
+    candidate = [e for e in events if e.kind == "candidate"][0]
+    assert candidate.text == "你好"
+    assert candidate.conversation_id == "c_x"
+
+    events = ps.parse_frame_items(_candidate_frame("你好", token="AwAAAA"))
+    token = [e for e in events if e.kind == "token"][0]
+    assert token.token == "AwAAAA"
+    assert token.conversation_id == "c_x"
+
+
+def test_parse_frame_items_status_error():
+    frame = [[1, {"__sm__": {"status": [[[3, "Invalid JSON payload"]]]}}]]
+    try:
+        ps.parse_frame_items(frame)
+    except ps.ProcessSessionError as exc:
+        assert exc.status_code == 400
+        assert "Invalid JSON" in str(exc)
+    else:  # pragma: no cover
+        raise AssertionError("expected ProcessSessionError")
+
+
+def test_frame_reader_handles_split_and_utf8():
+    frames = [_candidate_frame("你好"), _candidate_frame("世界", token="AwAAAA")]
+    raw = b""
+    for frame in frames:
+        body = json.dumps(frame, ensure_ascii=False)
+        raw += str(len(body)).encode() + b"\n" + body.encode()
+    reader = ps.FrameReader()
+    out = []
+    # 故意在 UTF-8 多字节字符中间切开
+    for start in range(0, len(raw), 7):
+        out.extend(reader.feed(raw[start:start + 7]))
+    out.extend(reader.finish())
+    assert len(out) == 2
+    assert out[0][0][1][0][1][6][0][3][3][4][0][1] == ["你好"]
+
+
+def test_build_channel_headers_contains_required_lines():
+    request = ps.ProcessSessionRequest(
+        prompt="x", model_hash="hash", model_mode=3, thinking_level=1,
+        client_id="CLIENT", build_label="bl",
+    )
+    headers = ps.build_channel_headers(
+        request=request, api_key="key", server_token="server",
+        sapisid_hash="SAPISIDHASH 1_abc", elapsed_ms=10,
+    )
+    lines = headers.split("\r\n")
+    assert "X-Goog-Api-Key:key" in lines
+    assert "X-Server-Token:server" in lines
+    assert "X-WebChannel-Content-Type:application/json+protobuf" in lines
+    model_line = [l for l in lines if l.startswith("x-goog-ext-525001261-bin:")][0]
+    model = _decode_jspb(base64.b64decode(model_line.split(":", 1)[1]))
+    assert model[5] == [b"hash"]
+    assert model[8] == [1]  # Temporary Chat
+    assert model[17] == [b"CLIENT"]

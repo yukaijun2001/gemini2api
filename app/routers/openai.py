@@ -455,6 +455,10 @@ def _resume_target(conv, gem_account_id: str | None, messages_raw=None) -> tuple
 
     Gem 自带的账号绑定优先：Gem 钉的账号与会话记录的账号不一致时不续接（以 Gem 为准）。
     """
+    # processSession 走网页端 Temporary Chat：上游不保存会话，续接令牌不可用，
+    # 上下文由本服务按完整历史重发。继续只发最后一句会静默丢上下文。
+    if getattr(settings, "gemini_process_session", False):
+        return "", gem_account_id
     if conv is None:
         return "", gem_account_id
     meta = parse_conversation_metadata(getattr(conv, "gemini_conv_id", ""))

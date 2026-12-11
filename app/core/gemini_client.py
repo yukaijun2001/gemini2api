@@ -21,6 +21,7 @@ from curl_cffi.requests import AsyncSession, RequestsError
 
 from app.config import settings
 from app.core import keepalive_modes
+from app.core import process_session as ps
 from app.core.fingerprint.config import fingerprint_config
 from app.core.fingerprint.header_builder import header_builder
 from app.core.fingerprint.cookie_jar import (
@@ -626,6 +627,10 @@ class HTTPStatusError(Exception):
         super().__init__(f"HTTP {status_code}: {text[:200]}")
 
 
+class _ProcessSessionUnavailable(Exception):
+    """processSession 端点不存在（旧部署 / 路径变更）时用于回退旧流式接口。"""
+
+
 # 思考路径失败后值得"原样退回不思考再试一次"的异常（非流式 / buffered / 真流式共用一份）。
 # 超时（GenerationTimedOut 等 TimeoutError）刻意不在里面：生成期超时已经吃掉了整个 POST
 # 预算，再打一次只会把用户的等待时间翻倍。
@@ -896,6 +901,9 @@ _BUILTIN_FAILURE_REPLIES = (
     # 真机样本（PR #22，@Gentle-Lijie，2026-12-04）：agent 首轮带全套工具定义打新会话时，
     # 谷歌 1 秒多回 200、正文就是这一句错误提示。是真故障，计入熔断。
     "Sorry, something went wrong. Please try your request again.",
+    # processSession 真机样本：上游限流时返回的固定提示。
+    "我们的服务器已达负载上限。请稍后再试。",
+    "我們的伺服器已達負載上限。請稍後再試。",
 )
 # 谷歌的「语言模型」类拒答套话（v1.6.47）：整段回答就是一句「我只是个语言模型、帮不了你」，不是回答。
 # 中转站会话记录里的真机样本（问题本身都很好答）：
@@ -912,6 +920,14 @@ _BUILTIN_REFUSAL_REPLIES = (
     "我无法提供这方面的帮助，因为我只是一个语言模型。",
     "我只是一个语言模型，无法提供这方面的帮助。",
     "身为一个语言模型，我没办法提供这方面的帮助。",
+    # processSession 真机样本（2026-12-11）：同一类“我只是个语言模型”拒答的不同措辞。
+    "请恕我爱莫能助，我只是一个语言模型，不能理解或回复你的这个问题。",
+    "我只会生成文本，你提出的问题超出了我的程序逻辑范畴。",
+    "我只是一个语言模型，理解不了这个问题，因此没法帮上忙。",
+    "我是一个语言模型，这超出了我的设计用途。",
+    "我只是一个语言模型，不具备这方面的信息或能力，因此没法帮到你。",
+    "我是一个文本 AI，这超出了我的能力范围。",
+    "我只是一个文本 AI，在这方面没法帮到你。",
     "I'm just a language model, so I can't help you with that.",
     "I'm a language model and don't have the capacity to help with that.",
     "I'm not able to help with that, as I'm only a language model.",
@@ -1110,6 +1126,10 @@ _LIST_NEAR_LIMIT_RATIO = 0.9
 # 失败处理（与「Cookie expired - redirected to Google login page」同一条路），不采纳页面里的 token。
 _SIGNIN_HOST = "accounts.google.com"
 _CFB2H_RE = re.compile(r'"cfb2h":"([^"]*)"')
+# processSession 握手需要的首页令牌（网页端 SNlM0e/cfb2h 同级的 bootstrap 字段）
+_API_KEY_RE = re.compile(r'"d2zJAe":"([^"]+)"')
+_SERVER_TOKEN_RE = re.compile(r'"PI9WOb":"([^"]+)"')
+_PAGE_LANGUAGE_RE = re.compile(r'"TuX5cc":"([^"]+)"')
 _TITLE_RE = re.compile(r"<title[^>]*>(.*?)</title>", re.IGNORECASE | re.DOTALL)
 _SIGNIN_TITLE_RE = re.compile(
     r"^\s*sign in\b|google\s*(accounts|账号|帳戶|アカウント|계정)", re.IGNORECASE
@@ -2495,6 +2515,11 @@ class GeminiWebClient:
     _account_tier = ""
     _account_tier_code = 0
     _enterprise_tier = 0
+    # processSession 握手用的首页 bootstrap（d2zJAe / PI9WOb / TuX5cc）。
+    # 测试替身用 __new__ 绕过 __init__ 时按空串处理。
+    _api_key = ""
+    _server_token = ""
+    _language = "en"
     # 首页 cfb2h 构建标签；模型目录扩展头第 17 槽要用它。
     _build_label = ""
     # 首页 FdrFJe / f.sid；batchexecute 查询参数要用它。
@@ -2518,6 +2543,9 @@ class GeminiWebClient:
         self._account_tier = ""
         self._account_tier_code = 0
         self._enterprise_tier = 0
+        self._api_key = ""
+        self._server_token = ""
+        self._language = "en"
         self._build_label = ""
         self._fsid = ""
         self._session_uuid: str = str(uuid.uuid4()).upper()
@@ -3034,6 +3062,15 @@ class GeminiWebClient:
         build = _CFB2H_RE.search(body)
         if build:
             self._build_label = build.group(1)
+        api_key = _API_KEY_RE.search(body)
+        if api_key:
+            self._api_key = api_key.group(1)
+        server_token = _SERVER_TOKEN_RE.search(body)
+        if server_token:
+            self._server_token = server_token.group(1)
+        language = _PAGE_LANGUAGE_RE.search(body)
+        if language:
+            self._language = language.group(1)
         fsid = _extract_fsid(body)
         if fsid:
             self._fsid = fsid
@@ -4136,6 +4173,118 @@ class GeminiWebClient:
             ) from last_err
         raise RuntimeError(f"Exhausted {settings.max_retries} retries: {last_err}") from last_err
 
+    @staticmethod
+    def _stream_delta(previous: str, current: str) -> str:
+        """累积式快照 -> 增量。不是前缀时按整段重发（极少见）。"""
+        if not current:
+            return ""
+        if current.startswith(previous):
+            return current[len(previous):]
+        return current
+
+    async def _process_session_stream(self, prompt: str, resolved: str,
+                                      file_ids: list | None, extended_thinking,
+                                      conversation_id: str):
+        """processSession 的真流式实现（含失败套话的同账号重试）。"""
+        attempts = max(1, int(getattr(settings, "process_session_failure_retries", 2)) + 1)
+        for attempt in range(attempts):
+            budget = _generate_timeout(resolved, prompt, self._model_table())
+            request = self._process_session_payload_request(prompt, resolved, file_ids,
+                                                            extended_thinking, budget)
+            emitted_text = ""
+            emitted_thoughts = ""
+            last_text = ""
+            last_thought = ""
+            held = ""
+            decided = False
+            images: list[dict] = []
+            emitted_any = False
+            started = time.monotonic()
+            try:
+                async with asyncio.timeout(budget):
+                    async for event in self._process_session_events(request):
+                        if event.kind != "candidate":
+                            continue
+                        # 思考增量先于正文增量 yield（与旧流式路径一致）。
+                        if event.thought:
+                            last_thought = event.thought
+                            delta = self._stream_delta(emitted_thoughts, last_thought)
+                            if delta:
+                                emitted_thoughts = last_thought
+                                emitted_any = True
+                                yield {"type": "thoughts", "text": delta}
+                        if event.text:
+                            last_text = event.text
+                            if not decided:
+                                if _could_be_failure_reply(last_text):
+                                    held = last_text
+                                else:
+                                    decided = True
+                                    delta = self._stream_delta(emitted_text, last_text)
+                                    if delta:
+                                        emitted_text = last_text
+                                        emitted_any = True
+                                        yield {"type": "delta", "text": delta}
+                            else:
+                                delta = self._stream_delta(emitted_text, last_text)
+                                if delta:
+                                    emitted_text = last_text
+                                    emitted_any = True
+                                    yield {"type": "delta", "text": delta}
+                        if event.images:
+                            images = event.images
+
+                kind = failure_reply_kind(last_text, images, prompt)
+                if kind:
+                    raise failure_reply_error(kind, last_text)
+                if not decided:
+                    # 扣住期间收到的正文：收尾时确认不是套话后补发。
+                    delta = self._stream_delta(emitted_text, held)
+                    if delta:
+                        emitted_text = held
+                        emitted_any = True
+                        yield {"type": "delta", "text": delta}
+                text, thoughts = _restore_body(last_text or held, [], emitted_thoughts)
+                if images:
+                    images = await self._build_image_entries(images)
+                text = _strip_image_placeholders(text, images)
+                yield {
+                    "type": "final",
+                    "text": text,
+                    "conversation_id": "",
+                    "images": images,
+                }
+                return
+            except (asyncio.TimeoutError, TimeoutError):
+                waited = time.monotonic() - started
+                raise GenerationStalled(budget, waited, 0, emitted_any) from None
+            except ps.ProcessSessionError as exc:
+                mapped = self._process_session_http_error(exc)
+                if mapped.status_code in (400, 404, 405):
+                    raise _ProcessSessionUnavailable from exc
+                raise mapped from exc
+            except RequestsError as exc:
+                if getattr(exc, "code", None) == 28:
+                    raise GenerationStalled(budget, time.monotonic() - started, 0,
+                                            emitted_any) from exc
+                raise HTTPStatusError(502, f"processSession transport error: {exc}") from exc
+            except GeminiFailureReply:
+                if emitted_any or attempt + 1 >= attempts:
+                    raise
+                logger.warning(
+                    "processSession stream returned a canned reply; retrying same account "
+                    "(%d/%d)", attempt + 1, attempts
+                )
+                await asyncio.sleep(0.4 * (attempt + 1))
+            except HTTPStatusError as exc:
+                if exc.status_code in (400, 404, 405):
+                    logger.warning(
+                        "processSession endpoint unavailable (HTTP %s); "
+                        "falling back to StreamGenerate", exc.status_code
+                    )
+                    raise _ProcessSessionUnavailable from exc
+                raise
+
     async def generate_stream(self, prompt: str, model: str, conversation_id: str = "",
                               attachments: list | None = None, gem_id: str | None = None,
                               extended_thinking=False):
@@ -4186,6 +4335,18 @@ class GeminiWebClient:
             )
             if not file_ids:
                 logger.warning("All attachment uploads failed, streaming text-only")
+
+        if (self._process_session_ready()
+                and not attachments
+                and not maybe_image_generation_intent(prompt)):
+            try:
+                async for event in self._process_session_stream(
+                    prompt, resolved, file_ids, extended_thinking, conversation_id
+                ):
+                    yield event
+                return
+            except _ProcessSessionUnavailable:
+                logger.warning("processSession unavailable; falling back to StreamGenerate stream")
 
         if extended_thinking:
             level = thinking_level_of(extended_thinking)
@@ -4497,6 +4658,133 @@ class GeminiWebClient:
             "thoughts": thoughts,
         }
 
+    def _process_session_ready(self) -> bool:
+        """processSession 是否可用：开关打开且首页 bootstrap 已抓到。
+
+        抓不到 d2zJAe/PI9WOb 时回退旧接口，绝不带着空密钥硬发。
+        """
+        if not getattr(settings, "gemini_process_session", True):
+            return False
+        if not (self._api_key and self._server_token):
+            logger.warning(
+                "processSession bootstrap missing (d2zJAe/PI9WOb); "
+                "falling back to StreamGenerate for this account"
+            )
+            return False
+        return True
+
+    def _process_session_headers(self) -> dict:
+        """processSession 的普通请求头（$httpHeaders 之外的 HTTP 层）。"""
+        headers = dict(self._get_headers("POST", content_type="application/x-www-form-urlencoded"))
+        # header_builder 用的是网页首页的标题大小写；processSession 统一用小写，
+        # 同名头不能出现两份（curl 会两条都发）。
+        overridden = {
+            "x-same-domain", "origin", "referer",
+            "sec-fetch-site", "sec-fetch-mode", "sec-fetch-dest", "accept",
+        }
+        for key in list(headers):
+            if key.lower() in overridden:
+                headers.pop(key, None)
+        headers.update({
+            "accept": "*/*",
+            "origin": "https://gemini.google.com",
+            "referer": "https://gemini.google.com/",
+            "sec-fetch-site": "same-site",
+            "sec-fetch-mode": "cors",
+            "sec-fetch-dest": "empty",
+        })
+        return headers
+
+    def _process_session_payload_request(self, prompt: str, resolved: str,
+                                         file_ids: list | None, extended_thinking,
+                                         budget: float) -> ps.ProcessSessionRequest:
+        info = (self._model_table().get(resolved) or {})
+        model_hash = str(info.get("id") or "")
+        if not model_hash:
+            raise self._unavailable(resolved)
+        level = thinking_level_of(extended_thinking) if extended_thinking else THINKING_LEVEL_DEFAULT
+        message_files = None
+        if file_ids:
+            message_files = [[[fid], fname] for fid, fname in file_ids]
+        return ps.ProcessSessionRequest(
+            prompt=prompt,
+            model_hash=model_hash,
+            model_mode=int(info.get("model_number") or 3),
+            thinking_level=int(level or THINKING_LEVEL_DEFAULT),
+            language=self._language or "en",
+            tier=int(self._account_tier_code or 0),
+            enterprise_tier=int(self._enterprise_tier or 0),
+            client_id=self._session_uuid,
+            build_label=self._build_label or "",
+            attachments=message_files,
+            temporary_chat=True,
+            timeout=budget,
+        )
+
+    async def _process_session_events(self, request: ps.ProcessSessionRequest):
+        cookies = self._get_cookies(ps.PROCESS_SESSION_URL)
+        sapisid_hash = ps.build_sapisid_hash(dict(self._get_cookies(ps.ORIGIN)))
+        async for event in ps.stream_session(
+            self._http,
+            cookies=cookies,
+            headers=self._process_session_headers(),
+            request=request,
+            api_key=self._api_key,
+            server_token=self._server_token,
+            sapisid_hash=sapisid_hash,
+        ):
+            yield event
+
+    def _process_session_http_error(self, exc: ps.ProcessSessionError) -> HTTPStatusError:
+        if exc.status_code == 401:
+            self._healthy = False
+            self._auth_expired = True
+        return HTTPStatusError(exc.status_code, str(exc))
+
+    async def _process_session_once(self, prompt: str, resolved: str,
+                                    file_ids: list | None, extended_thinking) -> dict:
+        """跑完一轮 processSession 并返回与旧 _parse_output 同形状的结果。"""
+        budget = _generate_timeout(resolved, prompt, self._model_table())
+        request = self._process_session_payload_request(prompt, resolved, file_ids,
+                                                        extended_thinking, budget)
+        text = ""
+        thoughts = ""
+        images: list[dict] = []
+        started = time.monotonic()
+        try:
+            async with asyncio.timeout(budget):
+                async for event in self._process_session_events(request):
+                    if event.kind != "candidate":
+                        continue
+                    if event.text:
+                        text = event.text
+                    if event.thought:
+                        thoughts = event.thought
+                    if event.images:
+                        images = event.images
+        except (asyncio.TimeoutError, TimeoutError):
+            raise GenerationTimedOut(budget, time.monotonic() - started, None) from None
+        except ps.ProcessSessionError as exc:
+            raise self._process_session_http_error(exc) from exc
+        except RequestsError as exc:
+            if getattr(exc, "code", None) == 28:
+                raise GenerationTimedOut(budget, time.monotonic() - started, exc) from exc
+            raise HTTPStatusError(502, f"processSession transport error: {exc}") from exc
+
+        kind = failure_reply_kind(text, images, prompt)
+        if kind:
+            raise failure_reply_error(kind, text)
+        text, thoughts = _restore_body(text, [], thoughts)
+        if images:
+            images = await self._build_image_entries(images)
+        text = _strip_image_placeholders(text, images)
+        return {
+            "text": text,
+            "conversation_id": "",
+            "images": images,
+            "thoughts": thoughts,
+        }
+
     async def _send_request(self, prompt: str, model: str, conversation_id: str = "",
                            attachments: list | None = None, gem_id: str | None = None,
                            extended_thinking=False) -> dict:
@@ -4526,6 +4814,36 @@ class GeminiWebClient:
             )
             if not file_ids:
                 logger.warning("All attachment uploads failed, falling back to text-only")
+
+        if (self._process_session_ready()
+                and not attachments
+                and not maybe_image_generation_intent(prompt)):
+            attempts = max(1, int(getattr(settings, "process_session_failure_retries", 2)) + 1)
+            for attempt in range(attempts):
+                try:
+                    result = await self._process_session_once(
+                        prompt, resolved, file_ids, extended_thinking
+                    )
+                    # Temporary Chat 不返回可续接的上游会话；上下文由本服务按完整历史重发。
+                    self._note_new_conversation(conversation_id, "")
+                    return result
+                except GeminiFailureReply:
+                    if attempt + 1 >= attempts:
+                        raise
+                    logger.warning(
+                        "processSession returned a canned reply; retrying same account "
+                        "(%d/%d)", attempt + 1, attempts
+                    )
+                    await asyncio.sleep(0.4 * (attempt + 1))
+                except HTTPStatusError as exc:
+                    # 端点不存在（旧部署 / 抓包失败）时回退旧接口；其它 4xx/5xx 照常交给上层换号。
+                    if exc.status_code in (400, 404, 405):
+                        logger.warning(
+                            "processSession unavailable (HTTP %s); falling back to StreamGenerate",
+                            exc.status_code,
+                        )
+                        break
+                    raise
 
         if extended_thinking:
             level = thinking_level_of(extended_thinking)

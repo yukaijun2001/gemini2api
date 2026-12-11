@@ -23,6 +23,8 @@ os.environ.setdefault("VERSION_SYNC_ENABLED", "false")
 os.environ.setdefault("USAGE_STATS_ENABLED", "false")
 os.environ.setdefault("CHAT_CLEANUP_ENABLED", "false")
 os.environ.setdefault("RATE_LIMIT_ENABLED", "false")
+# 单测默认走旧的 StreamGenerate 假响应；processSession 的新协议另有专门的单元测试。
+os.environ.setdefault("GEMINI_PROCESS_SESSION", "false")
 
 import pytest
 

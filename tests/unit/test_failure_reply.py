@@ -174,6 +174,8 @@ def test_configured_phrases_are_added_and_blank_entries_ignored(monkeypatch):
     assert gc.failure_reply_phrases() == (
         PHRASE.casefold(),
         "sorry, something went wrong. please try your request again.",   # v1.6.60 内置（PR #22 真机样本）
+            "我们的服务器已达负载上限。请稍后再试。",                          # v1.6.62 processSession 真机样本
+            "我們的伺服器已達負載上限。請稍後再試。",
         "我好像遇到了错误，换个问题试试？", "something went wrong.",
     )
 
