@@ -5,7 +5,7 @@
 import { initializeComponents } from './component-loader.js';
 import { initThemeSwitcher } from './theme-switcher.js';
 import { initAuth, apiCall, getToken, logout } from './auth.js';
-import { showToast, formatNumber, getStatusBadge, maskString, copyToClipboard, showConfirm, formatDate } from './utils.js';
+import { showToast, formatNumber, getStatusBadge, maskString, copyToClipboard, showConfirm, formatDate, formatFileSize } from './utils.js';
 import { initUsageStats, loadUsageStats } from './usage-chart.js';
 import { initLogs } from './logs.js';
 import { initSettings, loadSettings } from './settings.js';
@@ -851,16 +851,50 @@ function importPluginNow() {
     window.postMessage(message, window.location.origin);
 }
 
-function openManualImport() {
-    const pluginProxy = (document.getElementById('plugin-import-proxy')?.value || '').trim();
-    closePluginImportModal();
-    openAddAccountModal();
-    if (pluginProxy) {
-        const proxyInput = document.getElementById('add-proxy');
-        if (proxyInput) proxyInput.value = pluginProxy;
+function openLocalPluginPicker() {
+    document.getElementById('pluginZipInput')?.click?.();
+}
+
+function handleLocalPluginFile(input) {
+    const file = input?.files?.[0];
+    if (!file) return;
+    if (!/\.zip$/i.test(file.name)) {
+        showToast(t('accounts.pluginZipRequired'), 'warning');
+        if (input) input.value = '';
+        return;
     }
-    const labelInput = document.getElementById('add-label');
-    if (labelInput && typeof labelInput.focus === 'function') labelInput.focus();
+    const panel = document.getElementById('pluginManualPanel');
+    if (panel) panel.hidden = false;
+    const label = document.getElementById('pluginManualFile');
+    if (label) {
+        label.textContent = `${t('accounts.selectedPluginFile')}: ${file.name} (${formatFileSize(file.size)})`;
+    }
+}
+
+function _extensionsUrl() {
+    const ua = (typeof navigator !== 'undefined' && navigator.userAgent) || '';
+    if (/Edg\//.test(ua)) return 'edge://extensions';
+    return 'chrome://extensions';
+}
+
+async function copyExtensionsUrl() {
+    const ok = await copyToClipboard(_extensionsUrl());
+    showToast(
+        ok ? t('accounts.extensionsPageCopied') : t('accounts.pluginCopyFailed'),
+        ok ? 'success' : 'error'
+    );
+}
+
+function retryDetectPlugin() {
+    pingPluginBridge();
+    setTimeout(() => {
+        if (pluginBridgeDetected) {
+            updatePluginBridgeStatus();
+            showToast(t('accounts.pluginDetectedAfterRetry'), 'success');
+        } else {
+            showToast(t('accounts.pluginStillNotDetected'), 'warning');
+        }
+    }, 600);
 }
 
 async function submitAddAccount() {
@@ -1841,7 +1875,12 @@ function initEventListeners() {
     }
     document.getElementById('downloadPluginBtn')?.addEventListener('click', downloadPluginBundle);
     document.getElementById('importNowBtn')?.addEventListener('click', importPluginNow);
-    document.getElementById('manualImportBtn')?.addEventListener('click', openManualImport);
+    document.getElementById('manualImportBtn')?.addEventListener('click', openLocalPluginPicker);
+    document.getElementById('pluginZipInput')?.addEventListener('change', (e) => {
+        handleLocalPluginFile(e.target);
+    });
+    document.getElementById('copyExtensionsUrlBtn')?.addEventListener('click', copyExtensionsUrl);
+    document.getElementById('retryDetectPluginBtn')?.addEventListener('click', retryDetectPlugin);
     document.getElementById('copyPanelUrlBtn')?.addEventListener('click', copyPanelOrigin);
     document.getElementById('copyAdminKeyBtn')?.addEventListener('click', copyAdminKey);
     document.getElementById('openPluginBtn')?.addEventListener('click', openPluginSidePanel);

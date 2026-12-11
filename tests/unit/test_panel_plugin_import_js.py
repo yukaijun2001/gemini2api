@@ -28,8 +28,8 @@ def _run(tmp_path, scenario):
         "handlePluginMessage",
         "finishPluginImport",
         "importPluginNow",
-        "openManualImport",
-        "openAddAccountModal",
+        "openLocalPluginPicker",
+        "handleLocalPluginFile",
     )
     helpers = []
     for name in names:
@@ -43,6 +43,7 @@ def _run(tmp_path, scenario):
         const toasts = [], messages = [], fetchCalls = [], clicks = [];
         const elements = {};
         const t = key => key;
+        const formatFileSize = n => n + ' B';
         const getToken = () => 'admin-token';
         const copyToClipboard = async value => { messages.push(['copy', value]); return true; };
         const showToast = (...args) => toasts.push(args);
@@ -156,16 +157,23 @@ def test_one_click_import_passes_the_proxy_when_filled(tmp_path):
     """)
 
 
-def test_manual_import_opens_the_add_account_modal_with_the_proxy(tmp_path):
+def test_manual_plugin_import_opens_the_local_zip_picker(tmp_path):
     _run(tmp_path, r"""
-        document.getElementById('plugin-import-proxy').value = 'host:8080:user:pass';
-        const pluginModal = document.getElementById('pluginImportModal');
-        const addModal = document.getElementById('addAccountModal');
-        pluginModal.classList.add('active');
+        const input = document.getElementById('pluginZipInput');
+        let clicked = false;
+        input.click = () => { clicked = true; };
+        openLocalPluginPicker();
+        assert.equal(clicked, true);
+    """)
 
-        openManualImport();
 
-        assert.equal(pluginModal.classList.active, false);
-        assert.equal(addModal.classList.active, true);
-        assert.equal(document.getElementById('add-proxy').value, 'host:8080:user:pass');
+def test_manual_plugin_file_shows_the_selected_zip(tmp_path):
+    _run(tmp_path, r"""
+        const input = { files: [{ name: 'gemini2api-plugin.zip', size: 2048 }] };
+        handleLocalPluginFile(input);
+        assert.equal(document.getElementById('pluginManualPanel').hidden, false);
+        assert.match(
+            document.getElementById('pluginManualFile').textContent,
+            /gemini2api-plugin\.zip/,
+        );
     """)

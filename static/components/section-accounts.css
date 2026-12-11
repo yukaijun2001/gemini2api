@@ -40,6 +40,18 @@
     font-size: 0.85rem;
 }
 
+.plugin-manual-panel {
+    margin: 1rem 0;
+    padding: 1rem;
+    border: 1px solid var(--border-color);
+    border-radius: var(--radius-lg);
+    background: var(--bg-secondary);
+}
+
+.plugin-manual-panel[hidden] {
+    display: none;
+}
+
 .plugin-bridge-status.ok {
     color: var(--success-color, #188038);
 }
