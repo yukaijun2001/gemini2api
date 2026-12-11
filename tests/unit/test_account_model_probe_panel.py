@@ -16,7 +16,7 @@ pytestmark = pytest.mark.skipif(_NODE is None, reason="Node not available")
 def _run(tmp_path, scenario):
     source = _APP.read_text(encoding="utf-8")
     names = (
-        "_modelProbeCount", "_modelProbeMessage", "_accountModelProbeDetails",
+        "_modelProbeCount", "_modelProbeMessage", "_accountModelProbeDetails", "_accountTierBadge",
         "_modelProbeButtonLabel", "_setModelProbeButton", "probeAccountModels", "loadAccounts",
     )
     helpers = []

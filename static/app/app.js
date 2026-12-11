@@ -287,6 +287,18 @@ function _accountKeepaliveTag(account) {
     return ` <span class="badge badge-info keepalive-tag" title="${escapeAttr(t('accounts.keepaliveBrowserHint'))}">${escapeHtml(t('accounts.keepaliveBrowser'))}</span>`;
 }
 
+// 账号订阅等级徽章：free / plus / pro / ultra，心跳还没探测到时显示「未知」。
+function _accountTierBadge(tier) {
+    const map = {
+        free: ['badge-secondary', 'accounts.tierFree'],
+        plus: ['badge-info', 'accounts.tierPlus'],
+        pro: ['badge-success', 'accounts.tierPro'],
+        ultra: ['badge-warning', 'accounts.tierUltra'],
+    };
+    const [cls, key] = map[String(tier || '').toLowerCase()] || ['badge-secondary', 'accounts.tierUnknown'];
+    return `<span class="badge ${cls}" title="${escapeAttr(t('accounts.tier'))}">${escapeHtml(t(key))}</span>`;
+}
+
 function renderAccountStatusGrid(accounts) {
     const container = document.getElementById('accountStatusGrid');
     if (!container) return;
@@ -301,7 +313,7 @@ function renderAccountStatusGrid(accounts) {
         <div class="provider-card">
             <div class="provider-card-header">
                 <h4>${escapeHtml(account.label || account.id)}</h4>
-                ${getStatusBadge(account.status)}${_accountKeepaliveTag(account)}
+                <div class="provider-card-badges">${_accountTierBadge(account.tier)}${getStatusBadge(account.status)}${_accountKeepaliveTag(account)}</div>
             </div>
             <div class="account-detail">
                 <span class="label">${t('accounts.requests')}</span>
@@ -570,7 +582,7 @@ async function loadAccounts() {
                         <h4>${escapeHtml(account.label || t('accounts.unnamed'))}</h4>
                         <span class="text-muted">ID: ${escapeHtml(String(account.id ?? ''))}</span>${_accountKeepaliveTag(account)}
                     </div>
-                    ${getStatusBadge(account.status)}
+                    <div class="account-card-badges">${_accountTierBadge(account.tier)}${getStatusBadge(account.status)}</div>
                 </div>
                 <div class="account-detail">
                     <span class="label">PSID</span>

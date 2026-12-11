@@ -150,7 +150,8 @@ def _extract_function(source: str, name: str) -> str:
     raise AssertionError(f"{name} 的大括号没配对，源码格式可能变了")
 
 
-_APP_FUNCS = ("escapeHtml", "_accountKeepaliveTag", "_accountHealthNote", "_accountEmptyNote",
+_APP_FUNCS = ("escapeHtml", "_accountKeepaliveTag",
+    "_accountTierBadge", "_accountHealthNote", "_accountEmptyNote",
               "_accountHealthRow", "_accountEmptyRow", "_accountLastErrorText",
               "_modelBreakerBanner", "loadAccounts")
 

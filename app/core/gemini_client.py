@@ -2371,6 +2371,41 @@ _EMAIL_PATTERNS = (
 )
 
 
+def _parse_account_tier(payload: list) -> tuple[str, int, int]:
+    """从 otAQ7b 的 payload[16]/[17] 推导套餐、层级码与企业层级。
+
+    对齐参考实现 parseAccountTier：attrs 是账号能力标记，caps 是模型目录能力标记。
+    返回 (tier, tier_code, enterprise_tier)，tier 为 free/plus/pro/ultra/unknown。
+    """
+    attrs = payload[16] if len(payload) > 16 and isinstance(payload[16], list) else []
+    caps = payload[17] if len(payload) > 17 and isinstance(payload[17], list) else []
+
+    def has(values: list, target: int) -> bool:
+        return any(isinstance(v, (int, float)) and not isinstance(v, bool) and int(v) == target
+                   for v in values)
+
+    code = 1
+    if has(attrs, 16) or has(caps, 106):
+        code = 3
+    elif has(caps, 198):
+        code = 6
+    elif has(attrs, 8) or (has(caps, 19) and not has(caps, 106)):
+        code = 2
+    elif has(caps, 115):
+        code = 4
+
+    enterprise = 0
+    if has(attrs, 21):
+        enterprise = 1
+    elif has(attrs, 22):
+        enterprise = 2
+
+    tier = {1: "free", 2: "pro", 3: "ultra", 4: "plus", 6: "ultra"}.get(code, "unknown")
+    if enterprise and code == 1:
+        tier = "pro"
+    return tier, code, enterprise
+
+
 def _extract_email(body: str) -> str:
     """从 Gemini 页面 HTML 提取当前登录邮箱；抓不到返回空串。"""
     for pattern in _EMAIL_PATTERNS:
@@ -2423,6 +2458,10 @@ class GeminiWebClient:
     _proxy = ""
     # 当前登录邮箱（首页 oPEP7c）。测试替身用 __new__ 绕过 __init__ 时按空串处理。
     _email = ""
+    # 账号订阅等级（otAQ7b payload[16]/[17]）。测试替身用 __new__ 绕过 __init__ 时按空值处理。
+    _account_tier = ""
+    _account_tier_code = 0
+    _enterprise_tier = 0
     # 「本服务新建了一个上游会话」的记录回调，由 AccountPool._init_account_client 装上（它手里
     # 才有 account id）。None = 不记（独立使用 client 的脚本、测试替身）。见 _note_new_conversation。
     conversation_observer = None
@@ -2439,6 +2478,9 @@ class GeminiWebClient:
         self._psidts = psidts or settings.gemini_psidts
         self._proxy = (proxy or "").strip()
         self._email = ""
+        self._account_tier = ""
+        self._account_tier_code = 0
+        self._enterprise_tier = 0
         self._session_uuid: str = str(uuid.uuid4()).upper()
         self._session_token: str = ""
         self._push_id: str = ""
@@ -2501,6 +2543,25 @@ class GeminiWebClient:
     def email(self) -> str:
         """当前登录邮箱；还没初始化 / 访客会话 / 页面没给 oPEP7c 时为空串。"""
         return self._email
+
+    @property
+    def account_tier(self) -> str:
+        """账号订阅等级：free / plus / pro / ultra / unknown；还没心跳时为空串。"""
+        return self._account_tier
+
+    @property
+    def account_tier_code(self) -> int:
+        return self._account_tier_code
+
+    @property
+    def enterprise_tier(self) -> int:
+        return self._enterprise_tier
+
+    def _adopt_account_tier(self, payload: list) -> None:
+        tier, code, enterprise = _parse_account_tier(payload)
+        self._account_tier = tier
+        self._account_tier_code = code
+        self._enterprise_tier = enterprise
 
     async def set_proxy(self, proxy: str) -> None:
         """切换账号出口代理并重建 HTTP 会话；Cookie 罐和登录态保持不变。
@@ -3625,6 +3686,8 @@ class GeminiWebClient:
                         body = json.loads(body_str)
                     except (json.JSONDecodeError, ValueError):
                         continue
+                    if isinstance(body, list):
+                        self._adopt_account_tier(body)
                     models_list = body[15] if isinstance(body, list) and len(body) > 15 else None
                     if not isinstance(models_list, list):
                         continue

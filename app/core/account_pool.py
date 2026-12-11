@@ -1570,6 +1570,8 @@ class AccountPool:
                 # 这个账号**自己**的列表（R7：看得出哪个号是 pro、哪个不是）；还没心跳成功时是契约名
                 "models": own_models[a.id],
                 "models_count": len(own_models[a.id]),
+                "tier": getattr(a.client, "account_tier", "") if a.client else "",
+                "tier_code": getattr(a.client, "account_tier_code", 0) if a.client else 0,
                 "proxy": mask_proxy(a.proxy),
                 "model_probe": _account_model_probe(a),
                 # browser = cookie 由浏览器保活插件推送、服务端不轮换；server = 服务端轮换（默认）

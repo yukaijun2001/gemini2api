@@ -53,6 +53,7 @@ def _extract_function(source: str, name: str) -> str:
 _APP_FUNCS = (
     "escapeHtml",
     "_accountKeepaliveTag",
+    "_accountTierBadge",
     "_accountHealthNote",
     "_accountEmptyNote",
     "_accountHealthRow",

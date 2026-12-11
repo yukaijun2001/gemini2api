@@ -141,7 +141,9 @@ def test_cookie_header_alone_adds_an_account_with_the_full_set_installed_before_
     body = r.json()
     assert body["status"] == "ok"
     assert body["full_cookie_set"] is True
-    assert body["account"] == {"id": "account-0", "label": "work", "status": "active"}
+    assert body["account"] == {
+        "id": "account-0", "label": "work", "status": "active", "tier": "",
+    }
     (first,) = pool.sent_on_first_app
     assert first["OSID"] == SECRETS["OSID"], "第一次 GET /app 就得带上 OSID，否则第一次初始化就被判过期"
     assert first["__Secure-OSID"] == SECRETS["__Secure-OSID"]

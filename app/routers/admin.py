@@ -439,6 +439,7 @@ async def add_account(req: AddAccountRequest, request: Request):
             "id": account.id,
             "label": account.label,
             "status": account.status.value,
+            "tier": getattr(account.client, "account_tier", "") if account.client else "",
         },
         "full_cookie_set": full is not None,
     }
