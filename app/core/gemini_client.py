@@ -2,6 +2,7 @@ import re
 import ast
 import html
 import json
+import os
 import time
 import uuid
 import random
@@ -2406,6 +2407,17 @@ def _parse_account_tier(payload: list) -> tuple[str, int, int]:
     return tier, code, enterprise
 
 
+def _host_timezone() -> str:
+    """客户端扩展头末尾的本地时区名；优先用 TZ，其次用系统时区缩写。"""
+    tz = os.environ.get("TZ")
+    if tz:
+        return tz
+    try:
+        return datetime.now().astimezone().tzname() or "UTC"
+    except Exception:
+        return "UTC"
+
+
 def _extract_email(body: str) -> str:
     """从 Gemini 页面 HTML 提取当前登录邮箱；抓不到返回空串。"""
     for pattern in _EMAIL_PATTERNS:
@@ -2462,6 +2474,8 @@ class GeminiWebClient:
     _account_tier = ""
     _account_tier_code = 0
     _enterprise_tier = 0
+    # 首页 cfb2h 构建标签；模型目录扩展头第 17 槽要用它。
+    _build_label = ""
     # 「本服务新建了一个上游会话」的记录回调，由 AccountPool._init_account_client 装上（它手里
     # 才有 account id）。None = 不记（独立使用 client 的脚本、测试替身）。见 _note_new_conversation。
     conversation_observer = None
@@ -2481,6 +2495,7 @@ class GeminiWebClient:
         self._account_tier = ""
         self._account_tier_code = 0
         self._enterprise_tier = 0
+        self._build_label = ""
         self._session_uuid: str = str(uuid.uuid4()).upper()
         self._session_token: str = ""
         self._push_id: str = ""
@@ -2562,6 +2577,21 @@ class GeminiWebClient:
         self._account_tier = tier
         self._account_tier_code = code
         self._enterprise_tier = enterprise
+
+    def _catalog_model_header(self) -> str:
+        """模型目录 otAQ7b 的客户端扩展头。
+
+        只写 [4] 时谷歌只回 Auto；必须带上页面声明的完整 features、client id 与构建标签，
+        Ultra / Pro 账号才会返回 4 Hydrogen / 4 Neon / 4 Carbon 等完整目录。
+        """
+        header = [
+            1, None, None, None, None, None, "en", None,
+            [4, 33, 22, 5, 6, 8, 16, 19, 20, 38],
+            None, None, None, None, None, None, None,
+            self._session_uuid, [self._build_label or ""],
+            _host_timezone(),
+        ]
+        return json.dumps(header, separators=(",", ":"))
 
     async def set_proxy(self, proxy: str) -> None:
         """切换账号出口代理并重建 HTTP 会话；Cookie 罐和登录态保持不变。
@@ -2972,6 +3002,9 @@ class GeminiWebClient:
         self._session_token = token
         self._push_id = _extract_push_id(body)
         self._note_email(body)
+        build = _CFB2H_RE.search(body)
+        if build:
+            self._build_label = build.group(1)
         self._auth_expired = False
         self._auth_error = ""
         self._rotation_rejected_for = None
@@ -3224,8 +3257,8 @@ class GeminiWebClient:
             cookies = self._get_cookies(BATCHEXECUTE_URL)
             headers = self._get_headers("POST", content_type="application/x-www-form-urlencoded")
             headers.update({
-                "x-goog-ext-525001261-jspb": "[1,null,null,null,null,null,null,null,[4]]",
-                "x-goog-ext-73010989-jspb": "[0]",
+                "x-goog-ext-525001261-jspb": self._catalog_model_header(),
+                "x-goog-ext-73010989-jspb": "[]",
                 "X-Same-Domain": "1",
             })
 

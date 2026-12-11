@@ -66,3 +66,23 @@ def test_panel_renders_a_tier_badge_and_has_all_labels():
         "accounts.tierUnknown",
     ):
         assert i18n.count(f"'{key}'") == 6, key
+
+
+def test_catalog_header_uses_full_features_and_build_label():
+    client = gc.GeminiWebClient(psid="p", psidts="t")
+    client._build_label = "boq_gemini-web-uiserver_test"
+
+    header = json.loads(client._catalog_model_header())
+
+    assert header[6] == "en"
+    assert header[8] == [4, 33, 22, 5, 6, 8, 16, 19, 20, 38]
+    assert header[16] == client._session_uuid
+    assert header[17] == ["boq_gemini-web-uiserver_test"]
+
+
+def test_adopting_a_session_token_records_the_build_label():
+    client = gc.GeminiWebClient(psid="p", psidts="t")
+
+    client._adopt_session_token("token", '{"cfb2h":"boq_test","SNlM0e":"token"}')
+
+    assert client._build_label == "boq_test"
