@@ -28,6 +28,8 @@ def _run(tmp_path, scenario):
         "handlePluginMessage",
         "finishPluginImport",
         "importPluginNow",
+        "openManualImport",
+        "openAddAccountModal",
     )
     helpers = []
     for name in names:
@@ -151,4 +153,19 @@ def test_one_click_import_passes_the_proxy_when_filled(tmp_path):
             },
             'https://panel.test',
         ]);
+    """)
+
+
+def test_manual_import_opens_the_add_account_modal_with_the_proxy(tmp_path):
+    _run(tmp_path, r"""
+        document.getElementById('plugin-import-proxy').value = 'host:8080:user:pass';
+        const pluginModal = document.getElementById('pluginImportModal');
+        const addModal = document.getElementById('addAccountModal');
+        pluginModal.classList.add('active');
+
+        openManualImport();
+
+        assert.equal(pluginModal.classList.active, false);
+        assert.equal(addModal.classList.active, true);
+        assert.equal(document.getElementById('add-proxy').value, 'host:8080:user:pass');
     """)

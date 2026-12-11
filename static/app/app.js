@@ -851,6 +851,18 @@ function importPluginNow() {
     window.postMessage(message, window.location.origin);
 }
 
+function openManualImport() {
+    const pluginProxy = (document.getElementById('plugin-import-proxy')?.value || '').trim();
+    closePluginImportModal();
+    openAddAccountModal();
+    if (pluginProxy) {
+        const proxyInput = document.getElementById('add-proxy');
+        if (proxyInput) proxyInput.value = pluginProxy;
+    }
+    const labelInput = document.getElementById('add-label');
+    if (labelInput && typeof labelInput.focus === 'function') labelInput.focus();
+}
+
 async function submitAddAccount() {
     const header = document.getElementById('add-cookie-header')?.value.trim() || '';
     const label = document.getElementById('add-label')?.value.trim() || '';
@@ -1829,6 +1841,7 @@ function initEventListeners() {
     }
     document.getElementById('downloadPluginBtn')?.addEventListener('click', downloadPluginBundle);
     document.getElementById('importNowBtn')?.addEventListener('click', importPluginNow);
+    document.getElementById('manualImportBtn')?.addEventListener('click', openManualImport);
     document.getElementById('copyPanelUrlBtn')?.addEventListener('click', copyPanelOrigin);
     document.getElementById('copyAdminKeyBtn')?.addEventListener('click', copyAdminKey);
     document.getElementById('openPluginBtn')?.addEventListener('click', openPluginSidePanel);

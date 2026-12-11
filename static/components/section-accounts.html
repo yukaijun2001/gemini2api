@@ -130,6 +130,9 @@
                 <button type="button" class="btn btn-primary" id="importNowBtn">
                     <i class="fas fa-bolt"></i> <span data-i18n="accounts.pluginImportNow">一键导入</span>
                 </button>
+                <button type="button" class="btn btn-outline" id="manualImportBtn">
+                    <i class="fas fa-keyboard"></i> <span data-i18n="accounts.pluginManualImport">手动导入</span>
+                </button>
                 <button type="button" class="btn btn-outline" id="downloadPluginBtn">
                     <i class="fas fa-download"></i> <span data-i18n="accounts.pluginDownload">下载插件 ZIP</span>
                 </button>
@@ -146,6 +149,7 @@
                     <i class="fas fa-puzzle-piece"></i> <span data-i18n="accounts.openPlugin">打开插件</span>
                 </button>
             </div>
+            <p class="form-hint" data-i18n="accounts.pluginManualHint">插件不可用或未检测到时，可点「手动导入」粘贴整段 Cookie；这里填写的代理出口会一并带过去。</p>
             <div id="pluginBridgeStatus" class="plugin-bridge-status" role="status"></div>
             <div id="pluginImportStatus" class="plugin-bridge-status" role="status"></div>
             <p class="form-hint" data-i18n="accounts.pluginKeyHint">管理密钥只复制到剪贴板，不会显示在页面上。</p>
