@@ -2520,6 +2520,10 @@ class GeminiWebClient:
     _api_key = ""
     _server_token = ""
     _language = "en"
+    # 多账号 Google 登录：Gemini 的 /u/N 与 X-Goog-AuthUser。0 = 默认账号。
+    _auth_user = 0
+    # 账号标签是邮箱时，用它做“当前登录的是不是这个号”的判据（见 _obtain_session_token）。
+    _expected_email = ""
     # 首页 cfb2h 构建标签；模型目录扩展头第 17 槽要用它。
     _build_label = ""
     # 首页 FdrFJe / f.sid；batchexecute 查询参数要用它。
@@ -2549,6 +2553,8 @@ class GeminiWebClient:
         self._api_key = ""
         self._server_token = ""
         self._language = "en"
+        self._auth_user = 0
+        self._expected_email = ""
         self._build_label = ""
         self._fsid = ""
         self._session_uuid: str = str(uuid.uuid4()).upper()
@@ -2973,16 +2979,34 @@ class GeminiWebClient:
         return dict(self._get_cookies(UPLOAD_COOKIE_URL))
 
     def _get_headers(self, method: str = "GET", content_type: str | None = None) -> dict:
-        return dict(header_builder.build(url=GEMINI_APP_URL, method=method, content_type=content_type))
+        headers = dict(header_builder.build(url=GEMINI_APP_URL, method=method, content_type=content_type))
+        if self._auth_user and method.upper() == "POST":
+            headers["X-Goog-AuthUser"] = str(self._auth_user)
+        return headers
+
+    def _gemini_url(self, path: str = "/app", hl: str | None = None,
+                    auth_user: int | None = None) -> str:
+        """Gemini 页面 URL；多账号登录时带上 /u/N。"""
+        index = self._auth_user if auth_user is None else auth_user
+        prefix = f"/u/{index}" if index else ""
+        url = f"https://gemini.google.com{prefix}{path}"
+        if hl:
+            url += ("&" if "?" in url else "?") + f"hl={hl}"
+        return url
+
+    def _source_path(self, path: str) -> str:
+        """batchexecute 的 source-path；多账号时是 /u/N/app、/u/N/usage。"""
+        return f"/u/{self._auth_user}{path}" if self._auth_user else path
 
     async def check_account(self) -> dict:
         now = datetime.now(timezone.utc).isoformat()
         try:
             await self._ensure_session_current()
             self._clear_session_cookies()
-            cookies = self._get_cookies(GEMINI_APP_EN_URL)
+            check_url = self._gemini_url("/app", "en")
+            cookies = self._get_cookies(check_url)
             headers = self._get_headers("GET")
-            resp = await self._http.get(GEMINI_APP_EN_URL, cookies=cookies, headers=headers)
+            resp = await self._http.get(check_url, cookies=cookies, headers=headers)
             self._cookie_jar.update_from_response(resp)
 
             if resp.status_code != 200:
@@ -3154,19 +3178,48 @@ class GeminiWebClient:
 
             await apply_jitter("navigation")
             self._clear_session_cookies()
-            cookies = self._get_cookies(GEMINI_HOME_URL)
-            resp = await self._http.get(GEMINI_HOME_URL, cookies=cookies, headers=headers)
+            home_url = self._gemini_url("/", "en")
+            cookies = self._get_cookies(home_url)
+            resp = await self._http.get(home_url, cookies=cookies, headers=headers)
             self._cookie_jar.update_from_response(resp)
             if not _is_google_signin_page(resp.text, _response_url(resp)):
                 self._note_email(resp.text)
 
             await apply_jitter("navigation")
             self._clear_session_cookies()
-            cookies = self._get_cookies(GEMINI_APP_EN_URL)
-            resp = await self._http.get(GEMINI_APP_EN_URL, cookies=cookies, headers=headers)
+            app_url = self._gemini_url("/app", "en")
+            cookies = self._get_cookies(app_url)
+            resp = await self._http.get(app_url, cookies=cookies, headers=headers)
             self._cookie_jar.update_from_response(resp)
             if not _is_google_signin_page(resp.text, _response_url(resp)):
                 self._note_email(resp.text)
+
+            # 账号标签是邮箱、但默认账号（authuser=0）不是这个邮箱时，试 /u/1../u/3：
+            # 多账号 Google 登录下 Ultra 往往在第二个账号上，而 cookie 是同一份。
+            expected = self._expected_email.strip()
+            if expected and "@" in expected and (
+                    not self._email or self._email.casefold() != expected.casefold()):
+                for index in (1, 2, 3):
+                    self._auth_user = index
+                    await apply_jitter("navigation")
+                    self._clear_session_cookies()
+                    candidate_url = self._gemini_url("/app", "en")
+                    candidate = await self._http.get(
+                        candidate_url, cookies=self._get_cookies(candidate_url),
+                        headers=self._get_headers("GET"),
+                    )
+                    self._cookie_jar.update_from_response(candidate)
+                    email = _extract_email(candidate.text)
+                    if (email.casefold() == expected.casefold()
+                            and re.search(r'"SNlM0e":"([^"]+)"', candidate.text)):
+                        logger.info(
+                            "Account label %s matches Gemini authuser %s; switching to /u/%s",
+                            expected, index, index,
+                        )
+                        resp = candidate
+                        break
+                else:
+                    self._auth_user = 0
 
             if resp.status_code != 200:
                 msg = f"Gemini returned HTTP {resp.status_code}"
@@ -3343,7 +3396,7 @@ class GeminiWebClient:
 
             params = {
                 "rpcids": rpc_id,
-                "source-path": "/app",
+                "source-path": self._source_path("/app"),
             }
             if self._build_label:
                 params["bl"] = self._build_label
@@ -3441,7 +3494,7 @@ class GeminiWebClient:
             form_data = {"f.req": req_data, "at": self._session_token}
             params = {
                 "rpcids": rpc_id,
-                "source-path": source_path,
+                "source-path": self._source_path(source_path),
             }
             if self._build_label:
                 params["bl"] = self._build_label
@@ -4790,6 +4843,7 @@ class GeminiWebClient:
             enterprise_tier=int(self._enterprise_tier or 0),
             client_id=self._session_uuid,
             build_label=self._build_label or "",
+            auth_user=self._auth_user,
             attachments=message_files,
             temporary_chat=True,
             timeout=budget,

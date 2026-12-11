@@ -539,6 +539,10 @@ class AccountPool:
         # client 自己不知道 account id，装在这里：名单按账号分区，不分区的话第一个账号清理时
         # 会把属于别的账号的 cid 全判成「网页里不存在」而剔出名单。
         client.conversation_observer = _managed_chat_recorder(account.id)
+        # 标签是邮箱时，用它校验 / 自动选择多账号登录的 authuser（/u/N）。
+        label = (account.label or "").strip()
+        if "@" in label:
+            client._expected_email = label
         await client.initialize(**({"cookies": cookies} if cookies is not None else {}))
         account.client = client
         label_changed = self._sync_email_label(account)

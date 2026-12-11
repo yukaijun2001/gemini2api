@@ -135,6 +135,7 @@ class ProcessSessionRequest:
     enterprise_tier: int = 0
     client_id: str = ""
     build_label: str = ""
+    auth_user: int = 0
     request_id: str = ""
     attachments: list | None = None
     temporary_chat: bool = True
@@ -289,7 +290,10 @@ def build_channel_headers(
     request_uuid = str(uuid.uuid4()).upper()
     lines = []
     if sapisid_hash:
-        lines.extend(["Authorization:" + sapisid_hash, "X-Goog-AuthUser:0"])
+        lines.extend([
+            "Authorization:" + sapisid_hash,
+            "X-Goog-AuthUser:" + str(request.auth_user or 0),
+        ])
     lines.extend([
         "X-Goog-Api-Key:" + (api_key or ""),
         "X-Server-Token:" + (server_token or ""),

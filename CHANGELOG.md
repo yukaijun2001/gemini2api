@@ -26,6 +26,10 @@
   而层级又只能从目录响应里推 —— 死循环。现在目录只剩 Auto、层级未知时，先用用量 RPC
   `jSf9Qc` 探出层级（1 free / 2 pro / 3 ultra / 4 plus），再把层级写进目录模型头的第 11 槽
   重拉一次，4 Hydrogen / 4 Neon / 4 Carbon 等完整目录与「Ultra」标签都会回来。
+- 🧭 **多账号 Google 登录的 authuser 自动匹配**：账号标签是邮箱、但默认 `/app` 登录的是另一个
+  Google 账号时，依次尝试 `/u/1`～`/u/3`，把 `X-Goog-AuthUser` 与 batchexecute 的
+  `source-path` 切到标签邮箱匹配的那个账号，再取 token / 模型目录。面板上的「账号不匹配」
+  会因此消失；如果三个索引都对不上，说明导入的 Cookie 属于另一个账号，需要重新导入。
 
 ### Added
 
