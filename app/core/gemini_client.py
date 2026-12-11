@@ -4005,6 +4005,7 @@ class GeminiWebClient:
             file_ids = await upload_files(
                 self._http, self._upload_cookies(), base_headers, self._push_id, attachments,
                 impersonate=self._current_target,
+                proxy=self._proxy,
             )
             if not file_ids:
                 logger.warning("All attachment uploads failed, streaming text-only")
@@ -4344,6 +4345,7 @@ class GeminiWebClient:
             file_ids = await upload_files(
                 self._http, self._upload_cookies(), base_headers, self._push_id, attachments,
                 impersonate=self._current_target,
+                proxy=self._proxy,
             )
             if not file_ids:
                 logger.warning("All attachment uploads failed, falling back to text-only")

@@ -212,6 +212,17 @@ def test_the_cookieless_session_uses_the_accounts_tls_fingerprint(remote):
     assert s.kwargs.get("impersonate") == "chrome120"
 
 
+def test_the_cookieless_session_uses_the_accounts_proxy(remote):
+    """附件 URL 的下载同样走账号的出口代理（但仍然不带账号 Cookie）。"""
+    asyncio.run(fu.upload_files(
+        _AccountSession(), {}, {}, "push", [{"url": "https://x.example.com/a.png"}],
+        impersonate="chrome120", proxy="http://user:pass@host:8080",
+    ))
+    (s,) = remote.instances
+    assert s.kwargs.get("proxy") == "http://user:pass@host:8080"
+    assert all("cookies" not in kw for _, kw in s.gets)
+
+
 def test_the_real_factory_builds_a_session_without_cookies():
     s = fu._new_remote_session(impersonate="chrome120")
     try:

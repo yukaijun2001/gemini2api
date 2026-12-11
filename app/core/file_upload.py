@@ -14,6 +14,7 @@ import asyncio
 import logging
 
 from app.utils.net_guard import is_safe_url, resolve_redirect_location
+from app.utils.proxy import split_proxy_auth
 
 logger = logging.getLogger(__name__)
 
@@ -23,7 +24,7 @@ MAX_REMOTE_SIZE = 20 * 1024 * 1024  # 远程 URL 下载上限 20MB
 MAX_REMOTE_REDIRECTS = 5  # 手动跟随重定向的最大跳数，防 SSRF 重定向链绕过
 
 
-def _new_remote_session(impersonate: str | None = None):
+def _new_remote_session(impersonate: str | None = None, proxy: str = ""):
     """附件 URL 专用的 session：新建、不带任何 Cookie，一个附件一个，用完即关。
 
     绝不能用账号的 self._http：交给 curl 的是带域名的谷歌 Cookie（.google.com，含所有子域），
@@ -35,12 +36,19 @@ def _new_remote_session(impersonate: str | None = None):
     """
     from curl_cffi.requests import AsyncSession
 
+    kwargs = {"timeout": 30}
     if impersonate:
-        return AsyncSession(impersonate=impersonate, timeout=30)
-    return AsyncSession(timeout=30)
+        kwargs["impersonate"] = impersonate
+    proxy_url, proxy_auth = split_proxy_auth(proxy)
+    if proxy_url:
+        kwargs["proxy"] = proxy_url
+    if proxy_auth is not None:
+        kwargs["proxy_auth"] = proxy_auth
+    return AsyncSession(**kwargs)
 
 
-async def _resolve_bytes(att: dict, impersonate: str | None = None) -> tuple[bytes, str, str] | None:
+async def _resolve_bytes(att: dict, impersonate: str | None = None,
+                         proxy: str = "") -> tuple[bytes, str, str] | None:
     """把 attachment 描述解析为 (data, filename, mime)。
     data URI 已在 prompt.extract_attachments 解码为 bytes；
     http(s) URL 在这里下载（限制大小，防 SSRF），走一个不带 Cookie 的独立 session（见 _new_remote_session）。
@@ -56,7 +64,7 @@ async def _resolve_bytes(att: dict, impersonate: str | None = None) -> tuple[byt
         return None
     remote = None
     try:
-        remote = _new_remote_session(impersonate=impersonate)
+        remote = _new_remote_session(impersonate=impersonate, proxy=proxy)
         resp = await _safe_remote_get(remote, url)
         if resp is None:
             return None
@@ -184,7 +192,8 @@ async def _upload_once(http, cookies: dict, push_id: str, data: bytes, filename:
 
 
 async def upload_files(http, cookies: dict, base_headers: dict, push_id: str,
-                       attachments: list[dict], impersonate: str | None = None) -> list[tuple[str, str]]:
+                       attachments: list[dict], impersonate: str | None = None,
+                       proxy: str = "") -> list[tuple[str, str]]:
     """并发上传多个附件，返回 [(file_id, filename), ...]，顺序与输入一致。
     任一失败则跳过该文件（不中断其它）。
 
@@ -195,7 +204,7 @@ async def upload_files(http, cookies: dict, base_headers: dict, push_id: str,
         return []
 
     async def _one(att):
-        resolved = await _resolve_bytes(att, impersonate)
+        resolved = await _resolve_bytes(att, impersonate, proxy)
         if not resolved:
             return None
         data, filename, mime = resolved

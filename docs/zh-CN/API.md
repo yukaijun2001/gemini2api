@@ -966,7 +966,7 @@ curl http://localhost:5918/admin/accounts \
 - 带整套 Cookie 时，`psid` / `psidts` 可以不填，服务端会自动从整套里 `.google.com` 的 `__Secure-1PSID` / `__Secure-1PSIDTS` 提取；如果同时填了 `psid` / `psidts`，必须与整套里的取值一致。以下情况均返回 400（`"type": "invalid_cookies"`）：同时传了 `cookies` 和 `cookie_header`、整套里缺少 `.google.com` 的 `__Secure-1PSID`、没有可用的 google.com Cookie、或传入的 `psid` / `psidts` 与整套不一致。
 - 两者都不带时：`psid` 必填（缺失返回 400 `"type": "invalid_request_error"`），行为与 v1.6.54 一致。
 - **查重**：若池中已有账号使用相同的 PSID，返回 409（`"type": "duplicate_account"`），不会创建新账号。
-- **代理出口**：`proxy` 只作用于该账号的 Gemini 请求；代理凭据会随账号保存在 `data/accounts.json`，`GET /admin/status` / `GET /admin/accounts` 只返回 `user:***@host:port` 形式的脱敏值。
+- **代理出口**：`proxy` 作用于该账号的所有 Gemini 请求，包括初始化、心跳、模型探测、健康检查、流式生成、附件上传/下载和换 Cookie；代理凭据会随账号保存在 `data/accounts.json`，`GET /admin/status` / `GET /admin/accounts` 只返回 `user:***@host:port` 形式的脱敏值。
 - 错误信息、响应与日志中绝不暴露任何 Cookie 值（`/admin/*` 的 422 请求体校验错误也不回显请求体）。
 
 **请求示例（整段 Cookie，推荐）**：

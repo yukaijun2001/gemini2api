@@ -3,6 +3,7 @@
 只测本地逻辑，不联网：AccountPool._init_account_client 被替换成不建 client 的桩。
 """
 
+import asyncio
 import json
 
 import pytest
@@ -177,3 +178,32 @@ def test_make_http_session_without_proxy_does_not_set_one(monkeypatch):
     client._make_http_session(timeout=60)
 
     assert captured == {"timeout": 60}
+
+
+def test_account_pool_passes_the_account_proxy_to_the_client(monkeypatch):
+    from app.core.account_pool import Account
+
+    captured = {}
+
+    class _FakeClient:
+        def __init__(self, psid, psidts, proxy=""):
+            captured["proxy"] = proxy
+            self.email = ""
+            self.is_healthy = True
+            self.conversation_observer = None
+
+        async def initialize(self, **kwargs):
+            return None
+
+        async def shutdown(self):
+            return None
+
+    monkeypatch.setattr(ap, "GeminiWebClient", _FakeClient)
+    account = Account(
+        id="account-0", psid="P", psidts="T",
+        proxy="http://user:pass@host:8080",
+    )
+
+    asyncio.run(AccountPool()._init_account_client(account))
+
+    assert captured["proxy"] == "http://user:pass@host:8080"

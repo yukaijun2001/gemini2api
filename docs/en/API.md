@@ -877,7 +877,7 @@ Add a new account.
 - When `cookies` or `cookie_header` is provided, `psid` / `psidts` may be omitted and are extracted from `.google.com`'s `__Secure-1PSID` / `__Secure-1PSIDTS` in the set; if `psid` / `psidts` are also supplied, they must match the set. Sending both `cookies` and `cookie_header`, a set missing `.google.com`'s `__Secure-1PSID`, a set with no usable google.com cookies, or a `psid` / `psidts` mismatch returns 400 (`"type": "invalid_cookies"`).
 - When neither is provided, `psid` is required (missing returns 400 `"type": "invalid_request_error"`), matching v1.6.54 behavior.
 - **Duplicate check**: if an existing account already has the same PSID, returns 409 (`"type": "duplicate_account"`) without creating an account.
-- **Proxy exit**: `proxy` applies only to that account's Gemini requests; credentials are stored with the account in `data/accounts.json`, while `GET /admin/status` / `GET /admin/accounts` only return a masked `user:***@host:port` value.
+- **Proxy exit**: `proxy` applies to every Gemini request for that account, including initialization, heartbeats, model probing, health checks, streaming generation, attachment upload/download, and cookie rotation. Credentials are stored with the account in `data/accounts.json`, while `GET /admin/status` / `GET /admin/accounts` only return a masked `user:***@host:port` value.
 - Cookie values never appear in error messages, responses, or logs (and 422 body-validation errors on `/admin/*` do not echo the request body).
 
 **Request example (whole Cookie header, recommended):**
