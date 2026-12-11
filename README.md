@@ -170,7 +170,7 @@
 - 仪表盘：运行时间实时计时、系统信息（版本/Python/OS/内存/CPU/PID/运行模式）、配置管理（轮换策略/并发上限）、账号状态总览、可用模型列表
 - 账号管理：添加账号（可直接粘贴整段 Cookie）/删除账号、在线编辑标签、单独更新 Cookie、健康检测、按账号探测模型
 - **自动邮箱标签**：添加账号或插件导入时，标签留空会自动探测该账号的 Gemini 登录邮箱（首页 `oPEP7c`）并作为标签；手动填写标签则优先使用手填内容。
-- **自动订阅等级**：导入账号或心跳探测时从 `otAQ7b` 自动解析订阅等级（Free / Plus / Pro / Ultra），账号卡片和仪表盘显示等级徽章；探测不到时显示「未知」。
+- **自动订阅等级**：导入账号或探测模型时更新等级徽章。没有可确认的套餐信息时显示「未知」，仅探测到 Auto 不代表免费。
 - **账号级代理出口**：添加账号或插件导入时可填 HTTP / HTTPS / SOCKS4 / SOCKS5 / SOCKS5H 代理；兼容 `host:port`、`user:pass@host:port`、`host:port:user:pass`、IPv6 等常见导出格式，留空走服务器默认出口。该账号的初始化、心跳、模型探测、健康检查、流式生成、附件上传/下载、换 Cookie 都会走这个代理；面板只显示 `user:***@host:port`，不会明文回显代理密码。已有账号可在卡片上点「编辑代理」修改或清除。
 - **插件导入**：账号页可直接下载配套浏览器插件（Chrome / Edge 加载已解压扩展），在同一个无痕窗口登录 Gemini 后，由插件在本地读取 Cookie 并推送到面板；面板提供「复制面板地址」「复制管理密钥」按钮，粘贴到插件设置即可。插件不可用或未检测到时，可点「手动导入」粘贴整段 Cookie，代理出口会一并带过去。服务器不会主动读取浏览器 Cookie。
 - **设置页面**：可视化管理运行时配置（性能、速率限制、健康检查、账号管理等），修改即时生效并传播到运行时
@@ -600,7 +600,7 @@ curl -X POST http://localhost:5918/v1/images/generations \
 | PATCH | `/accounts/{id}` | 修改账号标签 |
 | DELETE | `/accounts/{id}` | 移除指定账号 |
 | GET | `/accounts/{id}/check` | 检测单个账号状态 |
-| POST | `/accounts/{id}/probe-models` | 探测指定账号的模型列表（不发生成请求）；返回 `account_id` 和 `model_probe` |
+| POST | `/accounts/{id}/probe-models` | 探测指定账号的模型列表（不发生成请求）；返回 `account_id`、`tier` 和 `model_probe` |
 | GET | `/check-account` | 检测所有账号状态 |
 | POST | `/reload-cookies` | 热更新 Cookie（无需重启容器） |
 | PUT | `/accounts/{id}/cookies` | 更新指定账号的 Cookie |

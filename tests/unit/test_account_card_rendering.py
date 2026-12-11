@@ -53,6 +53,7 @@ def _extract_function(source: str, name: str) -> str:
 _APP_FUNCS = (
     "escapeHtml",
     "_accountKeepaliveTag",
+    "_accountCookieSetTag",
     "_accountTierBadge",
     "_accountHealthNote",
     "_accountEmptyNote",
@@ -336,6 +337,25 @@ def test_keepalive_tag_text_is_escaped(tmp_path):
     assert "Br&lt;b&gt;owser" in out["list"]
     assert "Br<b>owser" not in out["list"], "标签文字没走 escapeHtml"
     assert "Br<b>owser" not in out["grid"]
+
+
+@_needs_node
+def test_incomplete_cookie_set_shows_a_tag_on_both_pages(tmp_path):
+    out = _render([_acc(full_cookie_set=False)], tmp_path)
+
+    for page in ("grid", "list"):
+        html = out[page]
+        assert "cookie-set-tag" in html, f"{page} 没渲染「Cookie 不完整」标签"
+        assert "accounts.cookieSetIncomplete" in html
+        assert 'title="<ATTR:accounts.cookieSetIncompleteHint>"' in html
+
+
+@_needs_node
+def test_complete_or_unknown_cookie_set_shows_no_tag(tmp_path):
+    out = _render([_acc(full_cookie_set=True), _acc()], tmp_path)
+
+    assert "cookie-set-tag" not in out["grid"]
+    assert "cookie-set-tag" not in out["list"]
 
 
 @_needs_node

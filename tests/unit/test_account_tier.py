@@ -1,5 +1,6 @@
 """账号订阅等级：从 otAQ7b 的 payload[16]/[17] 自动探测。"""
 
+import asyncio
 import json
 from pathlib import Path
 
@@ -22,8 +23,8 @@ def _payload(attrs, caps):
 
 
 @pytest.mark.parametrize("attrs,caps,expected", [
-    ([], [], ("free", 1, 0)),
-    ([38], [82], ("free", 1, 0)),
+    ([], [], ("unknown", 0, 0)),
+    ([38], [82], ("unknown", 0, 0)),
     ([38], [115], ("plus", 4, 0)),
     ([8], [19], ("pro", 2, 0)),
     ([16], [19, 106], ("ultra", 3, 0)),
@@ -36,11 +37,16 @@ def test_parse_account_tier(attrs, caps, expected):
     assert gc._parse_account_tier(_payload(attrs, caps)) == expected
 
 
-def test_short_payload_is_free_unknown():
-    assert gc._parse_account_tier([1]) == ("free", 1, 0)
+@pytest.mark.parametrize("payload", [
+    [1],
+    [None] * 18,
+    _payload([16.5], [106.5]),
+])
+def test_missing_or_invalid_subscription_evidence_is_unknown(payload):
+    assert gc._parse_account_tier(payload) == ("unknown", 0, 0)
 
 
-def test_heartbeat_adopts_the_tier_even_before_models_are_applied():
+def test_heartbeat_with_a_valid_catalog_adopts_the_subscription():
     client = gc.GeminiWebClient(psid="p", psidts="t")
     body = _payload([8], [19])
     body[15] = [["9d8ca3786ebdfbea"]]  # gemini-3-pro，保证模型解析也成功
@@ -52,10 +58,22 @@ def test_heartbeat_adopts_the_tier_even_before_models_are_applied():
     assert client.enterprise_tier == 0
 
 
+def test_invalid_catalog_does_not_overwrite_the_last_confirmed_tier():
+    client = gc.GeminiWebClient(psid="p", psidts="t")
+    valid = _payload([16], [106])
+    valid[15] = [["9d8ca3786ebdfbea"]]
+    assert client._parse_models_from_status(json.dumps([["wrb.fr", "otAQ7b", json.dumps(valid)]]))
+
+    incomplete = json.dumps([["wrb.fr", "otAQ7b", "[1]"]])
+    assert not client._parse_models_from_status(incomplete)
+    assert (client.account_tier, client.account_tier_code) == ("ultra", 3)
+
+
 def test_panel_renders_a_tier_badge_and_has_all_labels():
     app = APP.read_text(encoding="utf-8")
     i18n = I18N.read_text(encoding="utf-8")
     assert "_accountTierBadge" in app
+    assert "_accountCookieSetTag" in app
     assert "accounts.tier" in app
     for key in (
         "accounts.tier",
@@ -64,6 +82,8 @@ def test_panel_renders_a_tier_badge_and_has_all_labels():
         "accounts.tierPro",
         "accounts.tierUltra",
         "accounts.tierUnknown",
+        "accounts.cookieSetIncomplete",
+        "accounts.cookieSetIncompleteHint",
     ):
         assert i18n.count(f"'{key}'") == 6, key
 
@@ -74,10 +94,14 @@ def test_catalog_header_uses_full_features_and_build_label():
 
     header = json.loads(client._catalog_model_header())
 
+    assert len(header) == 29
     assert header[6] == "en"
     assert header[8] == [4, 33, 22, 5, 6, 8, 16, 19, 20, 38]
     assert header[16] == client._session_uuid
     assert header[17] == ["boq_gemini-web-uiserver_test"]
+    assert header[18:27] == [None] * 9
+    assert header[27] == gc._host_timezone()
+    assert header[28] == [1]
 
 
 def test_adopting_a_session_token_records_the_build_label():
@@ -86,3 +110,57 @@ def test_adopting_a_session_token_records_the_build_label():
     client._adopt_session_token("token", '{"cfb2h":"boq_test","SNlM0e":"token"}')
 
     assert client._build_label == "boq_test"
+
+
+def test_adopting_a_session_token_records_fsid():
+    client = gc.GeminiWebClient(psid="p", psidts="t")
+
+    client._adopt_session_token("token", '{"FdrFJe":"fsid-123","SNlM0e":"token"}')
+
+    assert client._fsid == "fsid-123"
+
+
+def test_catalog_request_carries_bl_and_fsid():
+    body = _payload([8], [19])
+    body[15] = [["9d8ca3786ebdfbea"]]
+    raw = json.dumps([["wrb.fr", "otAQ7b", json.dumps(body), None, None, None, None, None]])
+
+    class _Resp:
+        status_code = 200
+        text = raw
+        headers = {}
+
+    class _Jar:
+        def update_from_response(self, resp):
+            return None
+
+        def request_cookies(self, url):
+            return {}
+
+    class _HTTP:
+        def __init__(self):
+            self.calls = []
+            self.cookies = type("C", (), {"clear": lambda self: None})()
+
+        async def post(self, url, **kwargs):
+            self.calls.append((url, kwargs))
+            return _Resp()
+
+    client = gc.GeminiWebClient(psid="p", psidts="t")
+    client._session_token = "token"
+    client._build_label = "boq_test"
+    client._fsid = "fsid-123"
+    client._current_target = gc.header_builder.get_impersonate_target()
+    client._cookie_jar = _Jar()
+    client._http = _HTTP()
+
+    assert asyncio.run(client._fetch_model_catalog()) is True
+
+    url, kwargs = client._http.calls[0]
+    assert url == gc.BATCHEXECUTE_URL
+    assert kwargs["params"]["rpcids"] == "otAQ7b"
+    assert kwargs["params"]["source-path"] == "/app"
+    assert kwargs["params"]["bl"] == "boq_test"
+    assert kwargs["params"]["f.sid"] == "fsid-123"
+    assert kwargs["headers"]["x-goog-ext-73010989-jspb"] == "[]"
+    assert kwargs["headers"]["x-goog-ext-525001261-jspb"].startswith("[1,")

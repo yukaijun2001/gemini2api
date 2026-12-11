@@ -1,5 +1,6 @@
 """Account model probe UI: provider labels, provenance, and per-account refresh."""
 
+import json
 import re
 import shutil
 import subprocess
@@ -17,7 +18,8 @@ def _run(tmp_path, scenario):
     source = _APP.read_text(encoding="utf-8")
     names = (
         "_modelProbeCount", "_modelProbeMessage", "_accountModelProbeDetails", "_accountTierBadge",
-        "_modelProbeButtonLabel", "_setModelProbeButton", "probeAccountModels", "loadAccounts",
+        "_accountCookieSetTag", "_modelProbeButtonLabel", "_setModelProbeButton",
+        "probeAccountModels", "loadAccounts",
     )
     helpers = []
     for name in names:
@@ -81,6 +83,16 @@ def test_card_distinguishes_last_result_from_unknown_and_supports_old_server(tmp
         async function apiCall() { return {accounts: [account]}; }
         await loadAccounts();
         assert.match(card.innerHTML, /old-fallback/);
+        assert.match(card.innerHTML, /account-tier-badge[^>]*>accounts[.]tierUnknown/);
+        assert.doesNotMatch(card.innerHTML, /accounts.tierFree/);
+        assert.doesNotMatch(card.innerHTML, /cookie-set-tag/);
+        account.full_cookie_set = false;
+        await loadAccounts();
+        assert.match(card.innerHTML, /cookie-set-tag/);
+        assert.match(card.innerHTML, /accounts.cookieSetIncomplete/);
+        account.full_cookie_set = true;
+        await loadAccounts();
+        assert.doesNotMatch(card.innerHTML, /cookie-set-tag/);
         assert.doesNotMatch(card.innerHTML, /acc-probe-models-btn/);
         account.model_probe = unknown;
         await loadAccounts();
@@ -90,16 +102,22 @@ def test_card_distinguishes_last_result_from_unknown_and_supports_old_server(tmp
     """)
 
 
-def test_button_encodes_id_and_guards_against_duplicate_refresh_after_rerender(tmp_path):
-    _run(tmp_path, """
+@pytest.mark.parametrize("tier_fields, tier_key", [
+    ({"tier": "ultra"}, "accounts.tierUltra"),
+    ({"tier": "unknown"}, "accounts.tierUnknown"),
+    ({}, "accounts.tierFree"),  # legacy server without tier in the probe response
+])
+def test_manual_refresh_updates_current_card_after_rerender(tmp_path, tier_fields, tier_key):
+    _run(tmp_path, f"const tierFields = {json.dumps(tier_fields)}, tierKey = {json.dumps(tier_key)};\n" + """
         const id = 'A?#', calls = [], details = {};
         const createButton = () => {
-            const label = {};
+            const label = {}, badge = {outerHTML: _accountTierBadge('free')};
+            const targets = {'.account-probe-details': details, '.account-tier-badge': badge};
             return {
-                dataset: {accountId: id, accountLabel: 'Main'}, label, attrs: {},
+                dataset: {accountId: id, accountLabel: 'Main'}, label, badge, attrs: {},
                 querySelector: () => label,
                 setAttribute(name, value) { this.attrs[name] = value; },
-                closest: () => ({querySelector: () => details}),
+                closest: () => ({querySelector: selector => targets[selector]}),
             };
         };
         let current = createButton();
@@ -116,9 +134,11 @@ def test_button_encodes_id_and_guards_against_duplicate_refresh_after_rerender(t
         current = createButton();
         await probeAccountModels(current);
         assert.deepEqual(calls, [['POST', '/admin/accounts/A%3F%23/probe-models']]);
-        complete({model_probe: {status: 'ok', models: ['gemini-4-neon'], model_names: {'gemini-4-neon': '4 Neon'}}});
+        complete({...tierFields, model_probe: {status: 'ok', models: ['gemini-4-neon'], model_names: {'gemini-4-neon': '4 Neon'}}});
         await request;
         assert.match(details.innerHTML, /4 Neon/);
+        assert.match(original.badge.outerHTML, /accounts.tierFree/);
+        assert.ok(current.badge.outerHTML.includes(`>${tierKey}</span>`), current.badge.outerHTML);
         assert.equal(current.attrs['aria-disabled'], 'false');
         assert.equal(current.label.textContent, 'accounts.modelProbe.refresh');
         assert.equal(elements['pg-model'].dataset.refreshModels, 'true');

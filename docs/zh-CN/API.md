@@ -881,7 +881,9 @@ curl http://localhost:5918/admin/status \
 | `accounts[].is_healthy` | 客户端会话当前是否可用。`active` 但为 `false` 表示暂时不可用（如网络抖动），尚未判定为会话失效 |
 | `accounts[].last_error` / `last_error_at` | 最近一次失败的脱敏摘要与时间 |
 | `accounts[].keepalive_mode` | cookie 由谁保活：`server`（默认，服务端定时轮换）/ `browser`（由浏览器保活插件推送，服务端不轮换，见 `PUT /admin/accounts/{id}/cookies`） |
-| `accounts[].tier` / `tier_code` | 从心跳 `otAQ7b` 自动解析的订阅等级：`free` / `plus` / `pro` / `ultra` / `unknown`；还没探测到时为空串 / `0` |
+| `accounts[].tier` / `tier_code` | 订阅等级及其代码。尚无成功探测时为空串 / `0`；探测成功但套餐信息不足时为 `unknown` / `0`，不默认成 `free`。手动模型探测也返回该账号当前的 `tier`。 |
+| `accounts[].email` | 从 Gemini 首页 `oPEP7c` 探测到的登录邮箱；还没探测到时为空串。 |
+| `accounts[].full_cookie_set` | 账号罐里是否有浏览器推来的整套 Cookie（含 `gemini.google.com` 的 OSID）。`false` 表示只有 PSID/PSIDTS，模型目录可能退化成 Auto-only，面板会显示「Cookie 不完整」。 |
 | `model_breakers` | 模型故障熔断各族的状态（`GET /admin/accounts` 同样带这个字段），只列有过状态的族，见[谷歌侧故障](#谷歌侧故障) |
 | `model_breakers.*.state` | `closed`：照常调谷歌；`open`：谷歌侧故障中，开了兜底的 `/v1/chat/completions` 请求直接走兜底；`half_open`：开放期已到，下一个请求去试探谷歌 |
 | `model_breakers.*.enabled` | `MODEL_BREAKER_ENABLED`；为 `false` 时照常记录状态，但绝不绕开谷歌 |

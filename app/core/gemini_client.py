@@ -2371,21 +2371,26 @@ _EMAIL_PATTERNS = (
     re.compile(r'\\"oPEP7c\\":\\"([^"\\]+)\\"'),
 )
 
+_FSID_PATTERNS = (
+    re.compile(r'"FdrFJe":"([^"]+)"'),
+    re.compile(r'"f\.sid":"([^"]+)"'),
+)
+
 
 def _parse_account_tier(payload: list) -> tuple[str, int, int]:
     """从 otAQ7b 的 payload[16]/[17] 推导套餐、层级码与企业层级。
 
-    对齐参考实现 parseAccountTier：attrs 是账号能力标记，caps 是模型目录能力标记。
-    返回 (tier, tier_code, enterprise_tier)，tier 为 free/plus/pro/ultra/unknown。
+    attrs 是账号能力标记，caps 是模型目录能力标记。没有可识别的套餐证据时返回
+    ("unknown", 0, 0)：缺少付费标记（即使模型列表有效）不能证明是免费账号。
     """
     attrs = payload[16] if len(payload) > 16 and isinstance(payload[16], list) else []
     caps = payload[17] if len(payload) > 17 and isinstance(payload[17], list) else []
 
     def has(values: list, target: int) -> bool:
-        return any(isinstance(v, (int, float)) and not isinstance(v, bool) and int(v) == target
+        return any(isinstance(v, (int, float)) and not isinstance(v, bool) and v == target
                    for v in values)
 
-    code = 1
+    code = 0
     if has(attrs, 16) or has(caps, 106):
         code = 3
     elif has(caps, 198):
@@ -2401,10 +2406,9 @@ def _parse_account_tier(payload: list) -> tuple[str, int, int]:
     elif has(attrs, 22):
         enterprise = 2
 
-    tier = {1: "free", 2: "pro", 3: "ultra", 4: "plus", 6: "ultra"}.get(code, "unknown")
-    if enterprise and code == 1:
-        tier = "pro"
-    return tier, code, enterprise
+    if not code and enterprise:
+        return "pro", 1, enterprise
+    return {2: "pro", 3: "ultra", 4: "plus", 6: "ultra"}.get(code, "unknown"), code, enterprise
 
 
 def _host_timezone() -> str:
@@ -2416,6 +2420,15 @@ def _host_timezone() -> str:
         return datetime.now().astimezone().tzname() or "UTC"
     except Exception:
         return "UTC"
+
+
+def _extract_fsid(body: str) -> str:
+    """从 Gemini 首页提取 batchexecute 需要的 f.sid。"""
+    for pattern in _FSID_PATTERNS:
+        match = pattern.search(body)
+        if match:
+            return match.group(1)
+    return ""
 
 
 def _extract_email(body: str) -> str:
@@ -2476,6 +2489,8 @@ class GeminiWebClient:
     _enterprise_tier = 0
     # 首页 cfb2h 构建标签；模型目录扩展头第 17 槽要用它。
     _build_label = ""
+    # 首页 FdrFJe / f.sid；batchexecute 查询参数要用它。
+    _fsid = ""
     # 「本服务新建了一个上游会话」的记录回调，由 AccountPool._init_account_client 装上（它手里
     # 才有 account id）。None = 不记（独立使用 client 的脚本、测试替身）。见 _note_new_conversation。
     conversation_observer = None
@@ -2496,6 +2511,7 @@ class GeminiWebClient:
         self._account_tier_code = 0
         self._enterprise_tier = 0
         self._build_label = ""
+        self._fsid = ""
         self._session_uuid: str = str(uuid.uuid4()).upper()
         self._session_token: str = ""
         self._push_id: str = ""
@@ -2582,14 +2598,16 @@ class GeminiWebClient:
         """模型目录 otAQ7b 的客户端扩展头。
 
         只写 [4] 时谷歌只回 Auto；必须带上页面声明的完整 features、client id 与构建标签，
-        Ultra / Pro 账号才会返回 4 Hydrogen / 4 Neon / 4 Carbon 等完整目录。
+        Ultra / Pro 账号才会返回 4 Hydrogen / 4 Neon / 4 Carbon 等完整目录。槽位必须与网页端
+        一致（29 槽，第 27 槽时区，第 28 槽 [1]），少槽会让谷歌回精简目录。
         """
         header = [
             1, None, None, None, None, None, "en", None,
             [4, 33, 22, 5, 6, 8, 16, 19, 20, 38],
             None, None, None, None, None, None, None,
             self._session_uuid, [self._build_label or ""],
-            _host_timezone(),
+            None, None, None, None, None, None, None, None, None,
+            _host_timezone(), [1],
         ]
         return json.dumps(header, separators=(",", ":"))
 
@@ -2842,7 +2860,7 @@ class GeminiWebClient:
         return self.model_probe_status()
 
     def _reset_model_catalog(self) -> None:
-        """换成另一账号后，之前的模型不能再显示，也不能用来给新账号路由。"""
+        """换成另一账号后，之前的模型和订阅等级都不能继承。"""
         self._available_models = []
         self._family_model = {}
         self._discovered_models = {}
@@ -2852,6 +2870,9 @@ class GeminiWebClient:
         self._model_notes = {}
         self._model_probe_attempt = None
         self._model_probe_last_success = None
+        self._account_tier = ""
+        self._account_tier_code = 0
+        self._enterprise_tier = 0
 
     @property
     def last_check_result(self) -> dict | None:
@@ -3005,6 +3026,9 @@ class GeminiWebClient:
         build = _CFB2H_RE.search(body)
         if build:
             self._build_label = build.group(1)
+        fsid = _extract_fsid(body)
+        if fsid:
+            self._fsid = fsid
         self._auth_expired = False
         self._auth_error = ""
         self._rotation_rejected_for = None
@@ -3248,11 +3272,17 @@ class GeminiWebClient:
 
             params = {
                 "rpcids": rpc_id,
+                "source-path": "/app",
+            }
+            if self._build_label:
+                params["bl"] = self._build_label
+            if self._fsid:
+                params["f.sid"] = self._fsid
+            params.update({
                 "hl": "en",
                 "_reqid": str(_rand_reqid()),
                 "rt": "c",
-                "source-path": "/app",
-            }
+            })
 
             cookies = self._get_cookies(BATCHEXECUTE_URL)
             headers = self._get_headers("POST", content_type="application/x-www-form-urlencoded")
@@ -3296,15 +3326,21 @@ class GeminiWebClient:
             form_data = {"f.req": req_data, "at": self._session_token}
             params = {
                 "rpcids": rpc_id,
+                "source-path": "/app",
+            }
+            if self._build_label:
+                params["bl"] = self._build_label
+            if self._fsid:
+                params["f.sid"] = self._fsid
+            params.update({
                 "hl": "en",
                 "_reqid": str(_rand_reqid()),
                 "rt": "c",
-                "source-path": "/app",
-            }
+            })
             cookies = self._get_cookies(BATCHEXECUTE_URL)
             headers = self._get_headers("POST", content_type="application/x-www-form-urlencoded")
             headers.update({
-                "x-goog-ext-525001261-jspb": "[1,null,null,null,null,null,null,null,[4]]",
+                "x-goog-ext-525001261-jspb": self._catalog_model_header(),
                 "x-goog-ext-73010989-jspb": "[0]",
                 "X-Same-Domain": "1",
             })
@@ -3719,8 +3755,6 @@ class GeminiWebClient:
                         body = json.loads(body_str)
                     except (json.JSONDecodeError, ValueError):
                         continue
-                    if isinstance(body, list):
-                        self._adopt_account_tier(body)
                     models_list = body[15] if isinstance(body, list) and len(body) > 15 else None
                     if not isinstance(models_list, list):
                         continue
@@ -3728,7 +3762,25 @@ class GeminiWebClient:
                     for m in models_list:
                         if isinstance(m, list) and m and isinstance(m[0], str):
                             discovered.append(m)
+                    if len(discovered) <= 1:
+                        tier, code, _ = _parse_account_tier(body)
+                        attrs = body[16] if len(body) > 16 and isinstance(body[16], list) else None
+                        caps = body[17] if len(body) > 17 and isinstance(body[17], list) else None
+                        check = getattr(self, "has_full_cookie_set", None)
+                        try:
+                            full = bool(check()) if callable(check) else False
+                        except Exception:
+                            full = False
+                        logger.info(
+                            "Reduced model catalog: models=%d tier=%s code=%s attrs=%s "
+                            "caps_len=%s caps_has_106=%s full_cookie_set=%s build_label=%s fsid=%s",
+                            len(discovered), tier, code, attrs,
+                            len(caps) if isinstance(caps, list) else None,
+                            bool(isinstance(caps, list) and 106 in caps),
+                            full, bool(self._build_label), bool(self._fsid),
+                        )
                     if self._apply_heartbeat_entries(discovered):
+                        self._adopt_account_tier(body)
                         return True
         except Exception as e:
             logger.debug(f"Model parse from status skipped: {e}")
@@ -4854,7 +4906,8 @@ class GeminiWebClient:
         """罐里装着浏览器推来的整套 Cookie（见 cookie_jar.FULL_SET_MARKERS）：它不在 accounts.json 里，
         被另一个谷歌登录的整套覆盖掉就找不回来。"""
         jar = self._cookie_jar
-        return jar is not None and jar.holds_full_set()
+        check = getattr(jar, "holds_full_set", None) if jar is not None else None
+        return bool(check()) if callable(check) else False
 
     async def _reload_cookies(self, psid: str | None, psidts: str | None,
                               cookies: list[StoredCookie] | None = None) -> dict:

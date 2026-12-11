@@ -23,9 +23,12 @@ CATALOG = list(CATALOG_NAMES)
 
 
 class _ConnectedClient:
-    def __init__(self, models=None, *, next_models=None, expired=False):
+    def __init__(self, models=None, *, next_models=None, tier="", next_tier=None, expired=False):
         self.is_healthy = not expired
         self.auth_expired = expired
+        self.account_tier = tier
+        self.email = ""
+        self.next_tier = next_tier
         self.probe_calls = 0
         self.next_models = next_models
         self._catalog = list(models) if models is not None else None
@@ -47,9 +50,14 @@ class _ConnectedClient:
             "last_success_at": self.last_success_at,
         }
 
+    def has_full_cookie_set(self):
+        return False
+
     async def probe_models(self):
         self.probe_calls += 1
         self.checked_at = MANUAL_CHECK
+        if self.next_tier is not None:
+            self.account_tier = self.next_tier
         if self.next_models is not None:
             self._catalog = list(self.next_models)
             self._available_models = list(self.next_models)
@@ -101,7 +109,8 @@ def test_status_separates_confirmed_models_from_legacy_fallback(client, pool, ro
 
 def test_manual_probe_changes_only_selected_account_even_with_scheduler_off(client, pool, monkeypatch):
     monkeypatch.setattr(settings, "model_probe_enabled", False)
-    selected, other = _ConnectedClient(next_models=CATALOG), _ConnectedClient(["gemini-4-hydrogen"])
+    selected = _ConnectedClient(next_models=CATALOG, tier="free", next_tier="ultra")
+    other = _ConnectedClient(["gemini-4-hydrogen"], tier="pro")
     first = _account("first", selected)
     first.request_count = 8
     first.consecutive_failures = 2
@@ -112,18 +121,33 @@ def test_manual_probe_changes_only_selected_account_even_with_scheduler_off(clie
     assert response.status_code == 200
     payload = response.json()
     assert payload["account_id"] == "first"
+    assert payload["tier"] == "ultra"
     assert payload["model_probe"]["status"] == "ok"
     assert payload["model_probe"]["models"] == CATALOG
     assert payload["model_probe"]["model_names"] == CATALOG_NAMES
     assert payload["model_probe"]["last_success_at"] == MANUAL_CHECK
     accounts = _accounts(client)
     assert accounts["first"]["model_probe"] == payload["model_probe"]
+    assert accounts["first"]["tier"] == "ultra"
     assert accounts["other"]["model_probe"]["models"] == ["gemini-4-hydrogen"]
+    assert accounts["other"]["tier"] == "pro"
     assert selected.probe_calls == 1
     assert other.probe_calls == 0
     assert first.status is AccountStatus.ACTIVE
     assert first.request_count == 8
     assert first.consecutive_failures == 2
+
+
+def test_status_exposes_email_and_cookie_set_completeness(client, pool):
+    configured = _ConnectedClient(CATALOG)
+    configured.email = "user@example.com"
+    configured.has_full_cookie_set = lambda: True
+    pool.append(_account("first", configured))
+
+    account = _accounts(client)["first"]
+
+    assert account["email"] == "user@example.com"
+    assert account["full_cookie_set"] is True
 
 
 @pytest.mark.parametrize("models, expected", [(None, "failed"), (CATALOG, "stale")])

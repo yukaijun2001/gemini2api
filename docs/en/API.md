@@ -793,7 +793,9 @@ curl http://localhost:5918/admin/status \
 | `accounts[].is_healthy` | Whether the client session is usable right now. `active` with `false` means temporarily unavailable (e.g. a network glitch), not yet judged as a dead session |
 | `accounts[].last_error` / `last_error_at` | Redacted summary and time of the most recent failure |
 | `accounts[].keepalive_mode` | Who keeps the cookies alive: `server` (default; the server rotates them on a timer) / `browser` (pushed by the browser keep-alive extension; the server does not rotate them — see `PUT /admin/accounts/{id}/cookies`) |
-| `accounts[].tier` / `tier_code` | Subscription tier auto-detected from the `otAQ7b` heartbeat: `free` / `plus` / `pro` / `ultra` / `unknown`; empty / `0` until the first successful heartbeat |
+| `accounts[].tier` / `tier_code` | Detected subscription tier and its code. Empty / `0` before the first successful probe; `unknown` / `0` if the probe succeeds without sufficient plan information, never `free` by default. A manual model probe also returns the account's current `tier`. |
+| `accounts[].email` | Gemini sign-in email detected from the homepage `oPEP7c`; empty until detected. |
+| `accounts[].full_cookie_set` | Whether the account jar holds the full browser cookie set (including the `gemini.google.com` OSID). `false` means only PSID/PSIDTS are present; the model catalog may collapse to Auto-only and the panel shows "Incomplete cookies". |
 | `model_breakers` | State of the model outage breaker per family (`GET /admin/accounts` carries it too); only families that ever had state are listed; see [Google-side outages](#google-side-outages) |
 | `model_breakers.*.state` | `closed`: Google is called as usual; `open`: the family is failing on Google's side and `/v1/chat/completions` requests with a fallback go straight to the fallback; `half_open`: the open period is over and the next request probes Google |
 | `model_breakers.*.enabled` | `MODEL_BREAKER_ENABLED`; with `false` the state is still recorded but Google is never bypassed |

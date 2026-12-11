@@ -287,6 +287,13 @@ function _accountKeepaliveTag(account) {
     return ` <span class="badge badge-info keepalive-tag" title="${escapeAttr(t('accounts.keepaliveBrowserHint'))}">${escapeHtml(t('accounts.keepaliveBrowser'))}</span>`;
 }
 
+// 「Cookie 不完整」小标签：新后端会告诉面板账号罐里有没有浏览器推来的整套 Cookie。
+// 只有 PSID/PSIDTS 时模型目录可能退化成 Auto-only，等级也会显示未知；老后端没有这个字段就不显示。
+function _accountCookieSetTag(account) {
+    if (account?.full_cookie_set !== false) return '';
+    return ` <span class="badge badge-warning cookie-set-tag" title="${escapeAttr(t('accounts.cookieSetIncompleteHint'))}">${escapeHtml(t('accounts.cookieSetIncomplete'))}</span>`;
+}
+
 // 账号订阅等级徽章：free / plus / pro / ultra，心跳还没探测到时显示「未知」。
 function _accountTierBadge(tier) {
     const map = {
@@ -296,7 +303,7 @@ function _accountTierBadge(tier) {
         ultra: ['badge-warning', 'accounts.tierUltra'],
     };
     const [cls, key] = map[String(tier || '').toLowerCase()] || ['badge-secondary', 'accounts.tierUnknown'];
-    return `<span class="badge ${cls}" title="${escapeAttr(t('accounts.tier'))}">${escapeHtml(t(key))}</span>`;
+    return `<span class="badge ${cls} account-tier-badge" title="${escapeAttr(t('accounts.tier'))}">${escapeHtml(t(key))}</span>`;
 }
 
 function renderAccountStatusGrid(accounts) {
@@ -313,7 +320,7 @@ function renderAccountStatusGrid(accounts) {
         <div class="provider-card">
             <div class="provider-card-header">
                 <h4>${escapeHtml(account.label || account.id)}</h4>
-                <div class="provider-card-badges">${_accountTierBadge(account.tier)}${getStatusBadge(account.status)}${_accountKeepaliveTag(account)}</div>
+                <div class="provider-card-badges">${_accountTierBadge(account.tier)}${getStatusBadge(account.status)}${_accountKeepaliveTag(account)}${_accountCookieSetTag(account)}</div>
             </div>
             <div class="account-detail">
                 <span class="label">${t('accounts.requests')}</span>
@@ -493,8 +500,11 @@ async function probeAccountModels(button) {
             showToast(t('accounts.modelProbe.failed'), 'error');
             return;
         }
-        const details = findButton()?.closest('.account-card')?.querySelector('.account-probe-details');
+        const card = findButton()?.closest('.account-card');
+        const details = card?.querySelector('.account-probe-details');
         if (details) details.innerHTML = _accountModelProbeDetails(probe);
+        const badge = card?.querySelector('.account-tier-badge');
+        if (badge && typeof result.tier === 'string') badge.outerHTML = _accountTierBadge(result.tier);
         const kind = probe.status === 'ok' ? 'success' : probe.status === 'stale' ? 'warning' : 'error';
         showToast(`${button.dataset.accountLabel || accountId}: ${_modelProbeMessage(probe.status)}`, kind);
         if (probe.status === 'ok') {
@@ -580,7 +590,7 @@ async function loadAccounts() {
                 <div class="account-card-header">
                     <div>
                         <h4>${escapeHtml(account.label || t('accounts.unnamed'))}</h4>
-                        <span class="text-muted">ID: ${escapeHtml(String(account.id ?? ''))}</span>${_accountKeepaliveTag(account)}
+                        <span class="text-muted">ID: ${escapeHtml(String(account.id ?? ''))}</span>${_accountKeepaliveTag(account)}${_accountCookieSetTag(account)}
                     </div>
                     <div class="account-card-badges">${_accountTierBadge(account.tier)}${getStatusBadge(account.status)}</div>
                 </div>

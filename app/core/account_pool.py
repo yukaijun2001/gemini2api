@@ -372,6 +372,17 @@ def _account_can_probe_models(account: Account) -> bool:
                 and client.is_healthy and not getattr(client, "auth_expired", False))
 
 
+def _client_has_full_cookie_set(client) -> bool:
+    """账号罐里是否有浏览器推来的整套 Cookie（含 gemini.google.com 的 OSID）。"""
+    check = getattr(client, "has_full_cookie_set", None)
+    if not callable(check):
+        return False
+    try:
+        return bool(check())
+    except Exception:
+        return False
+
+
 def _account_model_probe(account: Account) -> dict:
     read = getattr(account.client, "model_probe_status", None)
     status = read() if callable(read) else None
@@ -1275,7 +1286,11 @@ class AccountPool:
             await account.client.probe_models()
         if self._get_account(account_id) is not account:
             return None
-        return {"account_id": account.id, "model_probe": _account_model_probe(account)}
+        return {
+            "account_id": account.id,
+            "tier": getattr(account.client, "account_tier", ""),
+            "model_probe": _account_model_probe(account),
+        }
 
     async def model_probe_loop(self) -> None:
         """只在现有心跳没及时更新时补查；与手动探测共享账号的最近结果，且不占生成请求槽位。"""
@@ -1572,6 +1587,8 @@ class AccountPool:
                 "models_count": len(own_models[a.id]),
                 "tier": getattr(a.client, "account_tier", "") if a.client else "",
                 "tier_code": getattr(a.client, "account_tier_code", 0) if a.client else 0,
+                "email": getattr(a.client, "email", "") if a.client else "",
+                "full_cookie_set": _client_has_full_cookie_set(a.client),
                 "proxy": mask_proxy(a.proxy),
                 "model_probe": _account_model_probe(a),
                 # browser = cookie 由浏览器保活插件推送、服务端不轮换；server = 服务端轮换（默认）

@@ -2,6 +2,7 @@
 
 import asyncio
 import json
+import logging
 from types import SimpleNamespace
 
 import pytest
@@ -19,6 +20,14 @@ def _entry(model, name, caption, *, labeled=True):
     return body
 
 
+def _raw_entry(model_id, category, note, display, number):
+    body = [None] * 20
+    body[0], body[1], body[11], body[12], body[17], body[19] = (
+        model_id, category, note, display, number, display,
+    )
+    return body
+
+
 AUTO = _entry("gemini-3-flash-lite-advanced", "Auto", "Adapts to your needs")
 HYDROGEN = _entry("gemini-3-flash-advanced", "4 Hydrogen", "Everyday Help", labeled=False)
 NEON = _entry("gemini-3-pro-advanced", "4 Neon", "Deeper analysis")
@@ -28,9 +37,11 @@ MODEL_IDS = ["gemini-auto", "gemini-4-hydrogen", "gemini-4-neon", "gemini-4-carb
 MODEL_NAMES = dict(zip(MODEL_IDS, ["Auto", "4 Hydrogen", "4 Neon", "4 Carbon"]))
 
 
-def _catalog(entries, *, rpc="otAQ7b"):
+def _catalog(entries, *, rpc="otAQ7b", tier_attrs=None, tier_caps=None):
     payload = [None] * 16
     payload[15] = entries
+    if tier_attrs is not None or tier_caps is not None:
+        payload.extend((tier_attrs, tier_caps))
     return SimpleNamespace(status_code=200, text=json.dumps([["wrb.fr", rpc, json.dumps(payload)]]))
 
 
@@ -158,8 +169,59 @@ def test_overlapping_probes_and_recent_heartbeat_reuse_one_catalog_request(make_
     asyncio.run(exercise())
 
 
+def test_auto_only_catalog_confirms_auto_but_does_not_imply_free(make_client):
+    transport = _Transport(_catalog(MENU, tier_attrs=[16], tier_caps=[106]))
+    client = make_client(transport)
+
+    async def exercise():
+        assert (await client.probe_models())["models"] == MODEL_IDS
+        assert (client.account_tier, client.account_tier_code) == ("ultra", 3)
+
+        # A successful probe can report a known model without proving the plan.
+        transport.response = _catalog([AUTO], tier_attrs=[38], tier_caps=[82])
+        snapshot = await client.probe_models(max_age=0)
+        assert snapshot["status"] == "ok"
+        assert snapshot["models"] == ["gemini-auto"]
+        assert (client.account_tier, client.account_tier_code) == ("unknown", 0)
+
+    asyncio.run(exercise())
+
+
+def test_reduced_catalog_logs_diagnostics_without_cookie_values(make_client, caplog):
+    caplog.set_level(logging.INFO, logger=gc.logger.name)
+    client = make_client(_Transport(_catalog([AUTO], tier_attrs=[38], tier_caps=[82])))
+
+    asyncio.run(client.probe_models())
+
+    messages = [record.getMessage() for record in caplog.records]
+    assert any("Reduced model catalog" in message for message in messages)
+    assert not any("__Secure" in message or "PSID" in message for message in messages)
+
+
+def test_real_ultra_catalog_yields_four_models_and_ultra_tier(make_client):
+    entries = [
+        _raw_entry("1d44b34bcaa1c04d", "Auto", "Auto", "Auto", 6),
+        _raw_entry("56fdd199312815e2", "4 Hydrogen", "Everyday help", "4 Hydrogen", 1),
+        _raw_entry("797f3d0293f288ad", "Neon", "Deeper analysis", "4 Neon", 3),
+        _raw_entry("95a4c0abcba24364", "Carbon", "Code & complex work", "4 Carbon", 8),
+    ]
+    transport = _Transport(_catalog(entries, tier_attrs=[16, 17, 38],
+                                    tier_caps=[2, 106]))
+    client = make_client(transport)
+
+    async def exercise():
+        snapshot = await client.probe_models()
+        assert snapshot["status"] == "ok"
+        assert snapshot["models"] == [
+            "gemini-auto", "gemini-4-hydrogen", "gemini-4-neon", "gemini-4-carbon",
+        ]
+        assert (client.account_tier, client.account_tier_code) == ("ultra", 3)
+
+    asyncio.run(exercise())
+
+
 def test_cookie_replacement_drops_previously_confirmed_models_if_new_status_is_unreadable(make_client, monkeypatch):
-    client = make_client(_Transport(_catalog(MENU)))
+    client = make_client(_Transport(_catalog(MENU, tier_attrs=[16], tier_caps=[106])))
 
     async def renew():
         client._session_token = "fake-new-token"
@@ -170,12 +232,14 @@ def test_cookie_replacement_drops_previously_confirmed_models_if_new_status_is_u
 
     async def exercise():
         assert (await client.probe_models())["models"] == MODEL_IDS
+        assert client.account_tier == "ultra"
         assert (await client.reload_cookies("different-account", "new-value"))["success"]
         snapshot = client.model_probe_status()
         assert snapshot["status"] == "failed"
         assert snapshot["models"] == [] and snapshot["model_names"] == {}
         assert snapshot["last_success_at"] is None
         assert client._route_model("gemini-4-carbon") is None
+        assert (client.account_tier, client.account_tier_code, client.enterprise_tier) == ("", 0, 0)
 
     asyncio.run(exercise())
 
