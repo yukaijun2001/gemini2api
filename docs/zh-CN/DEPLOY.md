@@ -13,6 +13,23 @@
 | 操作系统 | Linux/Mac/Windows | 任何支持 Docker 的系统 |
 | 网络 | 直连 gemini.google.com | 需要能访问 Google 服务 |
 
+## 服务器 Docker 一键部署 / 更新
+
+准备 Git、运行中的 Docker 和 Docker Compose v2.24.4 或更新版本。首次在服务器克隆包含 `deploy.sh` 的仓库，然后在仓库目录执行：
+
+```bash
+./deploy.sh
+```
+
+后续更新重跑同一条命令。脚本跟随当前分支配置的上游（普通克隆通常是 `origin/main`），只允许快进更新；有未提交的改动、独有提交或分支已分叉时会停止，不覆盖本地代码。它从更新后的源码构建镜像，构建成功后才更新容器，并等待 `/health` 通过。
+
+- **端口**：宿主机 `10006` → 容器 `5918`；面板地址为 `http://服务器IP:10006/`。使用反向代理时，也把上游指向宿主机 `10006`。
+- **首次登录**：没配置过 `ADMIN_API_KEY` 或 `API_KEY` 时，在服务器运行 `./deploy.sh --show-key` 查看自动生成的登录密钥。旧部署已配置密钥的，继续使用原密钥。
+- **业务配置**：在面板「账号管理」「API 管理」和「设置」中操作。脚本不创建或修改宿主机 `.env`；旧部署已有的 `.env` 仍会被读取。自动生成的密钥和面板数据都保存在 `data/`，更新时请保留此目录。
+- **查看日志**：`docker compose -f docker-compose.yml -f docker-compose.deploy.yml logs --tail=100 gemini2api`。
+
+下方手动部署章节使用预构建镜像和原端口；不是运行 `deploy.sh` 的前置步骤。
+
 ## 获取 Cookie
 
 ### 前置条件

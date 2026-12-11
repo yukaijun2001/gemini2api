@@ -1,4 +1,5 @@
 import math
+import os
 import string
 import secrets
 import logging
@@ -8,16 +9,30 @@ from pydantic_settings import BaseSettings
 from pydantic import ValidationInfo, field_validator, model_validator
 
 from app.core.settings_overrides import THINKING_DEFAULT_LEVELS, apply_overrides
+from app.utils.atomic_io import atomic_write_text
 
 logger = logging.getLogger(__name__)
 
 APP_VERSION = "1.6.61"
+_DEPLOY_API_KEY_FILE = os.environ.get("GEMINI2API_API_KEY_FILE")
 
 
 def _generate_api_key() -> str:
     chars = string.ascii_letters + string.digits
     suffix = "".join(secrets.choice(chars) for _ in range(32))
     return f"sk-{suffix}"
+
+
+def _load_or_create_api_key(path: Path) -> str:
+    """Keep the generated key on the deployment's data volume, not the image layer."""
+    try:
+        key = path.read_text(encoding="utf-8").strip()
+    except FileNotFoundError:
+        key = _generate_api_key()
+        atomic_write_text(path, key + "\n")  # Uses a 0600 temporary file.
+    if not key:
+        raise ValueError(f"Generated API key file is empty: {path}")
+    return key
 
 
 # 模型级熔断（v1.6.46 规格 C.4）的出厂值。字段名 = Settings 的属性名。
@@ -222,9 +237,11 @@ class Settings(BaseSettings):
     @classmethod
     def ensure_api_key(cls, v: str) -> str:
         v = v.strip()
-        if not v:
-            return _generate_api_key()
-        return v
+        if v:
+            return v
+        if _DEPLOY_API_KEY_FILE:
+            return _load_or_create_api_key(Path(_DEPLOY_API_KEY_FILE))
+        return _generate_api_key()
 
     @field_validator("default_thinking_level", mode="before")
     @classmethod
@@ -285,8 +302,7 @@ APPLIED_OVERRIDES = apply_overrides(settings)
 def _persist_api_key():
     # 仅当 API_KEY 未由真实环境变量显式提供（即本次为自动生成）时才落盘，
     # 避免覆盖运维通过 env 注入的固定 key。
-    import os
-    if os.environ.get("API_KEY", "").strip():
+    if _DEPLOY_API_KEY_FILE or os.environ.get("API_KEY", "").strip():
         return
 
     env_path = Path(".env")

@@ -6,8 +6,8 @@ RUN pip install --no-cache-dir --prefix=/install -r requirements.txt
 
 FROM python:3.12-slim
 
-RUN apt-get update && apt-get install -y --no-install-recommends \
-    ca-certificates wget gosu && \
+RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+    ca-certificates wget gosu tzdata && \
     rm -rf /var/lib/apt/lists/*
 
 WORKDIR /app
@@ -18,7 +18,6 @@ COPY static/ ./static/
 # 烘焙 api/ 热更新资源（QR 配置/图片）进镜像，使镜像自包含：
 # 即使 docker run 不挂载 ./api:/app/api，/app/api 也存在，避免 StaticFiles 启动崩溃；
 # compose 的 bind mount 仍可在运行时覆盖这些默认资源。
-# 注意：仓库 .dockerignore 默认排除 api，发布流水线会在构建前临时取消该排除。
 COPY api/ ./api/
 COPY docker-entrypoint.sh /usr/local/bin/docker-entrypoint.sh
 

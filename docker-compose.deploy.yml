@@ -1,0 +1,18 @@
+# 由 deploy.sh 与 docker-compose.yml 一起加载；常规预构建镜像部署保持不变。
+services:
+  gemini2api:
+    image: gemini2api:local
+    build:
+      context: .
+    env_file: !override
+      # 新部署不需要 .env；已有的显式配置仍然有效。
+      - path: .env
+        required: false
+    environment:
+      GEMINI2API_API_KEY_FILE: /app/data/.bootstrap-api-key
+    ports: !override
+      - "10006:5918"
+    volumes: !override
+      # 源码镜像自带 tzdata，不依赖宿主机的时区文件。
+      - ./data:/app/data
+      - ./api:/app/api

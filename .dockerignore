@@ -1,6 +1,5 @@
 # Keep the Docker build context small and secret-free.
-# The image only needs app/, static/ and requirements.txt (see Dockerfile);
-# everything below is excluded from the build context.
+# Keep runtime data out of the build, including local additions to api/.
 
 # VCS
 .git
@@ -33,7 +32,10 @@ accounts.json
 *_rsa
 .cookies
 data
-api
+api/*
+!api/qr-config.json
+!api/sponsor-qr.png
+!api/wechat-qr.png
 
 # Python caches / virtualenvs
 __pycache__
@@ -47,7 +49,8 @@ env
 refresher
 
 # Compose & misc
-docker-compose.yml
+docker-compose*.yml
+deploy.sh
 monitor_session.sh
 
 # OS
