@@ -124,7 +124,7 @@ def test_system_instruction_snake_case_regression_identical(gem_client, monkeypa
         headers=_AUTH,
     )
     assert r.status_code == 200, r.text
-    assert captured["prompt"] == "System: be nice\n\nHuman: hi"
+    assert captured["prompt"] == "System: be nice\n\nhi"
 
 
 def test_inline_data_camel_reaches_attachments(gem_client, monkeypatch):

@@ -360,4 +360,7 @@ async def parse_tool_response_with_retry(text: str, regenerate) -> dict:
 
 
 def estimate_tokens(text: str) -> int:
-    return len(text) // 4
+    text = text or ""
+    # 短文本（"hi"）按 len//4 会算成 0；非空请求至少记 1 个输入 token，
+    # 否则按-key 用量统计会出现“发了请求但 input_tokens=0”。
+    return max(1, len(text) // 4) if text else 0

@@ -213,7 +213,7 @@ _AUTH = {"Authorization": "Bearer sk-test-key"}
 U1 = {"role": "user", "content": "u1"}
 A1 = {"role": "assistant", "content": "a1"}
 U2 = {"role": "user", "content": "u2"}
-FULL_HISTORY = "Human: u1\n\nAssistant: a1\n\nHuman: u2"
+FULL_HISTORY = "Human: u1\n\nAssistant: a1\n\nu2"
 _TOOLS = [{"type": "function", "function": {
     "name": "get_weather", "description": "w",
     "parameters": {"type": "object", "properties": {"city": {"type": "string"}}},
@@ -477,7 +477,7 @@ def test_a_pin_lost_at_send_time_goes_straight_to_the_full_history_and_keeps_thi
     call = other.calls[-1]
     assert call["conv"] == "", "改发完整历史 = 新开会话，不带续接参数"
     if mode == "buffered":
-        assert "Human: u1" in call["prompt"] and "Human: u2" in call["prompt"]
+        assert "Human: u1" in call["prompt"] and "u2" in call["prompt"]
     else:
         assert call["prompt"] == FULL_HISTORY
     assert call["thinking"] == thinking, "完整历史重试把这一轮的思考档位丢了"
@@ -705,7 +705,7 @@ def test_buffered_full_history_retry_keeps_the_tool_definitions(wired):
     _chat(w, [U1, A1, U2], stream=True, tools=_TOOLS)
 
     fresh = [c for u in w.ups for c in u.calls
-             if c["conv"] == "" and "Human: u1" in c["prompt"] and "Human: u2" in c["prompt"]]
+             if c["conv"] == "" and "Human: u1" in c["prompt"] and "u2" in c["prompt"]]
     assert fresh, [u.calls for u in w.ups]
     assert all("get_weather" in c["prompt"] for c in fresh), fresh
 
@@ -922,7 +922,7 @@ def test_one_new_user_message_still_resumes(wired, messages):
 U3 = {"role": "user", "content": "u3"}
 FB_ANSWER = "fallback answer"
 TURN3 = [U1, A1, U2, {"role": "assistant", "content": FB_ANSWER}, U3]
-TURN3_HISTORY = f"Human: u1\n\nAssistant: a1\n\nHuman: u2\n\nAssistant: {FB_ANSWER}\n\nHuman: u3"
+TURN3_HISTORY = f"Human: u1\n\nAssistant: a1\n\nHuman: u2\n\nAssistant: {FB_ANSWER}\n\nu3"
 
 
 def _fallback_data():

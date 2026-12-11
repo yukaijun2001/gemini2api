@@ -991,6 +991,14 @@ def _non_assistant_prompt(prompt: str) -> str:
         pos = m.start()
     if role != "Assistant":
         kept.append(prompt[pos:])
+    else:
+        # build_prompt_from_messages 不再给“当前这一轮用户消息”加 Human: 前缀；
+        # 它紧跟在 assistant 段之后、用空行分隔。最后一段没有角色前缀时按用户内容保留，
+        # 否则用户让模型复述套话会被误判成失败回复。
+        tail = prompt[pos:]
+        sep = tail.rfind("\n\n")
+        if sep != -1:
+            kept.append(tail[sep:])
     return "".join(kept)
 
 

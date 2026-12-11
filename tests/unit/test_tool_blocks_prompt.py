@@ -50,7 +50,7 @@ def test_plain_text_blocks_regression():
 def test_unknown_blocks_still_skipped():
     p = build_prompt_from_messages(
         [{"role": "user", "content": [{"type": "image", "source": {"data": "x"}}, {"type": "text", "text": "hi"}]}])
-    assert p == "Human: hi"
+    assert p == "hi"
 
 
 _AUTH = {"Authorization": "Bearer sk-test-key"}

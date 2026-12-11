@@ -69,8 +69,10 @@ def build_prompt_from_messages(messages: list[dict], system: str | None = None,
     if system:
         parts.append(f"System: {system}")
 
-    for msg in messages:
+    last_index = len(messages) - 1
+    for index, msg in enumerate(messages):
         role = msg.get("role", "user")
+        raw_content = msg.get("content")
         # content 显式为 None（OpenAI 的 assistant + tool_calls 消息常见形态）此前落入
         # f-string 直接渲染出 Python 字面量 "None"；改为 or "" 兜底成空串。
         content = msg.get("content") or ""
@@ -129,7 +131,16 @@ def build_prompt_from_messages(messages: list[dict], system: str | None = None,
         if role in ("system", "developer"):
             parts.append(f"System: {content}")
         elif role == "user":
-            parts.append(f"Human: {content}")
+            # 最后一条用户消息就是这一轮真正发给 Gemini 的内容：网页端会把它原样显示成
+            # 用户气泡，不能带 "Human:" 前缀。历史轮次仍带角色标签，模型才能分清上下文。
+            # 工具结果 / 工具调用 / 带工具提示词时保留前缀，避免改变既有的工具循环排版。
+            toolish = bool(msg.get("tool_calls")) or (
+                isinstance(raw_content, list)
+                and any(isinstance(b, dict) and b.get("type") in ("tool_result", "tool_use")
+                        for b in raw_content)
+            )
+            current_turn = index == last_index and not tool_prompt and not toolish
+            parts.append(content if current_turn else f"Human: {content}")
         elif role in ("assistant", "model"):
             parts.append(f"Assistant: {content}")
         elif role in ("tool", "function"):

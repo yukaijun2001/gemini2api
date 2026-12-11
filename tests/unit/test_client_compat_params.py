@@ -25,7 +25,7 @@ from app.utils.prompt import build_prompt_from_messages
 def test_developer_messages_reach_the_gemini_prompt():
     prompt = build_prompt_from_messages([{"role": "developer", "content": "只用中文回答"},
                                          {"role": "user", "content": "hi"}])
-    assert prompt == "System: 只用中文回答\n\nHuman: hi"
+    assert prompt == "System: 只用中文回答\n\nhi"
 
 
 def test_codex_developer_items_survive_the_responses_gemini_path():

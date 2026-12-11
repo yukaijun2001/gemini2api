@@ -30,7 +30,7 @@ class TestBuildPromptFromMessages:
         out = prompt.build_prompt_from_messages(
             [{"role": "user", "content": [{"type": "text", "text": "a"}, {"type": "text", "text": "b"}]}]
         )
-        assert "Human: a\nb" in out
+        assert out == "a\nb"
 
     def test_tool_prompt_appended(self):
         out = prompt.build_prompt_from_messages([{"role": "user", "content": "x"}], tool_prompt="TOOLS")
@@ -71,17 +71,17 @@ class TestBuildPromptFromMessagesNonStrContentR5:
         """没有 tool_calls 时旧代码本就不抛（f-string 隐式 str()），这里确认新分支
         不改变这条既有可用路径的输出。"""
         out = prompt.build_prompt_from_messages([{"role": "user", "content": {"foo": "bar"}}])
-        assert out == "Human: {'foo': 'bar'}"
+        assert out == "{'foo': 'bar'}"
 
-    def test_existing_str_and_list_behavior_byte_identical(self):
-        """零回归：既有 str/list content 的输出必须逐字节不变（新分支只在两者都不是时触发）。"""
+    def test_existing_str_and_list_behavior(self):
+        """当前轮用户消息不带 Human: 前缀；助手/工具消息的格式化保持不变。"""
         str_out = prompt.build_prompt_from_messages([{"role": "user", "content": "hi"}])
-        assert str_out == "Human: hi"
+        assert str_out == "hi"
 
         list_out = prompt.build_prompt_from_messages(
             [{"role": "user", "content": [{"type": "text", "text": "a"}, {"type": "text", "text": "b"}]}]
         )
-        assert list_out == "Human: a\nb"
+        assert list_out == "a\nb"
 
         str_with_tool_calls = prompt.build_prompt_from_messages([{
             "role": "assistant", "content": "thinking...",
