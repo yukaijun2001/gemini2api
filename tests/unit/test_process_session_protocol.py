@@ -66,6 +66,7 @@ def test_build_inner_temporary_chat_slots():
         model_hash="797f3d0293f288ad",
         model_mode=3,
         thinking_level=2,
+        temporary_chat=True,
     )
     inner = ps.build_inner(request)
     assert inner[0][0] == ""  # 正文槽为空，prompt 在 req1
@@ -74,7 +75,7 @@ def test_build_inner_temporary_chat_slots():
     assert inner[7] == 1
     assert inner[17] == [[0]]
     assert inner[30] == [4, 27, 28, 16, 19, 12]
-    assert inner[41] == [2]
+    assert inner[41] == [1]   # 与网页端普通会话一致（[2] 会让上游稳定回拒答套话）
     assert inner[45] == 1  # Temporary Chat
     assert inner[59] == request.request_id
     assert inner[79] == 3
@@ -153,5 +154,38 @@ def test_build_channel_headers_contains_required_lines():
     model_line = [l for l in lines if l.startswith("x-goog-ext-525001261-bin:")][0]
     model = _decode_jspb(base64.b64decode(model_line.split(":", 1)[1]))
     assert model[5] == [b"hash"]
-    assert model[8] == [1]  # Temporary Chat
+    assert model.get(8, [0]) in ([0], [b"\x00"])  # 第 7 槽 = 0（普通会话）
     assert model[17] == [b"CLIENT"]
+
+
+def test_inner_carries_botguard_token_when_present():
+    """网页端普通会话：inner[3]=WAA 令牌、inner[4]=它绑定的盐。"""
+    request = ps.ProcessSessionRequest(
+        prompt="x", model_hash="hash", model_mode=3, thinking_level=1,
+        attestation_token="!" + "a" * 40, attestation_salt="b" * 32,
+    )
+    inner = ps.build_inner(request)
+    assert inner[3] == "!" + "a" * 40
+    assert inner[4] == "b" * 32
+    assert inner[45] is None          # 普通会话不写 Temporary Chat 槽
+    assert inner[41] == [1]
+    assert inner[91] == 1
+
+
+def test_inner_without_token_keeps_web_fallback_shape():
+    request = ps.ProcessSessionRequest(prompt="x", model_hash="hash", model_mode=3, thinking_level=1)
+    inner = ps.build_inner(request)
+    assert inner[3] is None           # 网页端 WAA 不可用时写 null
+    assert len(inner[4]) == 32        # 盐仍然随机生成
+
+
+def test_model_header_marks_normal_conversation():
+    request = ps.ProcessSessionRequest(prompt="x", model_hash="hash", model_mode=3, thinking_level=1)
+    header = ps.build_channel_headers(request=request, api_key="k", server_token="s",
+                                      sapisid_hash="", elapsed_ms=0)
+    model_line = [l for l in header.split("\r\n") if l.startswith("x-goog-ext-525001261-bin:")][0]
+    from tests.unit.test_process_session_protocol import _decode_jspb
+    import base64
+    model = _decode_jspb(base64.b64decode(model_line.split(":", 1)[1]))
+    # 第 7 槽 = 0（普通会话）会编码成 varint，存在但值为 0
+    assert model.get(8, [0]) in ([0], [b"\x00"], [])

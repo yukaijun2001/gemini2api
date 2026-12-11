@@ -9,14 +9,20 @@
 本模块只负责协议本身：JSPB(protobuf) 编码、帧解析、WebChannel 会话。
 模型路由、失败套话识别、图片下载、超时预算仍由 ``gemini_client`` 负责。
 
-当前采用网页端的 **Temporary Chat** 形态（header 第 7 槽 = 1、inner[45] = 1）：
+形状与网页端**普通会话**（保存历史）一致，并按网页端携带内容绑定令牌：
 
 * 与网页端同一套 99 槽 payload，用户输入只放在 ``req1`` 的 prompt 槽，不带
   ``Human:`` 之类前缀；
-* 不需要 WAA/BotGuard 令牌（inner[3] 为 null）；保存历史的普通会话需要该令牌，
-  而 Temporary Chat 在网页端本身就是不落历史、由客户端自己带上下文的形态；
-* 会话上下文由本服务按完整历史重发（见 routers/openai.py 的 ``_resume_target``），
-  不依赖上游的会话续接令牌。
+* 模型头第 7 槽 = 0（保存历史的普通会话），不写 ``inner[45]``（那是 Temporary Chat 槽）；
+* ``inner[3]`` = WAA + BotGuard 令牌（见 ``app.core.botguard``），``inner[4]`` = 它绑定的 32 位盐；
+  拿不到令牌时按网页端“WAA 不可用”形态写 null，照常发送；
+* 服务端不依赖上游的会话续接令牌：上下文由本服务按完整历史重发
+  （见 routers/openai.py 的 ``_resume_target``）。
+
+真机对照（同一个 Ultra 账号、同一个问题）：
+Temporary Chat + ``inner[41]=[2]`` 会稳定拿到“我只是一个语言模型……”的拒答，
+普通会话 + 网页端其余槽位（``inner[41]=[1]``、``inner[91]=1``、``inner[3]`` 带令牌）
+才能拿到正常回答。
 """
 
 from __future__ import annotations
@@ -138,7 +144,11 @@ class ProcessSessionRequest:
     auth_user: int = 0
     request_id: str = ""
     attachments: list | None = None
-    temporary_chat: bool = True
+    temporary_chat: bool = False
+    # 内容绑定令牌：inner[3]=attestation_token（"!" 开头）、inner[4]=attestation_salt（32 位 hex）。
+    # 空串 = 网页端“WAA 不可用”形态，照发 null。
+    attestation_token: str = ""
+    attestation_salt: str = ""
     timeout: float = 120.0
 
 
@@ -234,17 +244,22 @@ def build_inner(request: ProcessSessionRequest) -> list:
     inner: list[Any] = [None] * 99
     inner[0] = message
     inner[1] = [request.language]
-    inner[4] = salt
+    if request.attestation_token and request.attestation_salt:
+        inner[3] = request.attestation_token
+        inner[4] = request.attestation_salt
+    else:
+        inner[4] = salt
     inner[6] = [0]
     inner[7] = 1
     inner[10] = 1
     inner[11] = 0
-    inner[17] = [[0]]
+    inner[17] = [[0]]  # 网页端首轮 Turn Count 结构
     inner[18] = 0
     inner[27] = 1
     inner[30] = [4, 27, 28, 16, 19, 12]
-    inner[41] = [2]
+    inner[41] = [1]
     if request.temporary_chat:
+        # 网页端 Temporary Chat 槽；普通会话不写（对齐网页端真实请求）
         inner[45] = 1
     inner[49] = 0
     inner[53] = 0
@@ -255,7 +270,7 @@ def build_inner(request: ProcessSessionRequest) -> list:
     inner[79] = request.model_mode
     if request.thinking_level:
         inner[80] = request.thinking_level
-    inner[91] = 0
+    inner[91] = 1
     inner[96] = 0
     inner[98] = 1
     return inner

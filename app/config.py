@@ -13,7 +13,7 @@ from app.utils.atomic_io import atomic_write_text
 
 logger = logging.getLogger(__name__)
 
-APP_VERSION = "1.6.62"
+APP_VERSION = "1.6.63"
 _DEPLOY_API_KEY_FILE = os.environ.get("GEMINI2API_API_KEY_FILE")
 
 
@@ -105,6 +105,9 @@ class Settings(BaseSettings):
     # 上游回固定失败套话（“我只是个语言模型……”）时的同账号重试次数。
     # 这类套话是网页端随机反滥用/故障的产物，隔一两秒重发通常就能拿到正常回答。
     process_session_failure_retries: int = 2
+    # 生成时用 WAA + BotGuard 在请求里带上 inner[3]/inner[4]（网页端同款内容绑定令牌）。
+    # 关掉后按网页端「WAA 不可用」形态发 null。
+    gemini_botguard_enabled: bool = True
     api_key: str = ""
     # Cookie（PSIDTS）轮换循环的间隔（分钟）。这个循环现在启动就常驻，每一轮是 5 个上游
     # 请求，所以默认值直接决定后台自动化流量的规模；参考实现默认 1440 分钟、下限 10 分钟。

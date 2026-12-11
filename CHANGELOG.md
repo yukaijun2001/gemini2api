@@ -4,6 +4,26 @@
 
 ---
 
+## [1.6.63] - 2026-12-11
+
+### Added
+
+- 🛡️ **`inner[3]/inner[4]` 内容绑定令牌（WAA + BotGuard，路线 1）**：新增
+  `app/core/botguard.py`，向 `waa-pa.clients6.google.com/.../Waa/Create` 取 bytecode 与
+  BotGuard 脚本，在进程内嵌 V8（`mini-racer`）里执行
+  `botguard.bg(bytecode).invoke(cb, false, [{qh, cid}])`，得到网页端同款的 `!` 开头令牌；
+  `qh = SHA256(prompt + salt_hex)`，盐值 32 位 hex 写入 `inner[4]`。
+  V8 在独立线程里跑（`asyncio.to_thread`），不占事件循环；bytecode/脚本缓存 10 分钟；
+  签名失败按网页端“WAA 不可用”形态写 `null`，绝不因此 500。
+  开关 `GEMINI_BOTGUARD_ENABLED`（默认 1）。
+
+### Changed
+
+- 🔧 **生成请求改为网页端普通会话形态**：模型头第 7 槽 = 0、`inner[45]` 不写，
+  `inner[41]=[1]`、`inner[91]=1`（与网页端真实请求一致）。此前 `inner[41]=[2]` +
+  Temporary Chat 会稳定收到「我只是一个语言模型……」的拒答。
+- 📦 运行依赖新增 `mini-racer==0.14.1`（Docker 里随 requirements.txt 安装）。
+
 ## [1.6.62] - 2026-12-11
 
 ### Fixed

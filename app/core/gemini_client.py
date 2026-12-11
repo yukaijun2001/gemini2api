@@ -21,6 +21,7 @@ from curl_cffi.requests import AsyncSession, RequestsError
 
 from app.config import settings
 from app.core import keepalive_modes
+from app.core import botguard
 from app.core import process_session as ps
 from app.core.fingerprint.config import fingerprint_config
 from app.core.fingerprint.header_builder import header_builder
@@ -4316,8 +4317,9 @@ class GeminiWebClient:
         attempts = max(1, int(getattr(settings, "process_session_failure_retries", 2)) + 1)
         for attempt in range(attempts):
             budget = _generate_timeout(resolved, prompt, self._model_table())
+            attestation = await self._process_session_attestation(prompt, budget)
             request = self._process_session_payload_request(prompt, resolved, file_ids,
-                                                            extended_thinking, budget)
+                                                            extended_thinking, budget, attestation)
             emitted_text = ""
             emitted_thoughts = ""
             last_text = ""
@@ -4824,7 +4826,7 @@ class GeminiWebClient:
 
     def _process_session_payload_request(self, prompt: str, resolved: str,
                                          file_ids: list | None, extended_thinking,
-                                         budget: float) -> ps.ProcessSessionRequest:
+                                         budget: float, attestation=None) -> ps.ProcessSessionRequest:
         info = (self._model_table().get(resolved) or {})
         model_hash = str(info.get("id") or "")
         if not model_hash:
@@ -4845,9 +4847,28 @@ class GeminiWebClient:
             build_label=self._build_label or "",
             auth_user=self._auth_user,
             attachments=message_files,
-            temporary_chat=True,
+            temporary_chat=False,
+            attestation_token=getattr(attestation, "token", "") or "",
+            attestation_salt=getattr(attestation, "salt", "") or "",
             timeout=budget,
         )
+
+    async def _process_session_attestation(self, prompt: str, budget: float):
+        """网页端的 inner[3]/inner[4]：WAA + BotGuard 内容绑定令牌。失败返回 None（写 null）。"""
+        if not getattr(settings, "gemini_botguard_enabled", True):
+            return None
+        if not botguard.available():
+            logger.info("BotGuard disabled: mini-racer is not installed")
+            return None
+        http = self.__dict__.get("_http")
+        if http is None:
+            return None
+        try:
+            async with asyncio.timeout(min(budget, 45.0)):
+                return await botguard.sign(http, prompt, cid="")
+        except (asyncio.TimeoutError, TimeoutError):
+            logger.warning("BotGuard signing timed out; sending the request without it")
+            return None
 
     async def _process_session_events(self, request: ps.ProcessSessionRequest):
         cookies = self._get_cookies(ps.PROCESS_SESSION_URL)
@@ -4873,8 +4894,9 @@ class GeminiWebClient:
                                     file_ids: list | None, extended_thinking) -> dict:
         """跑完一轮 processSession 并返回与旧 _parse_output 同形状的结果。"""
         budget = _generate_timeout(resolved, prompt, self._model_table())
+        attestation = await self._process_session_attestation(prompt, budget)
         request = self._process_session_payload_request(prompt, resolved, file_ids,
-                                                        extended_thinking, budget)
+                                                        extended_thinking, budget, attestation)
         text = ""
         thoughts = ""
         images: list[dict] = []
