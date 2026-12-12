@@ -354,13 +354,28 @@ class BrowserWorker:
             if await send.count() == 0:
                 raise RuntimeError("Gemini send button not found")
             await send.click()
-            try:
-                await asyncio.wait_for(account._capture_event.wait(), request.timeout_ms / 1000)
-            except asyncio.TimeoutError as exc:
-                raise RuntimeError("timed out waiting for processSession capture") from exc
-            captures = [item for item in account.captures if item.sequence > before]
+            deadline = time.monotonic() + request.timeout_ms / 1000
+            # A page can emit several processSession requests for bootstrap,
+            # polling and telemetry. The request carrying the user's message
+            # is the one with req0/req1 form fields; do not return the first
+            # empty poll merely because it happened after the click.
+            captures: list[CapturedRequest] = []
+            while time.monotonic() < deadline:
+                captures = [
+                    item for item in account.captures
+                    if item.sequence > before
+                    and ("req0___data__=" in item.body or "req1___data__=" in item.body)
+                ]
+                if captures:
+                    break
+                account._capture_event.clear()
+                remaining = max(0.05, deadline - time.monotonic())
+                try:
+                    await asyncio.wait_for(account._capture_event.wait(), min(remaining, 0.5))
+                except asyncio.TimeoutError:
+                    pass
             if not captures:
-                raise RuntimeError("no processSession request captured")
+                raise RuntimeError("timed out waiting for user processSession capture")
             # Gemini renders the answer incrementally.  Read only the latest
             # model message after the network request has been observed; the
             # selector list spans current and older Gemini DOMs.
