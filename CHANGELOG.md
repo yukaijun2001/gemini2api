@@ -4,10 +4,25 @@
 
 ---
 
+## [1.6.67] - 2026-12-12
+
+### Fixed
+
+- 🔬 **按 Gemini Web 抓包修正 processSession WebChannel 编码**：`X-WebChannel-Content-Type` 使用
+  `application/x-protobuf`；`req0___data__`、`req1___data__` 和结束帧都以 Base64(JSPB) 发送，
+  不再把 JSPB 数组误发为 JSON 文本。真实浏览器抓包与回归测试已覆盖此形状。
+- 🏷️ **账号名强制为探测到的 Gemini 登录邮箱**：`POST /admin/accounts` 忽略客户端传来的
+  `label`，导入后写入 `client.email`；探测不到邮箱时返回 400 且不落盘，不再生成 `account-N`
+  标签。重复导入同一 PSID 仍是 409，但错误体附带 `account_id`/`email`，插件与面板因此能把
+  已有账号显示成邮箱名。启动加载时清空历史 `account-N`/昵称标签，初始化后再补上邮箱；
+  `PATCH /admin/accounts/{id}` 改为「重新探测邮箱」，手填标签一律 400。前端账号卡片、访问密钥
+  账号列表与插件侧栏都只显示邮箱（缺失时显示「邮箱待探测」），绝不再回退显示合成 ID。
+
 ## [1.6.66] - 2026-12-12
 
 ### Fixed
 
+- 🔬 **修复 processSession WebChannel 上行编码与网页端不一致**：真实网页抓包显示 `X-WebChannel-Content-Type` 是 `application/x-protobuf`，`req0___data__` / `req1___data__` / 结束帧值是 Base64(JSPB protobuf)。网关先前用了 `application/json+protobuf` 且把 JSPB 数组以 JSON 文本发送；上游仍回 HTTP 200，却可能产生不同的语义回答。现在头和所有 WebChannel 数据帧均与抓包对齐，并加入对应样本回归测试。实测同一句 Neon “你的模型id”请求：网关 medium 返回拒答、网页 low 正常；网页切为 medium 后也返回语言模型拒答，因此旧截图的结论受思考档位差异影响。
 - 🧩 **插件安装流程精简为三步**：账号页「下载插件」打开仅含三个步骤的弹窗：下载 ZIP、在系统文件选择器中选择插件目录并打开当前浏览器扩展管理页、打开插件侧栏。第二步验证所选目录顶层包含 `manifest.json`；浏览器仍需用户在扩展管理页确认加载。移除旧的一键导入、代理输入、密钥复制、状态和说明组件；插件未注入当前面板时，步骤 3 会刷新并在握手后自动打开插件。
 - 🧩 **修复手动加载插件后的误报**：浏览器扩展是在面板打开后才通过「加载已解压的扩展程序」安装时，
   content script 不会注入已经打开的旧页面，旧版「重新检测」因此永远显示未检测到。现在点击重新检测

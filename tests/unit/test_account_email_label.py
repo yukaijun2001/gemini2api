@@ -100,7 +100,23 @@ def test_init_account_client_uses_the_detected_email_for_a_default_label(pool):
     assert pool.saved()[0]["label"] == "user@gmail.com"
 
 
-def test_init_account_client_does_not_overwrite_a_manual_label(pool):
+def test_account_pool_rejects_import_when_email_cannot_be_detected(monkeypatch, pool):
+    class _NoEmailClient(_FakeClient):
+        def __init__(self, psid, psidts, proxy=""):
+            super().__init__(psid, psidts, proxy)
+            self.email = ""
+
+    monkeypatch.setattr(ap, "GeminiWebClient", _NoEmailClient)
+    account_pool = AccountPool()
+
+    with pytest.raises(ap.AccountEmailError):
+        asyncio.run(account_pool.add_account("P", "T", cookies=[]))
+
+    assert account_pool.accounts == []
+    assert pool.saved() == []
+
+
+def test_init_account_client_replaces_manual_label_with_detected_email(pool):
     pool.accounts_file.write_text(json.dumps({"accounts": [{
         "id": "account-0", "psid": "P", "psidts": "T", "label": "work",
     }]}), encoding="utf-8")
@@ -110,8 +126,8 @@ def test_init_account_client_does_not_overwrite_a_manual_label(pool):
 
     asyncio.run(account_pool._init_account_client(account))
 
-    assert account.label == "work"
-    assert pool.saved()[0]["label"] == "work"
+    assert account.label == "user@gmail.com"
+    assert pool.saved()[0]["label"] == "user@gmail.com"
 
 
 def test_add_account_without_a_label_uses_the_detected_email(pool):

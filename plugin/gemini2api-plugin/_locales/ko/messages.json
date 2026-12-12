@@ -790,5 +790,11 @@
         "content": "$1"
       }
     }
+  },
+  "emailNotDetected": {
+    "message": "이메일 감지 안 됨"
+  },
+  "errEmailNotDetected": {
+    "message": "Gemini 웹 로그인 이메일을 감지하지 못했습니다. 합성 계정 ID는 바인딩하지 않았습니다. Gemini에 로그인한 뒤 다시 시도하세요."
   }
 }

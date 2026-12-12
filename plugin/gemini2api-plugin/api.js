@@ -177,7 +177,11 @@ async function createAccount(cfg, label, psid, psidts, cookies = null, proxy = "
       ok: true,
       accountId: account.id,
       status: knownAccountStatus(account.status),
-      label: typeof account.label === "string" ? account.label : "",
+      label: typeof account.email === "string" && account.email.includes("@")
+        ? account.email
+        : typeof account.label === "string" && account.label.includes("@")
+          ? account.label
+          : "",
     };
   } catch {
     return { ok: false, error: t("errCreateRequestFail") };

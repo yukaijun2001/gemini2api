@@ -143,14 +143,17 @@ def test_cookie_header_alone_adds_an_account_with_the_full_set_installed_before_
     assert body["status"] == "ok"
     assert body["full_cookie_set"] is True
     assert body["account"] == {
-        "id": "account-0", "label": "work", "status": "active", "tier": "",
+        "id": "account-0", "label": "imported@example.com", "email": "imported@example.com",
+        "status": "active", "tier": "",
     }
     (first,) = pool.sent_on_first_app
     assert first["OSID"] == SECRETS["OSID"], "第一次 GET /app 就得带上 OSID，否则第一次初始化就被判过期"
     assert first["__Secure-OSID"] == SECRETS["__Secure-OSID"]
     assert first["SID"] == SECRETS["SID"] and first["__Secure-1PSID"] == PSID
     # accounts.json 照旧只存 psid / psidts（从整套里取）
-    assert pool.saved() == [{"id": "account-0", "psid": PSID, "psidts": PSIDTS, "label": "work"}]
+    assert pool.saved() == [{
+        "id": "account-0", "psid": PSID, "psidts": PSIDTS, "label": "imported@example.com",
+    }]
 
 
 def test_cookie_list_from_the_plugin_works_the_same(gem_client, pool):
@@ -169,10 +172,13 @@ def test_psid_and_psidts_only_behave_like_v1654(gem_client, pool):
     assert r.status_code == 200, r.text
     body = r.json()
     assert body["full_cookie_set"] is False
-    assert body["account"]["label"] == "old"
+    assert body["account"]["label"] == "imported@example.com"
     (first,) = pool.sent_on_first_app
     assert first == {"__Secure-1PSID": "PSID-LEGACY", "__Secure-1PSIDTS": "TS-LEGACY"}
-    assert pool.saved() == [{"id": "account-0", "psid": "PSID-LEGACY", "psidts": "TS-LEGACY", "label": "old"}]
+    assert pool.saved() == [{
+        "id": "account-0", "psid": "PSID-LEGACY", "psidts": "TS-LEGACY",
+        "label": "imported@example.com",
+    }]
 
 
 def test_legacy_add_calls_the_pool_exactly_like_v1654(gem_client, monkeypatch, tmp_path):
@@ -181,8 +187,13 @@ def test_legacy_add_calls_the_pool_exactly_like_v1654(gem_client, monkeypatch, t
     monkeypatch.setattr(ap.account_pool, "_accounts", [])
     calls = []
 
+    class _EmailClient:
+        is_healthy = True
+        email = "user@example.com"
+
     async def _init(self, account):
         calls.append(account.psid)
+        account.client = _EmailClient()
         account.status = AccountStatus.ACTIVE
 
     monkeypatch.setattr(AccountPool, "_init_account_client", _init)
@@ -351,6 +362,7 @@ def test_a_psid_switched_in_while_initializing_still_keeps_one(monkeypatch, tmp_
 
     class _Client:
         is_healthy = True
+        email = "user@example.com"
 
         def __init__(self, psid):
             self._psid = psid
@@ -389,6 +401,7 @@ def test_a_failed_initialization_releases_the_psid(monkeypatch, tmp_path):
 
     class _Client:
         is_healthy = True
+        email = "user@example.com"
 
     async def _init(self, account):
         calls.append(account.id)

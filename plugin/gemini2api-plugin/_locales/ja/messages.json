@@ -790,5 +790,11 @@
         "content": "$1"
       }
     }
+  },
+  "emailNotDetected": {
+    "message": "メール未検出"
+  },
+  "errEmailNotDetected": {
+    "message": "Gemini ウェブ版のログインメールを検出できませんでした。合成アカウント ID は登録していません。Gemini にログインして再試行してください。"
   }
 }

@@ -1,7 +1,9 @@
 """processSession/WebChannel 协议层单测：JSPB 编码、99 槽 payload、帧解析。"""
 
 import base64
+import asyncio
 import json
+from urllib.parse import parse_qs
 
 from app.core import process_session as ps
 
@@ -150,7 +152,7 @@ def test_build_channel_headers_contains_required_lines():
     lines = headers.split("\r\n")
     assert "X-Goog-Api-Key:key" in lines
     assert "X-Server-Token:server" in lines
-    assert "X-WebChannel-Content-Type:application/json+protobuf" in lines
+    assert "X-WebChannel-Content-Type:application/x-protobuf" in lines
     model_line = [l for l in lines if l.startswith("x-goog-ext-525001261-bin:")][0]
     model = _decode_jspb(base64.b64decode(model_line.split(":", 1)[1]))
     assert model[5] == [b"hash"]
@@ -189,3 +191,60 @@ def test_model_header_marks_normal_conversation():
     model = _decode_jspb(base64.b64decode(model_line.split(":", 1)[1]))
     # 第 7 槽 = 0（普通会话）会编码成 varint，存在但值为 0
     assert model.get(8, [0]) in ([0], [b"\x00"], [])
+
+
+def test_webchannel_data_encoding_matches_browser_base64_jspb():
+    req0 = ps.build_req0(
+        ps.ProcessSessionRequest("x", "hash", 3, 2, request_id="REQ"),
+        ps.build_inner(ps.ProcessSessionRequest("x", "hash", 3, 2, request_id="REQ")),
+    )
+    req1 = ps.build_req1("你的模型id")
+    assert ps._encode_webchannel_data(req0) == ps.encode_uri_component(
+        base64.b64encode(ps.encode_jspb(req0)).decode("ascii")
+    )
+    assert ps._encode_webchannel_data(req1) == "EhQIAUoQCg7kvaDnmoTmqKHlnotpZA%3D%3D"
+    assert ps._encode_webchannel_data(ps.CHANNEL_END_MESSAGE) == "IgEB"
+
+
+def test_process_session_send_and_end_use_browser_form_encoding():
+    class Response:
+        status_code = 200
+        text = ""
+
+    class Http:
+        def __init__(self):
+            self.calls = []
+
+        async def post(self, url, **kwargs):
+            self.calls.append((url, kwargs))
+            return Response()
+
+    request = ps.ProcessSessionRequest(
+        prompt="你的模型id", model_hash="797f3d0293f288ad", model_mode=3,
+        thinking_level=4, request_id="REQ",
+    )
+    http = Http()
+    session = ps.ProcessSession(
+        http, cookies={}, headers={}, request=request,
+        api_key="key", server_token="server", sapisid_hash="",
+    )
+    session._gsessionid = "gsession"
+    session._sid = "sid"
+    payloads = {}
+
+    async def run():
+        req0 = ps.build_req0(request, ps.build_inner(request))
+        req1 = ps.build_req1(request.prompt)
+        payloads.update(req0=req0, req1=req1)
+        await session.send(req0, req1)
+        await session.end()
+
+    asyncio.run(run())
+
+    request_form = parse_qs(http.calls[0][1]["data"])
+    assert request_form["count"] == ["2"]
+    assert request_form["req0___data__"] == [ps.encode_data(payloads["req0"])]
+    assert request_form["req1___data__"] == [ps.encode_data(payloads["req1"])]
+
+    end_form = parse_qs(http.calls[1][1]["data"])
+    assert end_form == {"count": ["1"], "ofs": ["2"], "req0___data__": [ps.encode_data(ps.CHANNEL_END_MESSAGE)]}

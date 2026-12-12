@@ -103,10 +103,13 @@ async def access_key_options(request: Request):
     模型名的口径与 GET /v1/models 保持一致（公开模型 + 第三方条目 + 已暴露的 gem），
     否则管理员在这里勾了一个客户端根本调不到的名字，限制就成了空气。
     """
-    accounts = [
-        {"id": a.id, "label": a.label or a.id, "status": a.status.value}
-        for a in account_pool.accounts
-    ]
+    accounts = []
+    for account in account_pool.accounts:
+        email = str(getattr(account.client, "email", "") or "").strip()
+        if not email:
+            email = account.label if "@" in (account.label or "") else ""
+        accounts.append({"id": account.id, "label": email, "email": email,
+                         "status": account.status.value})
 
     models = list(account_pool.models)
     pool = getattr(request.app.state, "api_key_pool", None)

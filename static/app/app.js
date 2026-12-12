@@ -135,7 +135,10 @@ async function loadDashboard() {
     section?.setAttribute?.('aria-busy', 'true');
     try {
         const data = await apiCall('GET', '/admin/status');
-        const accounts = data.accounts || [];
+        const accounts = (data.accounts || []).map(account => ({
+            ...account,
+            email: account.email || (String(account.label || '').includes('@') ? account.label : ''),
+        }));
 
         const activeCount = accounts.filter(a => a.status === 'active').length;
         const totalRequests = accounts.reduce((sum, a) => sum + (a.request_count || 0), 0);
@@ -332,11 +335,11 @@ function renderAccountStatusGrid(accounts) {
         return;
     }
 
-    // 安全：account.label 来自添加账号表单（后端逐字存储，无过滤），作为文本内容渲染前转义，防止存储型 XSS
+    // 始终展示检测到的 Gemini 邮箱，不回退显示 account-N。
     container.innerHTML = accounts.map(account => `
         <div class="provider-card">
             <div class="provider-card-header">
-                <h4>${escapeHtml(account.label || account.id)}</h4>
+                <h4>${escapeHtml(account.email || t('accounts.emailLabelUnavailable'))}</h4>
                 <div class="provider-card-badges">${_accountTierBadge(account.tier)}${getStatusBadge(account.status)}${_accountKeepaliveTag(account)}${_accountCookieSetTag(account)}${_accountEmailMismatchTag(account)}</div>
             </div>
             <div class="account-detail">
@@ -572,7 +575,10 @@ async function loadAccounts() {
     container?.setAttribute?.('aria-busy', 'true');
     try {
         const data = await apiCall('GET', '/admin/accounts');
-        const accounts = data.accounts || [];
+        const accounts = (data.accounts || []).map(account => ({
+            ...account,
+            email: account.email || (String(account.label || '').includes('@') ? account.label : ''),
+        }));
 
         // 熔断横幅读的就是这个端点的 model_breakers（/admin/status 与 /admin/accounts 共用同一份）
         const breakerBanner = document.getElementById('modelBreakerBanner');
@@ -592,13 +598,16 @@ async function loadAccounts() {
             return;
         }
 
-        // 安全：account.label 用户可控且持久化；id/label 既作为文本（escapeHtml）也进入按钮的
+        // 安全：account.label 来自服务端探测的邮箱；id/label 既作为文本（escapeHtml）也进入按钮的
         // data-* 属性（escapeAttr）。关键修复：原 onclick 把 label 拼进单引号 JS 字符串，
         // escapeHtml 不转义单引号无法防逸出，故改为 data-account-id/data-account-label +
         // addEventListener，使用户数据不再出现在属性内的 JS 字符串字面量里。
         container.innerHTML = accounts.map(account => {
             const idEsc = escapeAttr(account.id);
-            const labelEsc = escapeAttr(account.label || '');
+            // 账号名只认探测到的 Gemini 邮箱；没有就显示「邮箱待探测」，绝不回退成 account-N。
+            const emailText = String(account.email || account.label || '').trim();
+            const emailName = emailText.includes('@') ? emailText : t('accounts.emailLabelUnavailable');
+            const labelEsc = escapeAttr(emailName === t('accounts.emailLabelUnavailable') ? '' : emailName);
             const probe = account.model_probe;
             const probing = probe && modelProbesInFlight.has(String(account.id));
             const probeLabel = probe ? _modelProbeButtonLabel(probing) : '';
@@ -606,7 +615,7 @@ async function loadAccounts() {
             <div class="account-card">
                 <div class="account-card-header">
                     <div>
-                        <h4>${escapeHtml(account.label || t('accounts.unnamed'))}</h4>
+                <h4>${escapeHtml(emailName)}</h4>
                         <span class="text-muted">ID: ${escapeHtml(String(account.id ?? ''))}</span>${_accountKeepaliveTag(account)}${_accountCookieSetTag(account)}${_accountEmailMismatchTag(account)}
                     </div>
                     <div class="account-card-badges">${_accountTierBadge(account.tier)}${getStatusBadge(account.status)}</div>
@@ -649,14 +658,14 @@ async function loadAccounts() {
                     </button>
                     ${probe ? `<button type="button" class="btn btn-sm btn-outline acc-probe-models-btn"
                             data-account-id="${idEsc}" data-account-label="${labelEsc}"
-                            aria-label="${escapeAttr(`${probeLabel}: ${account.label || account.id}`)}" aria-disabled="${probing}">
+                            aria-label="${escapeAttr(`${probeLabel}: ${emailName}`)}" aria-disabled="${probing}">
                         <i class="fas fa-sync-alt" aria-hidden="true"></i> <span>${escapeHtml(probeLabel)}</span>
                     </button>` : ''}
                     <button class="btn btn-sm btn-outline acc-cookie-btn" data-account-id="${idEsc}" data-account-label="${labelEsc}">
                         <i class="fas fa-cookie-bite"></i> ${t('accounts.updateCookie')}
                     </button>
                     <button class="btn btn-sm btn-outline acc-edit-label-btn" data-account-id="${idEsc}" data-account-label="${labelEsc}">
-                        <i class="fas fa-pen"></i> ${escapeHtml(t('accounts.editLabel'))}
+                        <i class="fas fa-sync-alt"></i> ${escapeHtml(t('accounts.refreshEmailLabel'))}
                     </button>
                     <button class="btn btn-sm btn-outline acc-proxy-btn" data-account-id="${idEsc}" data-account-proxy="${escapeAttr(account.proxy || '')}">
                         <i class="fas fa-globe"></i> ${escapeHtml(t('accounts.editProxy'))}
@@ -870,7 +879,6 @@ function handlePluginDirectorySelection(input) {
 
 async function submitAddAccount() {
     const header = document.getElementById('add-cookie-header')?.value.trim() || '';
-    const label = document.getElementById('add-label')?.value.trim() || '';
     const proxy = document.getElementById('add-proxy')?.value.trim() || '';
 
     if (!header) {
@@ -890,7 +898,7 @@ async function submitAddAccount() {
     }
     try {
         showToast(t('accounts.adding'), 'info');
-        const payload = { cookie_header: header, label };
+        const payload = { cookie_header: header };
         if (proxy) payload.proxy = proxy;
         await apiCall('POST', '/admin/accounts', payload);
         showToast(t('accounts.added'), 'success');
@@ -1006,8 +1014,12 @@ function openEditLabelModal(accountId, label) {
     const modal = document.getElementById('editLabelModal');
     const title = document.getElementById('editLabelTitle');
     const input = document.getElementById('edit-label-input');
-    if (title) title.textContent = `${t('accounts.editLabel')} - ${label || accountId}`;
-    if (input) input.value = label || '';
+    if (title) title.textContent = `${t('accounts.refreshEmailLabel')} - ${label || accountId}`;
+    if (input) {
+        const emailText = String(label || '').trim();
+        input.value = emailText.includes('@') ? emailText : t('accounts.emailLabelUnavailable');
+    }
+    if (input) input.readOnly = true;
     if (modal) modal.classList.add('active');
     if (input) {
         input.focus();
@@ -1027,21 +1039,6 @@ function closeEditLabelModal() {
 
 async function submitEditLabel() {
     if (!editLabelAccountId) return;
-    const raw = document.getElementById('edit-label-input')?.value ?? '';
-    const trimmed = raw.trim();
-
-    if (trimmed.length < 1) {
-        showToast(t('accounts.labelRequired'), 'warning');
-        return;
-    }
-    if ([...trimmed].length > 64) {
-        showToast(t('accounts.labelTooLong'), 'warning');
-        return;
-    }
-    if (/[\x00-\x1f\x7f]/.test(trimmed)) {
-        showToast(t('accounts.labelInvalidChars'), 'warning');
-        return;
-    }
 
     const button = document.getElementById('confirmEditLabel');
     if (button) {
@@ -1051,13 +1048,13 @@ async function submitEditLabel() {
     }
     try {
         showToast(t('accounts.updatingLabel'), 'info');
-        await apiCall('PATCH', `/admin/accounts/${editLabelAccountId}`, { label: trimmed });
-        showToast(t('accounts.labelUpdated'), 'success');
+        await apiCall('PATCH', `/admin/accounts/${editLabelAccountId}`, {});
+        showToast(t('accounts.emailLabelUpdated'), 'success');
         closeEditLabelModal();
         await loadAccounts();
         await loadDashboard();
     } catch (error) {
-        showToast(`${t('accounts.labelUpdateFailed')}: ${error.message}`, 'error');
+        showToast(`${t('accounts.emailLabelUpdateFailed')}: ${error.message}`, 'error');
     } finally {
         if (button) {
             button.disabled = false;

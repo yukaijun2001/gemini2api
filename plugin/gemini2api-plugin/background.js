@@ -432,10 +432,17 @@ async function importFromPanel(proxy = "") {
       if (!applied.ok) return { ok: false, accountId: existing.id, error: applied.error };
       await log(t("logPanelImportProxyOk", existing.id), "success");
     }
+    const detectedEmail = typeof existing.email === "string" && existing.email.includes("@")
+      ? existing.email
+      : typeof existing.label === "string" && existing.label.includes("@")
+        ? existing.label
+        : "";
+    if (!detectedEmail) return { ok: false, accountId: existing.id, error: t("errEmailNotDetected") };
+    await chrome.storage.local.set({ accountId: existing.id });
     return {
       ok: true,
       accountId: existing.id,
-      label: existing.label || "",
+      label: detectedEmail,
       created: false,
       status: submitted.status || "",
     };
@@ -448,6 +455,11 @@ async function importFromPanel(proxy = "") {
     return created;
   }
   const { accountId, status, label } = created;
+  if (!label || !label.includes("@")) {
+    // Do not bind/report a synthetic account id as its display name. The relay
+    // rejects such imports today; this also keeps compatibility with older relays.
+    return { ok: false, accountId, error: t("errEmailNotDetected") };
+  }
   await log(t("logCreateAccountOk", accountId, cookieSetText(cookies)), "success");
   await chrome.storage.local.set({ accountId });
   await recordPush(accountId, at, await cookieFingerprint(psid, psidts, cookies));

@@ -755,6 +755,9 @@
   "errCreateResponseInvalid": {
     "message": "The relay did not return the new account ID. Check the relay account list before retrying."
   },
+  "errEmailNotDetected": {
+    "message": "Could not detect the signed-in Gemini web email; no synthetic account ID was bound. Sign in to Gemini and retry."
+  },
   "errForceNoMatch": {
     "message": "This browser session does not match any relay account. Bind the intended account ID and retry."
   },
@@ -790,5 +793,8 @@
         "content": "$1"
       }
     }
+  },
+  "emailNotDetected": {
+    "message": "Email not detected"
   }
 }

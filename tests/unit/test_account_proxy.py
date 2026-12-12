@@ -23,8 +23,21 @@ def pool(monkeypatch, tmp_path):
     monkeypatch.setattr(ap.account_pool, "_accounts", [])
     monkeypatch.setattr(ap.account_pool, "_next_id_seq", 0)
 
+    class _Client:
+        is_healthy = True
+        email = "proxy@example.com"
+        keepalive_mode = "server"
+        _proxy = ""
+
+        async def check_account(self):
+            return {"valid": True}
+
+        async def set_proxy(self, proxy):
+            self._proxy = proxy
+
     async def _init(self, account, **kwargs):
-        account.client = None
+        account.client = _Client()
+        account.client._proxy = account.proxy
         account.status = AccountStatus.ACTIVE
 
     monkeypatch.setattr(AccountPool, "_init_account_client", _init)

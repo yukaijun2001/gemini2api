@@ -1,8 +1,10 @@
-"""账号标签在线修改（v1.6.55 规格 C2 / B2，思路来自外部 PR #13）。
+"""账号名（label）由 Gemini 网页端登录邮箱管理。
 
-PATCH /admin/accounts/{account_id} {label}：去首尾空白后 1～64 个字符、不含控制字符，否则 400
-invalid_request_error；账号不存在 404 not_found；成功原子写回 accounts.json，/admin/status、/admin/accounts
-立即反映。只改标签：凭据、状态、计数、保活方式一概不碰。
+PATCH /admin/accounts/{account_id}：重新探测该账号当前登录的 Gemini 邮箱并原子写回
+accounts.json，/admin/status、/admin/accounts 立即反映。请求体可省略；带了 label 时必须
+与探测结果一致，否则 400（账号名不可手填）。凭据、状态、计数、保活方式一概不碰。
+
+POST /admin/accounts：客户端传来的 label 一律忽略，导入后强制用探测到的邮箱。
 """
 
 import json
@@ -14,12 +16,13 @@ from app.core import keepalive_modes as km
 from app.core.account_pool import Account, AccountPool, AccountStatus
 
 AUTH = {"Authorization": "Bearer sk-test-key"}
+EMAIL = "auto@example.com"
 
 
 class _Client:
     is_healthy = True
     keepalive_mode = "browser"
-    email = "auto@example.com"
+    email = EMAIL
 
     async def check_account(self):
         return {"valid": True}
@@ -51,15 +54,15 @@ def _saved(path) -> list[dict]:
     return json.loads(path.read_text(encoding="utf-8"))["accounts"]
 
 
-def test_patch_trims_the_label_persists_it_and_touches_nothing_else(gem_client, two_accounts):
+def test_patch_refreshes_the_email_label_and_touches_nothing_else(gem_client, two_accounts):
     before = _saved(two_accounts)
 
-    r = _patch(gem_client, "account-1", {"label": "  工作号 🚀  "})
+    r = _patch(gem_client, "account-1", {})
 
     assert r.status_code == 200, r.text
-    assert r.json() == {"status": "ok", "account": {"id": "account-1", "label": "工作号 🚀"}}
+    assert r.json() == {"status": "ok", "account": {"id": "account-1", "label": EMAIL}}
     after = _saved(two_accounts)
-    assert after[0] == {**before[0], "label": "工作号 🚀"}
+    assert after[0] == {**before[0], "label": EMAIL}
     assert after[1] == before[1]
     a1 = ap.account_pool.accounts[0]
     assert (a1.psid, a1.psidts, a1.status, a1.consecutive_failures, a1.request_count) == (
@@ -68,38 +71,48 @@ def test_patch_trims_the_label_persists_it_and_touches_nothing_else(gem_client, 
 
 
 def test_status_and_accounts_reflect_the_new_label_at_once(gem_client, two_accounts):
-    assert _patch(gem_client, "account-2", {"label": "renamed"}).status_code == 200
+    assert _patch(gem_client, "account-1", {}).status_code == 200
 
     for path in ("/admin/status", "/admin/accounts"):
         labels = {a["id"]: a["label"] for a in gem_client.get(path, headers=AUTH).json()["accounts"]}
-        assert labels == {"account-1": "old one", "account-2": "renamed"}, path
+        assert labels == {"account-1": EMAIL, "account-2": "two"}, path
 
 
 def test_the_new_label_survives_a_restart(gem_client, two_accounts):
-    assert _patch(gem_client, "account-1", {"label": "kept"}).status_code == 200
+    assert _patch(gem_client, "account-1", {}).status_code == 200
 
     reloaded = AccountPool()
     reloaded._load_from_file(two_accounts)
 
+    # 启动加载时非邮箱的旧标签（"two"）会被清空，等初始化后再补探测到的邮箱。
     assert [(a.id, a.label, a.psid, a.psidts) for a in reloaded.accounts] == [
-        ("account-1", "kept", "PSID-ONE", "TS-ONE"), ("account-2", "two", "PSID-TWO", "TS-TWO")]
+        ("account-1", EMAIL, "PSID-ONE", "TS-ONE"), ("account-2", "", "PSID-TWO", "TS-TWO")]
 
 
 def test_the_keepalive_mode_is_not_touched(gem_client, two_accounts):
-    km.set_mode("PSID-TWO", "browser")
+    km.set_mode("PSID-ONE", "browser")
 
-    assert _patch(gem_client, "account-2", {"label": "x"}).status_code == 200
+    assert _patch(gem_client, "account-1", {}).status_code == 200
 
-    assert km.get_mode("PSID-TWO") == "browser"
+    assert km.get_mode("PSID-ONE") == "browser"
 
 
-@pytest.mark.parametrize("label", ["a", "x" * 64, "名" * 64, "  " + "y" * 64 + "\t"],
-                         ids=["one", "64-ascii", "64-cjk", "64-after-trim"])
-def test_boundary_lengths_are_accepted(gem_client, two_accounts, label):
-    r = _patch(gem_client, "account-1", {"label": label})
+def test_a_label_equal_to_the_detected_email_is_accepted(gem_client, two_accounts):
+    r = _patch(gem_client, "account-1", {"label": "  " + EMAIL + "  "})
 
     assert r.status_code == 200, r.text
-    assert r.json()["account"]["label"] == label.strip()
+    assert r.json()["account"]["label"] == EMAIL
+
+
+def test_a_hand_written_label_is_rejected(gem_client, two_accounts):
+    before = two_accounts.read_bytes()
+
+    r = _patch(gem_client, "account-1", {"label": "工作号 🚀"})
+
+    assert r.status_code == 400, r.text
+    assert r.json()["error"]["type"] == "invalid_request_error"
+    assert two_accounts.read_bytes() == before
+    assert ap.account_pool.accounts[0].label == "old one"
 
 
 @pytest.mark.parametrize("body", [
@@ -112,22 +125,16 @@ def test_boundary_lengths_are_accepted(gem_client, two_accounts, label):
     {"label": "a\x1bb"},
     {"label": "a\x7fb"},
     {"label": "a\u0085b"},
-    {"label": None},
-    {},
     {"label": 5},
     {"label": True},
     {"label": ["x"]},
     {"label": {"x": 1}},
-    NO_BODY,
-], ids=["empty", "blank", "65-ascii", "65-cjk", "nul", "newline", "esc", "del", "c1-nel", "null", "missing",
-        "number", "bool", "list", "object", "no-body"])
+], ids=["empty", "blank", "65-ascii", "65-cjk", "nul", "newline", "esc", "del", "c1-nel",
+        "number", "bool", "list", "object"])
 def test_invalid_labels_are_400_and_change_nothing(gem_client, two_accounts, body):
     before = two_accounts.read_bytes()
 
-    if body is NO_BODY:
-        r = gem_client.patch("/admin/accounts/account-1", headers=AUTH)
-    else:
-        r = _patch(gem_client, "account-1", body)
+    r = _patch(gem_client, "account-1", body)
 
     assert r.status_code == 400, r.text
     assert r.json()["error"]["type"] == "invalid_request_error"
@@ -135,8 +142,19 @@ def test_invalid_labels_are_400_and_change_nothing(gem_client, two_accounts, bod
     assert ap.account_pool.accounts[0].label == "old one"
 
 
+@pytest.mark.parametrize("body", [{"label": None}, {}, NO_BODY])
+def test_omitting_the_label_refreshes_from_the_detected_email(gem_client, two_accounts, body):
+    if body is NO_BODY:
+        r = gem_client.patch("/admin/accounts/account-1", headers=AUTH)
+    else:
+        r = _patch(gem_client, "account-1", body)
+
+    assert r.status_code == 200, r.text
+    assert r.json()["account"]["label"] == EMAIL
+
+
 def test_a_lone_surrogate_is_400_not_a_failed_write(gem_client, two_accounts):
-    """JSON 里的 "\\ud800" 解析成孤立代理码位：写不进 UTF-8 文件，要在校验时就拒绝。"""
+    """JSON 里的 "\\ud800" 解析成孤立代理码位：要在校验时就拒绝。"""
     r = gem_client.patch("/admin/accounts/account-1", content='{"label": "a\\ud800b"}',
                          headers={**AUTH, "Content-Type": "application/json"})
 
@@ -148,7 +166,7 @@ def test_a_lone_surrogate_is_400_not_a_failed_write(gem_client, two_accounts):
 def test_unknown_account_is_404(gem_client, two_accounts):
     before = two_accounts.read_bytes()
 
-    r = _patch(gem_client, "account-9", {"label": "x"})
+    r = _patch(gem_client, "account-9", {})
 
     assert r.status_code == 404
     assert r.json()["error"]["type"] == "not_found"
@@ -161,7 +179,7 @@ def test_a_failed_write_keeps_the_old_label(gem_client, two_accounts, monkeypatc
 
     monkeypatch.setattr(ap, "atomic_write_text", _disk_full)
 
-    r = _patch(gem_client, "account-1", {"label": "never"})
+    r = _patch(gem_client, "account-1", {})
 
     assert r.status_code == 500
     assert ap.account_pool.accounts[0].label == "old one"
@@ -169,12 +187,11 @@ def test_a_failed_write_keeps_the_old_label(gem_client, two_accounts, monkeypatc
 
 
 def test_a_write_that_cannot_encode_is_a_500_not_a_bad_label(gem_client, two_accounts):
-    """写盘时的 UnicodeEncodeError 也是 ValueError：别把它当成「标签不合法」回 400。
-    （v1.6.55 之前的 accounts.json 里、或别的路径塞进来的标签可能写不进 UTF-8。）"""
+    """写盘时的 UnicodeEncodeError 也是 ValueError：别把它当成「标签不合法」回 400。"""
     ap.account_pool.accounts[1].label = "bad\ud800"
     before = two_accounts.read_bytes()
 
-    r = _patch(gem_client, "account-1", {"label": "fine"})
+    r = _patch(gem_client, "account-1", {})
 
     assert r.status_code == 500, r.text
     assert r.json()["error"]["type"] == "persist_error"
@@ -182,8 +199,15 @@ def test_a_write_that_cannot_encode_is_a_500_not_a_bad_label(gem_client, two_acc
     assert two_accounts.read_bytes() == before
 
 
+def test_an_account_without_a_client_cannot_refresh(gem_client, two_accounts):
+    r = _patch(gem_client, "account-2", {})
+
+    assert r.status_code == 400, r.text
+    assert r.json()["error"]["type"] == "invalid_request_error"
+
+
 # ---------------------------------------------------------------------------
-# POST /admin/accounts 的 label 与 PATCH 同一套规则（空 = 用账号 ID）
+# POST /admin/accounts：label 一律忽略，导入后强制用探测到的邮箱
 # ---------------------------------------------------------------------------
 
 @pytest.fixture
@@ -209,33 +233,30 @@ def _post_raw(gem_client, content):
 
 
 @pytest.mark.parametrize("label_json", [
-    '"a\\u0000b"', '"a\\nb"', '"' + "x" * 65 + '"', '"bad\\ud800"',
-], ids=["nul", "newline", "65-ascii", "lone-surrogate"])
-def test_post_rejects_a_label_the_edit_dialog_would_refuse(gem_client, empty_pool, label_json):
+    '"a\\u0000b"', '"a\\nb"', '"' + "x" * 65 + '"', '"bad\\ud800"', '"work"',
+], ids=["nul", "newline", "65-ascii", "lone-surrogate", "nickname"])
+def test_post_ignores_any_client_supplied_label(gem_client, empty_pool, label_json):
     r = _post_raw(gem_client, '{"psid": "PSID-NEW", "psidts": "t", "label": ' + label_json + '}')
 
-    assert r.status_code == 400, r.text
-    assert r.json()["error"]["type"] == "invalid_request_error"
-    assert ap.account_pool.accounts == [] and empty_pool == [], "不合法的标签不能进池、也不该联网初始化"
+    assert r.status_code == 200, r.text
+    assert r.json()["account"]["label"] == EMAIL
+    assert r.json()["account"]["email"] == EMAIL
+    assert ap.account_pool.accounts[0].label == EMAIL
 
 
-@pytest.mark.parametrize("label,expected", [
-    ("", "auto@example.com"), ("   ", "auto@example.com"), ("  work  ", "work"),
-], ids=["empty", "blank", "trimmed"])
-def test_post_label_is_trimmed_and_an_empty_one_uses_the_detected_email(gem_client, empty_pool, label, expected):
+@pytest.mark.parametrize("label", ["", "   ", "  work  "], ids=["empty", "blank", "trimmed"])
+def test_post_always_uses_the_detected_email(gem_client, empty_pool, label):
     r = gem_client.post("/admin/accounts", json={"psid": "PSID-NEW", "psidts": "t", "label": label}, headers=AUTH)
 
     assert r.status_code == 200, r.text
-    assert r.json()["account"]["label"] == expected
-    assert ap.account_pool.accounts[0].label == expected
+    assert r.json()["account"]["label"] == EMAIL
+    assert ap.account_pool.accounts[0].label == EMAIL
 
 
-def test_after_a_rejected_post_label_patch_still_saves(gem_client, empty_pool):
-    """v1.6.55 首版：POST 收下了孤立代理码位的标签 → 账号进池却写不进文件，之后改任何账号的标签都失败。"""
-    assert _post_raw(gem_client, '{"psid": "PSID-BAD", "label": "bad\\ud800"}').status_code == 400
+def test_after_an_import_patch_still_refreshes_the_email(gem_client, empty_pool):
     assert gem_client.post("/admin/accounts", json={"psid": "PSID-OK"}, headers=AUTH).status_code == 200
 
-    r = _patch(gem_client, "account-0", {"label": "fine"})
+    r = _patch(gem_client, "account-0", {})
 
     assert r.status_code == 200, r.text
-    assert ap.account_pool.accounts[0].label == "fine"
+    assert ap.account_pool.accounts[0].label == EMAIL

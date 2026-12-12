@@ -398,15 +398,9 @@ async def add_account(req: AddAccountRequest, request: Request):
         return _invalid_cookies(e)
     if not psid:
         return _invalid_request(MISSING_PSID)
-    # 标签与 PATCH 同一套规则（clean_label）：控制字符、孤立代理码位、超长一律 400。孤立代理码位写不进
-    # UTF-8 的 accounts.json，放进池里之后每次写盘（改任何账号的标签、换 Cookie）都会失败。
-    # 空或全是空白照旧用账号 ID（与 v1.6.54 一致）。
+    # Imported account labels are always the authenticated Gemini email. Ignore
+    # any client-supplied label so account-N / stale labels cannot be persisted.
     label = ""
-    if req.label.strip():
-        try:
-            label = clean_label(req.label)
-        except InvalidLabelError as e:
-            return _invalid_request(str(e))
     # 整套 Cookie 由 add_account 交给新账号的第一次初始化，在第一次 GET /app 之前装罐（见
     # GeminiWebClient.initialize）；装罐用的是与 reload_cookies 同一个 replace_cookies。
     extra = {"cookies": full} if full is not None else {}
@@ -415,10 +409,16 @@ async def add_account(req: AddAccountRequest, request: Request):
             psid=psid, psidts=psidts, label=label, proxy=proxy, **extra,
         )
     except DuplicateAccountError as e:
-        return JSONResponse(
-            status_code=409,
-            content={"error": {"message": str(e), "type": "duplicate_account"}},
-        )
+        # 重复导入永远是 409：不新建账号、不动已有 Cookie。带上探测到（或原本就有）的
+        # 邮箱，插件才能把已有账号显示成邮箱名而不是 account-N。
+        content = {
+            "message": str(e), "type": "duplicate_account", "account_id": e.account_id,
+            "adding": e.adding,
+        }
+        if e.email and "@" in e.email:
+            content["email"] = e.email
+            content["label"] = e.email
+        return JSONResponse(status_code=409, content={"error": content})
     except AccountEmailError as e:
         return _invalid_request(str(e))
     except Exception as e:
@@ -436,11 +436,17 @@ async def add_account(req: AddAccountRequest, request: Request):
     # 不记的话，删掉一个浏览器保活的账号、再用同一份 cookie 加回来，会直接继承旧的 browser ——
     # 服务端不轮换、插件也不再推，几小时后过期。
     _record_keepalive_mode(account, _push_source(request))
+    email = str(getattr(account.client, "email", "") or "").strip()
+    if not email or account.label != email:
+        # Final invariant at the API boundary: never report a synthetic label as
+        # the account name, even if a future pool path forgets to normalize it.
+        return _invalid_request(str(AccountEmailError()))
     return {
         "status": "ok",
         "account": {
             "id": account.id,
-            "label": account.label,
+            "label": email,
+            "email": email,
             "status": account.status.value,
             "tier": getattr(account.client, "account_tier", "") if account.client else "",
         },
@@ -455,9 +461,14 @@ class UpdateLabelRequest(BaseModel):
 
 @router.patch("/accounts/{account_id}")
 async def update_account_label(account_id: str, req: Optional[UpdateLabelRequest] = None):
-    """在线改账号标签（v1.6.55 规格 C2）：只改标签，凭据、状态、保活方式一概不碰。没有请求体同样是 400。"""
+    """Refresh the managed label from Gemini's currently authenticated email."""
     try:
-        account = account_pool.set_label(account_id, req.label if req is not None else None)
+        requested_label = None
+        if req is not None and req.label is not None:
+            requested_label = clean_label(req.label)
+        account = await account_pool.refresh_account_email_label(account_id, requested_label)
+    except AccountEmailError as e:
+        return _invalid_request(str(e))
     except InvalidLabelError as e:
         return _invalid_request(str(e))
     except Exception as e:

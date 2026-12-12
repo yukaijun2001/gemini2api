@@ -127,8 +127,10 @@ class DuplicateAccountError(ValueError):
     消息里只有已有账号的 ID，绝不带 Cookie 值。adding=True：同一个 PSID 的另一次添加还在初始化，
     account_id 是它占下的 ID（初始化失败的话这个 ID 不会出现在池里）。"""
 
-    def __init__(self, account_id: str, adding: bool = False):
+    def __init__(self, account_id: str, adding: bool = False, email: str = ""):
         self.account_id = account_id
+        self.adding = adding
+        self.email = email
         if adding:
             message = (
                 f"An account with this __Secure-1PSID is being added right now ({account_id})"
@@ -229,7 +231,11 @@ def _with_account_id(result, account: "Account"):
     多轮续接要把会话钉回这个账号（会话 id 是账号私有的）。拷一份再加，不改 client 给的原对象。
     """
     if isinstance(result, dict):
-        return {**result, "account_id": account.id}
+        out = {**result, "account_id": account.id}
+        email = str(getattr(account.client, "email", "") or "").strip()
+        if email:
+            out["account_email"] = email
+        return out
     return result
 
 
@@ -505,11 +511,16 @@ class AccountPool:
                         f"Account entry #{i} in {path} has an invalid proxy, ignoring it: {e}"
                     )
                     proxy = ""
+                stored_label = item.get("label", "")
+                # Legacy nicknames/account-N aren't display labels. Startup
+                # fills the detected email after client initialization.
+                if not isinstance(stored_label, str) or "@" not in stored_label:
+                    stored_label = ""
                 account = Account(
                     id=item.get("id", f"account-{i}"),
                     psid=psid.strip().strip('"').strip("'").rstrip(";"),
                     psidts=(item.get("psidts") or "").strip().strip('"').strip("'").rstrip(";"),
-                    label=item.get("label", f"account-{i}"),
+                    label=stored_label,
                     proxy=proxy,
                 )
             except Exception as e:
@@ -579,13 +590,10 @@ class AccountPool:
                 )
 
     def _sync_email_label(self, account: Account) -> bool:
-        """标签留空 / 仍是默认账号 id 时，用首页探测到的 Gemini 登录邮箱自动补上。
-
-        用户手动填过标签的绝不覆盖。返回是否真的改了标签。
-        """
+        """强制将账号标签同步为当前 Gemini 登录邮箱（只要邮箱已探测到）。"""
         email = getattr(account.client, "email", "")
         email = email.strip() if isinstance(email, str) else ""
-        if not email or (account.label and account.label != account.id):
+        if not email or account.label.casefold() == email.casefold():
             return False
         account.label = email
         return True
@@ -1138,7 +1146,17 @@ class AccountPool:
             raise ValueError(f"Invalid proxy: {e}") from e
         dup = self._account_using(psid)
         if dup is not None:
-            raise DuplicateAccountError(dup.id)
+            # 同一份谷歌登录已经导入：永远 409，不新建、也不在这里换 Cookie（插件会走
+            # PUT /admin/accounts/{id}/cookies 更新）。邮箱尽力探测一次，只为让插件把
+            # 账号显示成邮箱而不是 account-N；探不到就不带，绝不因此改变 409 语义。
+            email = str(getattr(dup.client, "email", "") or "").strip()
+            if "@" not in email and dup.client is not None:
+                try:
+                    await dup.client.check_account()
+                except Exception as exc:
+                    logger.warning("Account %s: duplicate import email probe failed: %s", dup.id, exc)
+                email = str(getattr(dup.client, "email", "") or "").strip()
+            raise DuplicateAccountError(dup.id, email=email if "@" in email else "")
         # 并发添加同一个 PSID（面板和插件同时加、双击）：先到的在第一次 await 之前占位，后到的当场 409，
         # 根本不建 client。落选者若也建 client，它的初始化会再 GET /app 一次，并把自己的整套、配置快照、
         # 响应里捕获的 Cookie 写进胜出账号的罐 —— 下次启动配置快照对不上，整罐被清空（OSID / SID 全丢）。
@@ -1153,36 +1171,34 @@ class AccountPool:
             id=account_id,
             psid=psid,
             psidts=_clean_cookie(psidts),
-            label=label or account_id,
+            # Reserve a temporary non-display label until /app exposes the
+            # current Gemini login email; this value is never persisted.
+            label="",
             proxy=proxy,
         )
-        explicit_label = bool(str(label or "").strip())
         self._adding[psid] = account_id
         try:
             await self._init_account_client(account, **({"cookies": cookies} if cookies is not None else {}))
         finally:
             self._adding.pop(psid, None)
-        # 标签必须是邮箱：首次首页偶尔不携带 oPEP7c（冷启动 / 多账号登录），再走一次
-        # check_account 重新拉 /app；还拿不到就让本次导入失败，绝不落盘 account-N 标签。
-        # 用户显式填了标签（面板「添加账号」）时尊重手填内容，不强制邮箱。
-        # client 为 None 只出现在单测桩里（真实初始化总会建 client，哪怕最终不健康）；
-        # 这种情况下没有探测对象，保持旧行为。
-        if account.client is not None:
+        # 标签必须是探测到的 Gemini 邮箱；不能使用手填值或 account-N 兜底。
+        # 首次首页偶尔不携带 oPEP7c（冷启动 / 多账号登录），再走一次 check_account。
+        if account.client is None:
+            raise AccountEmailError()
+        email = str(getattr(account.client, "email", "") or "").strip()
+        if not email:
+            try:
+                await account.client.check_account()
+            except Exception as e:
+                logger.warning(f"Account {account_id}: email detection retry failed: {e}")
             email = str(getattr(account.client, "email", "") or "").strip()
-            if not explicit_label and not email:
-                try:
-                    await account.client.check_account()
-                except Exception as e:
-                    logger.warning(f"Account {account_id}: email detection retry failed: {e}")
-                email = str(getattr(account.client, "email", "") or "").strip()
-            if not explicit_label and not email:
-                try:
-                    await account.client.shutdown()
-                except Exception:
-                    pass
-                raise AccountEmailError()
-            if not explicit_label:
-                account.label = email
+        if not email:
+            try:
+                await account.client.shutdown()
+            except Exception:
+                pass
+            raise AccountEmailError()
+        account.label = email
         # 兜底：初始化联网期间，池里别的账号可能经 PUT /admin/accounts/{id}/cookies 或 reload-cookies 换成了
         # 这个 PSID。查完到 append 之间没有 await，不会再被插队
         dup = self._account_using(psid)
@@ -1200,11 +1216,15 @@ class AccountPool:
     def set_label(self, account_id: str, label) -> Account | None:
         """面板在线改标签（v1.6.55 规格 C2）：只改 label 并原子写回 accounts.json，凭据、状态、保活方式
         一概不碰。label 不合法抛 InvalidLabelError（见 clean_label）；账号不存在返回 None。写盘失败时内存里的
-        标签退回原值再抛出，不留「面板上改了、重启又回去」的半截状态。"""
+        标签退回原值再抛出，不留「面板上改了、重启又回去」的半截状态；实际保存值始终以 Gemini 邮箱为准。"""
         label = clean_label(label)
         for account in self._accounts:
             if account.id != account_id:
                 continue
+            email = str(getattr(account.client, "email", "") or "").strip()
+            if not email:
+                raise AccountEmailError()
+            label = email
             old = account.label
             account.label = label
             try:
@@ -1215,6 +1235,41 @@ class AccountPool:
             logger.info(f"Account {account_id}: label updated")
             return account
         return None
+
+    async def refresh_account_email_label(self, account_id: str,
+                                          expected: str | None = None) -> Account | None:
+        """Re-probe an account and persist its Gemini email as its only valid label.
+
+        expected：调用方带来的 label。给了就必须等于探测到的邮箱，否则抛 InvalidLabelError
+        （在写盘之前拒绝，绝不留下「请求 400、文件却被改了」的半截状态）。
+        """
+        account = self._get_account(account_id)
+        if account is None:
+            return None
+        if account.client is None:
+            raise AccountEmailError()
+        try:
+            await account.client.check_account()
+        except Exception as exc:
+            logger.warning("Account %s: email label refresh probe failed: %s", account_id, exc)
+        email = str(getattr(account.client, "email", "") or "").strip()
+        if not email or "@" not in email:
+            raise AccountEmailError()
+        if expected is not None and expected.casefold() != email.casefold():
+            raise InvalidLabelError(
+                "Account label is managed by the detected Gemini login email"
+                " / 账号名由自动探测到的 Gemini 登录邮箱决定，不能手动修改"
+            )
+        if account.label.casefold() == email.casefold():
+            return account
+        old = account.label
+        account.label = email
+        try:
+            self._save_to_file()
+        except Exception:
+            account.label = old
+            raise
+        return account
 
     async def update_account_proxy(self, account_id: str, proxy: str) -> Account | None:
         """在线改某个账号的出口代理：重建该账号的 HTTP 会话并原子写回 accounts.json。

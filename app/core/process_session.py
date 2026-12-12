@@ -84,8 +84,8 @@ def _tag(field_number: int, wire_type: int) -> bytes:
 def encode_jspb(values: list) -> bytes:
     """把 JSPB 数组按下标 n -> protobuf 字段 n+1 编码。
 
-    与网页端一致：``None`` 省略；整数写 varint；字符串写 length-delimited；
-    整数列表写 packed；其余列表写嵌套消息。
+    与网页端一致：``None`` 与空列表省略；整数写 varint；字符串写 length-delimited；
+    非空整数列表写 packed；其余列表写嵌套消息。
     """
     out = bytearray()
     for index, value in enumerate(values):
@@ -100,7 +100,7 @@ def encode_jspb(values: list) -> bytes:
             data = value.encode("utf-8")
             out += _tag(field_number, 2) + _varint(len(data)) + data
         elif isinstance(value, (list, tuple)):
-            if all(isinstance(item, int) and not isinstance(item, bool) for item in value):
+            if value and all(isinstance(item, int) and not isinstance(item, bool) for item in value):
                 packed = b"".join(_varint(item) for item in value)
                 out += _tag(field_number, 2) + _varint(len(packed)) + packed
             else:
@@ -112,7 +112,7 @@ def encode_jspb(values: list) -> bytes:
 
 
 def encode_data(values: list) -> str:
-    """JSPB 数组 -> ``reqN___data__`` 的 base64（与网页端一致）。"""
+    """JSPB 数组 -> ``reqN___data__`` 的 base64 protobuf（与网页端一致）。"""
     return base64.b64encode(encode_jspb(values)).decode("ascii")
 
 
@@ -123,6 +123,11 @@ def _b64(values: list) -> str:
 def encode_uri_component(value: str) -> str:
     """按网页端 ``encodeURIComponent`` 编码查询参数与表单值。"""
     return quote(value, safe="")
+
+
+def _encode_webchannel_data(values: list) -> str:
+    """Browser's WebChannel URL-form value: URI-escaped Base64(JSPB)."""
+    return encode_uri_component(encode_data(values))
 
 
 # ---------------------------------------------------------------------------
@@ -318,7 +323,9 @@ def build_channel_headers(
         "x-goog-ext-73010989-bin:" + _b64([0]),
         "x-goog-ext-525005358-bin:" + _b64([request_uuid, 1]),
         "x-goog-ext-73010990-bin:" + _b64([0, 0, 0]),
-        "X-WebChannel-Content-Type:application/json+protobuf",
+        # Captured from the live Gemini Web UI request. This is a WebChannel
+        # protocol header; the URL-form reqN___data__ values are base64 JSPB.
+        "X-WebChannel-Content-Type:application/x-protobuf",
     ])
     return "\r\n".join(lines) + "\r\n"
 
@@ -630,9 +637,8 @@ class ProcessSession:
         self._rid += 1
 
     async def send_only(self, payload: list) -> None:
-        """按网页端的分段上行：一次 POST 只带一条消息（count=1&ofs=N）。"""
-        body = (f"count=1&ofs={self._ofs}"
-                f"&req0___data__={encode_uri_component(json.dumps(payload, separators=(',', ':'), ensure_ascii=False))}")
+        """按网页端的分段上行：每条 WebChannel 数据先 JSPB 编码再 Base64。"""
+        body = f"count=1&ofs={self._ofs}&req0___data__={_encode_webchannel_data(payload)}"
         query = (f"VER=8&gsessionid={encode_uri_component(self._gsessionid)}"
                  f"&SID={encode_uri_component(self._sid)}&RID={self._rid}&AID=0"
                  f"&zx={_zx()}&t=1")
@@ -645,12 +651,12 @@ class ProcessSession:
                                       status_code=resp.status_code, retryable=resp.status_code >= 500)
 
     async def send(self, req0: list, req1: list) -> None:
-        # 与网页端 ``application/json+protobuf`` 一致：JSPB 数组的 JSON 形态，
-        # 不是 base64 protobuf（后者会得到 “Invalid JSON payload”）。
+        # 浏览器抓包中这两个字段都是 base64(JSPB protobuf)，不是 JSON.stringify
+        # 的数组文本。错误格式会得到 HTTP 200，但模型语义回复与网页端不同。
         body = (
             "count=2&ofs=0"
-            f"&req0___data__={encode_uri_component(json.dumps(req0, separators=(',', ':'), ensure_ascii=False))}"
-            f"&req1___data__={encode_uri_component(json.dumps(req1, separators=(',', ':'), ensure_ascii=False))}"
+            f"&req0___data__={_encode_webchannel_data(req0)}"
+            f"&req1___data__={_encode_webchannel_data(req1)}"
         )
         query = (
             f"VER=8&gsessionid={encode_uri_component(self._gsessionid)}"
@@ -716,7 +722,7 @@ class ProcessSession:
         self._ended = True
         body = (
             f"count=1&ofs={self._ofs}"
-            f"&req0___data__={encode_uri_component(json.dumps(CHANNEL_END_MESSAGE, separators=(',', ':')))}"
+            f"&req0___data__={_encode_webchannel_data(CHANNEL_END_MESSAGE)}"
         )
         query = (
             f"VER=8&gsessionid={encode_uri_component(self._gsessionid)}"

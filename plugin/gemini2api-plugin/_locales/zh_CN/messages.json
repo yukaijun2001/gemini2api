@@ -755,6 +755,9 @@
   "errCreateResponseInvalid": {
     "message": "中转站未返回新账号的 ID。请先检查中转站账号列表，再重试。"
   },
+  "errEmailNotDetected": {
+    "message": "未能探测到 Gemini 网页端登录邮箱；未绑定合成账号 ID。请确认当前 Gemini 网页已登录后重试。"
+  },
   "errForceNoMatch": {
     "message": "本浏览器的会话与中转站账号均不匹配，请绑定目标账号 ID 后重试。"
   },
@@ -790,5 +793,8 @@
         "content": "$1"
       }
     }
+  },
+  "emailNotDetected": {
+    "message": "邮箱待探测"
   }
 }

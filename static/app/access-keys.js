@@ -206,7 +206,7 @@ function openPanel(key) {
     const countGroup = document.getElementById('akk-count');
     if (countGroup) countGroup.disabled = !!key;
     renderChecklist('akk-accounts-list',
-        optionsData.accounts.map(a => ({ value: a.id, label: a.label || a.id })),
+        optionsData.accounts.map(a => ({ value: a.id, label: a.email || (String(a.label || '').includes('@') ? a.label : t('accounts.emailLabelUnavailable')) })),
         key ? key.bound_account_ids : []);
     renderChecklist('akk-models-list',
         optionsData.models.map(m => ({ value: m, label: m })),
