@@ -49,9 +49,30 @@ class OpenRequest(BaseModel):
     headless: bool = True
 
 
+def _cookie(name: str, value: str) -> dict[str, Any]:
+    """Build a Chromium cookie for the Gemini web app.
+
+    The worker deliberately accepts only the two session cookies here.  Other
+    cookies are minted by Google as the page loads and are persisted by the
+    profile.  This keeps the account import payload small and avoids copying
+    unrelated browser state into another account profile.
+    """
+    return {
+        "name": name,
+        "value": value,
+        "domain": ".google.com",
+        "path": "/",
+        "secure": True,
+        "httpOnly": True,
+    }
+
+
 class GenerateRequest(BaseModel):
     prompt: str = Field(min_length=1, max_length=20000)
     timeout_ms: int = Field(default=60000, ge=1000, le=300000)
+    model: str = ""
+    conversation_id: str = ""
+    thinking_level: str = ""
 
 
 @dataclass
@@ -89,6 +110,8 @@ class AccountBrowser:
     lock: asyncio.Lock = field(default_factory=asyncio.Lock, repr=False)
     state: str = "stopped"
     last_activity: float = 0.0
+    loaded_psid: str = field(default="", repr=False)
+    loaded_psidts: str = field(default="", repr=False)
     _capture_event: asyncio.Event = field(default_factory=asyncio.Event, repr=False)
 
     def snapshot(self) -> dict[str, Any]:
@@ -193,12 +216,46 @@ class BrowserWorker:
                     last_activity=time.monotonic(),
                 )
                 self._accounts[key] = account
-            elif options and options.proxy and options.proxy.strip() != account.proxy:
+            elif options and options.proxy.strip() != account.proxy:
                 # A proxy change requires a fresh context; profile data remains.
                 account.proxy = options.proxy.strip()
                 await self._close_context(account)
-        if account.context is None:
+        opened = account.context is None
+        if opened:
             await self._open_context(account, options or OpenRequest(proxy=account.proxy))
+            # Cookies are applied after opening the persistent context so that
+            # a newly imported account can immediately authenticate. Existing
+            # profiles keep their browser-generated cookies unchanged.
+            if options:
+                cookies = []
+                if options.psid:
+                    cookies.append(_cookie("__Secure-1PSID", options.psid.strip()))
+                if options.psidts:
+                    cookies.append(_cookie("__Secure-1PSIDTS", options.psidts.strip()))
+                if cookies:
+                    await account.context.add_cookies(cookies)
+                    account.loaded_psid = options.psid.strip()
+                    account.loaded_psidts = options.psidts.strip()
+                # A context starts on about:blank.  Load Gemini after cookies
+                # are installed so the first page request uses this account.
+                if account.page is not None:
+                    await account.page.goto(GEMINI_URL, wait_until="domcontentloaded", timeout=90000)
+        elif options and (options.psid.strip() != account.loaded_psid
+                          or options.psidts.strip() != account.loaded_psidts):
+            # Cookie rotation is a normal part of account keepalive. Update
+            # the existing context instead of creating another browser and
+            # then reload the page so the new login state is observed.
+            cookies = []
+            if options.psid:
+                cookies.append(_cookie("__Secure-1PSID", options.psid.strip()))
+            if options.psidts:
+                cookies.append(_cookie("__Secure-1PSIDTS", options.psidts.strip()))
+            if cookies:
+                await account.context.add_cookies(cookies)
+            account.loaded_psid = options.psid.strip()
+            account.loaded_psidts = options.psidts.strip()
+            if account.page is not None:
+                await account.page.goto(GEMINI_URL, wait_until="domcontentloaded", timeout=90000)
         return account
 
     async def _open_context(self, account: AccountBrowser, options: OpenRequest) -> None:
@@ -219,7 +276,7 @@ class BrowserWorker:
         account.context = await self._pw.chromium.launch_persistent_context(
             str(account.profile_dir), **launch_options
         )
-        account.context.on("request", lambda req: self._on_request(account, req))
+        account.context.on("request", lambda req: asyncio.create_task(self._on_request(account, req)))
         account.page = account.context.pages[0] if account.context.pages else await account.context.new_page()
         account.state = "ready"
         account.last_activity = time.monotonic()
@@ -233,6 +290,32 @@ class BrowserWorker:
             account.state = "ready"
             account.last_activity = time.monotonic()
             return account.snapshot()
+
+    async def _select_model(self, page: Page, model: str) -> bool:
+        """Best-effort model picker across Gemini UI revisions.
+
+        The network request remains authoritative: if a release changes its
+        selectors, the worker reports ``model_selected=false`` rather than
+        silently claiming that the requested model was used.
+        """
+        wanted = (model or "").strip().casefold()
+        if not wanted:
+            return False
+        buttons = page.locator("button")
+        for index in range(await buttons.count()):
+            button = buttons.nth(index)
+            label = ((await button.get_attribute("aria-label")) or "") + " " + (await button.inner_text())
+            if "model" not in label.casefold() and wanted not in label.casefold():
+                continue
+            try:
+                await button.click(timeout=1500)
+                option = page.get_by_text(model, exact=False).last
+                if await option.count():
+                    await option.click(timeout=2000)
+                    return True
+            except PlaywrightError:
+                continue
+        return False
 
     async def generate(self, account: AccountBrowser, request: GenerateRequest) -> dict[str, Any]:
         """Submit through the real Gemini page and return the captured request.
@@ -249,6 +332,7 @@ class BrowserWorker:
             before = account.sequence
             account._capture_event.clear()
             page = account.page
+            model_selected = await self._select_model(page, request.model)
             composer = page.locator("textarea").first
             if await composer.count() == 0:
                 composer = page.locator("[contenteditable='true']").first
@@ -268,8 +352,38 @@ class BrowserWorker:
             captures = [item for item in account.captures if item.sequence > before]
             if not captures:
                 raise RuntimeError("no processSession request captured")
+            # Gemini renders the answer incrementally.  Read only the latest
+            # model message after the network request has been observed; the
+            # selector list spans current and older Gemini DOMs.
+            text = ""
+            selectors = (
+                "[data-message-author-role='model']",
+                "message-content",
+                ".model-response-text",
+                "[class*='model-response']",
+                "[class*='response-container']",
+            )
+            deadline = time.monotonic() + request.timeout_ms / 1000
+            while time.monotonic() < deadline:
+                for selector in selectors:
+                    locator = page.locator(selector)
+                    count = await locator.count()
+                    if count:
+                        candidate = (await locator.nth(count - 1).inner_text()).strip()
+                        if candidate:
+                            text = candidate
+                            break
+                if text:
+                    break
+                await asyncio.sleep(0.15)
             account.last_activity = time.monotonic()
-            return captures[-1].public()
+            result = captures[-1].public()
+            result["text"] = text
+            result["model_requested"] = request.model
+            result["model_selected"] = model_selected
+            result["conversation_id"] = request.conversation_id
+            result["thinking_level"] = request.thinking_level
+            return result
 
     async def captures(self, account_id: str, after: int = 0) -> list[dict[str, Any]]:
         account = self._accounts.get(str(account_id))

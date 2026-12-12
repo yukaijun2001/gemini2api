@@ -1,0 +1,70 @@
+"""HTTP client for the optional per-account Chromium worker.
+
+The worker is deliberately a separate process/container.  The API service
+only sends account bootstrap cookies and the user prompt; Chromium performs
+the actual Gemini page interaction and therefore produces the same BG3
+attestation and ``processSession`` request as the web UI.
+"""
+from __future__ import annotations
+
+from typing import Any
+from urllib.parse import quote
+
+import httpx
+
+
+class BrowserWorkerError(RuntimeError):
+    """Worker could not open an account or complete a browser generation."""
+
+
+class BrowserWorkerClient:
+    def __init__(self, base_url: str, api_key: str = "", timeout: float = 120.0):
+        self.base_url = base_url.rstrip("/")
+        self.api_key = api_key
+        self.timeout = float(timeout)
+
+    def _headers(self) -> dict[str, str]:
+        return {"X-Browser-Worker-Key": self.api_key} if self.api_key else {}
+
+    @staticmethod
+    def _raise(response: httpx.Response) -> None:
+        if response.is_success:
+            return
+        try:
+            detail = response.json().get("detail", response.text)
+        except Exception:
+            detail = response.text
+        raise BrowserWorkerError(f"browser-worker HTTP {response.status_code}: {detail}")
+
+    async def _post(self, path: str, payload: dict[str, Any], timeout: float | None = None) -> dict[str, Any]:
+        try:
+            async with httpx.AsyncClient(timeout=timeout or self.timeout) as client:
+                response = await client.post(self.base_url + path, json=payload, headers=self._headers())
+        except httpx.HTTPError as exc:
+            raise BrowserWorkerError(f"browser-worker transport error: {exc}") from exc
+        self._raise(response)
+        result = response.json()
+        return result if isinstance(result, dict) else {"value": result}
+
+    async def open_account(self, account_id: str, *, psid: str, psidts: str,
+                           proxy: str = "") -> dict[str, Any]:
+        path = f"/accounts/{quote(str(account_id), safe='')}/open"
+        return await self._post(path, {"psid": psid, "psidts": psidts, "proxy": proxy})
+
+    async def navigate(self, account_id: str) -> dict[str, Any]:
+        path = f"/accounts/{quote(str(account_id), safe='')}/navigate"
+        return await self._post(path, {})
+
+    async def generate(self, account_id: str, prompt: str, timeout_ms: int, *,
+                       model: str = "", conversation_id: str = "",
+                       thinking_level: str = "") -> dict[str, Any]:
+        path = f"/accounts/{quote(str(account_id), safe='')}/generate"
+        return await self._post(path, {
+            "prompt": prompt, "timeout_ms": timeout_ms, "model": model,
+            "conversation_id": conversation_id, "thinking_level": thinking_level,
+        },
+                                timeout=max(self.timeout, timeout_ms / 1000 + 15))
+
+    async def close_account(self, account_id: str) -> None:
+        path = f"/accounts/{quote(str(account_id), safe='')}/close"
+        await self._post(path, {})

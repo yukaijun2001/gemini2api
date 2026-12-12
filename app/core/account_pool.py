@@ -18,6 +18,7 @@ from app.core.managed_chats import managed_chats
 from app.core.model_breaker import attempt_fingerprint, model_breaker
 from app.core.access_context import current_bound_account_ids
 from app.core.fallback import is_empty_result
+from app.core.browser_worker_client import BrowserWorkerClient, BrowserWorkerError
 from app.config import settings
 from app.core.usage_metrics import live_metrics
 from app.utils.atomic_io import atomic_write_text
@@ -458,6 +459,11 @@ class AccountPool:
         self._bg_tasks: set = set()
         # 正在添加（初始化联网中）的 PSID → 占下的账号 ID（见 add_account）
         self._adding: dict[str, str] = {}
+        self._browser_worker = (
+            BrowserWorkerClient(settings.browser_worker_url, settings.browser_worker_key,
+                                settings.browser_worker_timeout)
+            if settings.browser_worker_enabled else None
+        )
 
     @property
     def accounts(self) -> list[Account]:
@@ -1888,6 +1894,31 @@ class AccountPool:
             saw_thoughts = False
             final_evt = None
             try:
+                if self._browser_worker is not None:
+                    # The browser worker owns one persistent Chromium context
+                    # per account. It submits the prompt in Gemini itself and
+                    # returns the rendered model text plus the real captured
+                    # processSession request (including BG3 attestation).
+                    try:
+                        await self._browser_worker.open_account(
+                            account.id, psid=account.psid, psidts=account.psidts,
+                            proxy=account.proxy,
+                        )
+                        browser_result = await self._browser_worker.generate(
+                            account.id, prompt, int(max(1.0, settings.browser_worker_timeout) * 1000),
+                            model=model, conversation_id=conversation_id,
+                            thinking_level=(str(extended_thinking) if extended_thinking else ""),
+                        )
+                        text = str(browser_result.get("text") or "")
+                        if not text:
+                            raise BrowserWorkerError("browser page returned an empty model response")
+                        yield {"type": "delta", "text": text}
+                        yield {"type": "final", "text": text, "conversation_id": conversation_id, "images": []}
+                        await self.release(account, success=True)
+                        released = True
+                        return
+                    except BrowserWorkerError:
+                        raise
                 async for evt in account.client.generate_stream(prompt, model, conversation_id, attachments, gem_id,
                                                                   extended_thinking):
                     emitted_any = True

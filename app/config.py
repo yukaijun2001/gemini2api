@@ -108,6 +108,12 @@ class Settings(BaseSettings):
     # 生成时用 WAA + BotGuard 在请求里带上 inner[3]/inner[4]（网页端同款内容绑定令牌）。
     # 关掉后按网页端「WAA 不可用」形态发 null。
     gemini_botguard_enabled: bool = True
+    # 使用独立 Playwright 浏览器 worker 生成网页请求。关闭时保留现有 HTTP
+    # processSession 通道，便于无浏览器部署和灰度切换。
+    browser_worker_enabled: bool = False
+    browser_worker_url: str = "http://browser-worker:8080"
+    browser_worker_key: str = ""
+    browser_worker_timeout: float = 120.0
     api_key: str = ""
     # Cookie（PSIDTS）轮换循环的间隔（分钟）。这个循环现在启动就常驻，每一轮是 5 个上游
     # 请求，所以默认值直接决定后台自动化流量的规模；参考实现默认 1440 分钟、下限 10 分钟。
