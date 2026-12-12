@@ -1,0 +1,381 @@
+"""Persistent Playwright browser worker for Gemini account sessions.
+
+The API service talks to this process over the private compose network.  One
+persistent Chromium context is kept per account, with its profile, proxy and
+fingerprint isolated from every other account.  The worker captures the
+browser-generated ``processSession`` requests; the request body is retained in
+memory only and can be consumed by the gateway bridge.
+"""
+from __future__ import annotations
+
+import asyncio
+import hashlib
+import json
+import logging
+import os
+import secrets
+import time
+from collections import deque
+from contextlib import asynccontextmanager
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any
+from urllib.parse import urlsplit
+
+from fastapi import Depends, FastAPI, Header, HTTPException, Query
+from pydantic import BaseModel, Field
+from playwright.async_api import (
+    BrowserContext,
+    Error as PlaywrightError,
+    Page,
+    async_playwright,
+)
+
+logging.basicConfig(level=os.getenv("LOG_LEVEL", "INFO").upper())
+logger = logging.getLogger("gemini2api.browser-worker")
+
+DATA_DIR = Path(os.getenv("BROWSER_WORKER_DATA", "/app/data/browser_states"))
+GEMINI_URL = os.getenv("GEMINI_URL", "https://gemini.google.com/app")
+WORKER_KEY = os.getenv("BROWSER_WORKER_KEY", "")
+MAX_CAPTURES = max(1, int(os.getenv("BROWSER_WORKER_MAX_CAPTURES", "16")))
+
+
+class OpenRequest(BaseModel):
+    psid: str = ""
+    psidts: str = ""
+    proxy: str = ""
+    locale: str = "en-US"
+    timezone_id: str = "UTC"
+    headless: bool = True
+
+
+class GenerateRequest(BaseModel):
+    prompt: str = Field(min_length=1, max_length=20000)
+    timeout_ms: int = Field(default=60000, ge=1000, le=300000)
+
+
+@dataclass
+class CapturedRequest:
+    sequence: int
+    created_at: float
+    url: str
+    method: str
+    headers: dict[str, str]
+    body: str
+
+    def public(self) -> dict[str, Any]:
+        # The body and authorization headers are intentionally available only
+        # to the authenticated private worker API. Do not log this structure.
+        return {
+            "sequence": self.sequence,
+            "created_at": self.created_at,
+            "url": self.url,
+            "method": self.method,
+            "headers": self.headers,
+            "body": self.body,
+        }
+
+
+@dataclass
+class AccountBrowser:
+    account_id: str
+    profile_dir: Path
+    proxy: str = ""
+    fingerprint: dict[str, Any] = field(default_factory=dict)
+    context: BrowserContext | None = field(default=None, repr=False)
+    page: Page | None = field(default=None, repr=False)
+    captures: deque[CapturedRequest] = field(default_factory=lambda: deque(maxlen=MAX_CAPTURES), repr=False)
+    sequence: int = 0
+    lock: asyncio.Lock = field(default_factory=asyncio.Lock, repr=False)
+    state: str = "stopped"
+    last_activity: float = 0.0
+    _capture_event: asyncio.Event = field(default_factory=asyncio.Event, repr=False)
+
+    def snapshot(self) -> dict[str, Any]:
+        return {
+            "account_id": self.account_id,
+            "profile_dir": str(self.profile_dir),
+            "proxy": self.proxy,
+            "state": self.state,
+            "page_url": self.page.url if self.page else "",
+            "captures": len(self.captures),
+            "last_activity": self.last_activity,
+            "fingerprint": self.fingerprint,
+        }
+
+
+class BrowserWorker:
+    def __init__(self) -> None:
+        self._pw = None
+        self._accounts: dict[str, AccountBrowser] = {}
+        self._lock = asyncio.Lock()
+
+    @staticmethod
+    def _safe_id(account_id: str) -> str:
+        value = "".join(c if c.isalnum() or c in "._-" else "_" for c in account_id)
+        return value or "account"
+
+    def _profile_dir(self, account_id: str) -> Path:
+        return DATA_DIR / self._safe_id(account_id)
+
+    @staticmethod
+    def _load_fingerprint(profile: Path) -> dict[str, Any]:
+        path = profile / "fingerprint.json"
+        try:
+            value = json.loads(path.read_text(encoding="utf-8"))
+            if isinstance(value, dict) and value.get("seed"):
+                return value
+        except (OSError, ValueError):
+            pass
+        seed = secrets.token_hex(16)
+        digest = hashlib.sha256(seed.encode()).digest()
+        # Keep the browser identity stable for the lifetime of a profile. The
+        # values are deliberately ordinary desktop values, not per-request
+        # randomization, so cookies and sessions remain coherent.
+        value = {
+            "seed": seed,
+            "viewport": {"width": 1280 + digest[0] % 161, "height": 720 + digest[1] % 181},
+            "device_scale_factor": 1,
+        }
+        profile.mkdir(parents=True, exist_ok=True)
+        try:
+            path.write_text(json.dumps(value, indent=2), encoding="utf-8")
+        except OSError:
+            logger.warning("could not persist fingerprint for %s", profile)
+        return value
+
+    @staticmethod
+    def _proxy_options(proxy: str) -> dict[str, str] | None:
+        if not proxy:
+            return None
+        raw = proxy.strip()
+        parsed = urlsplit(raw if "://" in raw else "http://" + raw)
+        if not parsed.hostname or not parsed.port:
+            raise ValueError("proxy must be host:port or scheme://host:port")
+        result = {"server": f"{parsed.scheme}://{parsed.hostname}:{parsed.port}"}
+        if parsed.username:
+            result["username"] = parsed.username
+        if parsed.password:
+            result["password"] = parsed.password
+        return result
+
+    async def _on_request(self, account: AccountBrowser, request) -> None:
+        if "/v1/processSession" not in request.url:
+            return
+        account.sequence += 1
+        headers = {str(k): str(v) for k, v in request.headers.items()}
+        captured = CapturedRequest(
+            sequence=account.sequence,
+            created_at=time.time(),
+            url=request.url,
+            method=request.method,
+            headers=headers,
+            body=request.post_data or "",
+        )
+        account.captures.append(captured)
+        account.last_activity = time.monotonic()
+        account._capture_event.set()
+        logger.info("captured processSession account=%s sequence=%s bytes=%s",
+                    account.account_id, captured.sequence, len(captured.body))
+
+    async def get_or_open(self, account_id: str, options: OpenRequest | None = None) -> AccountBrowser:
+        key = str(account_id)
+        async with self._lock:
+            account = self._accounts.get(key)
+            if account is None:
+                profile = self._profile_dir(key)
+                profile.mkdir(parents=True, exist_ok=True)
+                account = AccountBrowser(
+                    account_id=key,
+                    profile_dir=profile,
+                    proxy=(options.proxy.strip() if options else ""),
+                    fingerprint=self._load_fingerprint(profile),
+                    last_activity=time.monotonic(),
+                )
+                self._accounts[key] = account
+            elif options and options.proxy and options.proxy.strip() != account.proxy:
+                # A proxy change requires a fresh context; profile data remains.
+                account.proxy = options.proxy.strip()
+                await self._close_context(account)
+        if account.context is None:
+            await self._open_context(account, options or OpenRequest(proxy=account.proxy))
+        return account
+
+    async def _open_context(self, account: AccountBrowser, options: OpenRequest) -> None:
+        if self._pw is None:
+            raise RuntimeError("browser worker is not ready")
+        account.state = "starting"
+        launch_options: dict[str, Any] = {
+            "headless": options.headless,
+            "locale": options.locale or "en-US",
+            "timezone_id": options.timezone_id or "UTC",
+            "viewport": account.fingerprint.get("viewport", {"width": 1365, "height": 768}),
+            "device_scale_factor": account.fingerprint.get("device_scale_factor", 1),
+            "args": ["--no-sandbox", "--disable-dev-shm-usage"],
+        }
+        proxy_options = self._proxy_options(account.proxy)
+        if proxy_options:
+            launch_options["proxy"] = proxy_options
+        account.context = await self._pw.chromium.launch_persistent_context(
+            str(account.profile_dir), **launch_options
+        )
+        account.context.on("request", lambda req: self._on_request(account, req))
+        account.page = account.context.pages[0] if account.context.pages else await account.context.new_page()
+        account.state = "ready"
+        account.last_activity = time.monotonic()
+
+    async def navigate(self, account: AccountBrowser) -> dict[str, Any]:
+        async with account.lock:
+            if account.page is None:
+                raise RuntimeError("browser page is not available")
+            account.state = "navigating"
+            await account.page.goto(GEMINI_URL, wait_until="domcontentloaded", timeout=90000)
+            account.state = "ready"
+            account.last_activity = time.monotonic()
+            return account.snapshot()
+
+    async def generate(self, account: AccountBrowser, request: GenerateRequest) -> dict[str, Any]:
+        """Submit through the real Gemini page and return the captured request.
+
+        DOM selectors vary with Gemini releases. This endpoint intentionally
+        returns the captured network request rather than pretending to parse a
+        response; the gateway bridge can consume the request and use the
+        browser's actual BG3 token. A future adapter can stream the rendered
+        answer from the same page.
+        """
+        async with account.lock:
+            if account.page is None:
+                raise RuntimeError("browser page is not available")
+            before = account.sequence
+            account._capture_event.clear()
+            page = account.page
+            composer = page.locator("textarea").first
+            if await composer.count() == 0:
+                composer = page.locator("[contenteditable='true']").first
+            if await composer.count() == 0:
+                raise RuntimeError("Gemini composer not found")
+            await composer.fill(request.prompt)
+            send = page.locator("button[aria-label*='Send'], button[aria-label*='发送']").first
+            if await send.count() == 0:
+                send = page.locator("button:has-text('Send'), button:has-text('发送')").first
+            if await send.count() == 0:
+                raise RuntimeError("Gemini send button not found")
+            await send.click()
+            try:
+                await asyncio.wait_for(account._capture_event.wait(), request.timeout_ms / 1000)
+            except asyncio.TimeoutError as exc:
+                raise RuntimeError("timed out waiting for processSession capture") from exc
+            captures = [item for item in account.captures if item.sequence > before]
+            if not captures:
+                raise RuntimeError("no processSession request captured")
+            account.last_activity = time.monotonic()
+            return captures[-1].public()
+
+    async def captures(self, account_id: str, after: int = 0) -> list[dict[str, Any]]:
+        account = self._accounts.get(str(account_id))
+        if account is None:
+            raise KeyError(account_id)
+        return [c.public() for c in account.captures if c.sequence > after]
+
+    async def _close_context(self, account: AccountBrowser) -> None:
+        context = account.context
+        account.context = None
+        account.page = None
+        if context is not None:
+            try:
+                await context.close()
+            except Exception:
+                logger.exception("failed closing browser context %s", account.account_id)
+        account.state = "stopped"
+
+    async def close(self, account_id: str) -> bool:
+        async with self._lock:
+            account = self._accounts.pop(str(account_id), None)
+        if account is None:
+            return False
+        async with account.lock:
+            await self._close_context(account)
+        return True
+
+    async def start(self) -> None:
+        DATA_DIR.mkdir(parents=True, exist_ok=True)
+        self._pw = await async_playwright().start()
+
+    async def stop(self) -> None:
+        for key in list(self._accounts):
+            await self.close(key)
+        if self._pw is not None:
+            await self._pw.stop()
+            self._pw = None
+
+
+worker = BrowserWorker()
+
+
+def require_key(x_worker_key: str | None = Header(default=None)) -> None:
+    if WORKER_KEY and x_worker_key != WORKER_KEY:
+        raise HTTPException(status_code=401, detail="invalid browser worker key")
+
+
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    await worker.start()
+    yield
+    await worker.stop()
+
+
+app = FastAPI(title="Gemini2API browser worker", version="1.0", lifespan=lifespan)
+
+
+@app.get("/health")
+async def health() -> dict[str, Any]:
+    return {"ok": worker._pw is not None, "accounts": len(worker._accounts)}
+
+
+@app.get("/accounts", dependencies=[Depends(require_key)])
+async def list_accounts() -> list[dict[str, Any]]:
+    return [account.snapshot() for account in worker._accounts.values()]
+
+
+@app.post("/accounts/{account_id}/open", dependencies=[Depends(require_key)])
+async def open_account(account_id: str, request: OpenRequest) -> dict[str, Any]:
+    try:
+        account = await worker.get_or_open(account_id, request)
+        return account.snapshot()
+    except (ValueError, PlaywrightError, RuntimeError) as exc:
+        raise HTTPException(status_code=502, detail=str(exc)) from exc
+
+
+@app.post("/accounts/{account_id}/navigate", dependencies=[Depends(require_key)])
+async def navigate_account(account_id: str) -> dict[str, Any]:
+    account = worker._accounts.get(str(account_id))
+    if account is None:
+        raise HTTPException(status_code=404, detail="account is not open")
+    try:
+        return await worker.navigate(account)
+    except Exception as exc:
+        raise HTTPException(status_code=502, detail=str(exc)) from exc
+
+
+@app.post("/accounts/{account_id}/generate", dependencies=[Depends(require_key)])
+async def generate_account(account_id: str, request: GenerateRequest) -> dict[str, Any]:
+    account = worker._accounts.get(str(account_id))
+    if account is None:
+        raise HTTPException(status_code=404, detail="account is not open")
+    try:
+        return await worker.generate(account, request)
+    except Exception as exc:
+        raise HTTPException(status_code=502, detail=str(exc)) from exc
+
+
+@app.get("/accounts/{account_id}/captures", dependencies=[Depends(require_key)])
+async def get_captures(account_id: str, after: int = Query(default=0, ge=0)) -> list[dict[str, Any]]:
+    try:
+        return await worker.captures(account_id, after)
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail="account is not open") from exc
+
+
+@app.post("/accounts/{account_id}/close", dependencies=[Depends(require_key)])
+async def close_account(account_id: str) -> dict[str, bool]:
+    return {"closed": await worker.close(account_id)}
