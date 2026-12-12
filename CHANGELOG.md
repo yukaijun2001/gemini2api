@@ -4,6 +4,32 @@
 
 ---
 
+## [1.6.64] - 2026-12-12
+
+### Fixed
+
+- 🚑 **`processSession` 上行缺 `content-type` 导致 400，被静默降级成旧接口**：真机复现
+  （Ultra 账号、网页端同款 payload）发现每个生成请求的上行 POST 都被 Google 前端回
+  `400 Bad Request` 的 HTML 错误页，随后 `_send_request` 按「端点不存在」回退旧
+  `StreamGenerate`。结果是**网关看起来有回答，实际一直没走网页端新协议** —— 同一句话在
+  网页端正常、经网关却拿到不同语气/拒答，原因就在这里。现在 `_process_session_headers()`
+  显式补上 `content-type: application/x-www-form-urlencoded`（`header_builder` 的
+  `header_order` 不含这一项，`_get_headers` 不会自动补），上行恢复 200。
+- 🔍 **400 不再当作「端点不存在」**：只有 404/405 才回退旧接口；400 打出 `error` 日志并把
+  请求不合法暴露给上层，避免同类事故再次被静默掩盖。
+- 🫙 **空回答按可重试失败处理**：`processSession` 200 但一帧正文都没有时，过去会回给客户端
+  `content=""` + `finish_reason=stop`；现在抛 `GeminiEmptyReply`（502），走同账号重试 →
+  换号 → 兜底，不再把空答案当成功。
+- 🧾 失败套话补上网页端「请求出错」横幅原文
+  `I encountered an error doing what you asked. Could you try again?`。
+
+### Changed
+
+- 🛡️ **BotGuard 签名更稳**：缓存 TTL 10 分钟 → 3 分钟；签名失败先作废 challenge、重拉一份再签
+  一次；每次签名新建 V8 isolate 并用 xorshift32 重置随机源，消除同一 isolate 复用导致的
+  `M is not a function`。开关打开且依赖可用时，签名失败改为**可重试错误**，绝不发无令牌请求。
+- 🔁 `PROCESS_SESSION_FAILURE_RETRIES` 默认 2 → 3（网页端随机反滥用套话多给一次机会）。
+
 ## [1.6.63] - 2026-12-11
 
 ### Added

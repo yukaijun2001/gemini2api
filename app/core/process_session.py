@@ -227,7 +227,7 @@ def build_model_header(request: ProcessSessionRequest, elapsed_ms: float) -> byt
 
 
 def build_inner(request: ProcessSessionRequest) -> list:
-    """构造 99 槽 inner（Temporary Chat，首轮）。"""
+    """构造 99 槽 inner（普通会话，首轮；Temporary Chat 只差 inner[45]）。"""
     salt = uuid.uuid4().hex
     if request.request_id:
         request_id = request.request_id
@@ -628,6 +628,21 @@ class ProcessSession:
             )
         self._sid = match.group(1)
         self._rid += 1
+
+    async def send_only(self, payload: list) -> None:
+        """按网页端的分段上行：一次 POST 只带一条消息（count=1&ofs=N）。"""
+        body = (f"count=1&ofs={self._ofs}"
+                f"&req0___data__={encode_uri_component(json.dumps(payload, separators=(',', ':'), ensure_ascii=False))}")
+        query = (f"VER=8&gsessionid={encode_uri_component(self._gsessionid)}"
+                 f"&SID={encode_uri_component(self._sid)}&RID={self._rid}&AID=0"
+                 f"&zx={_zx()}&t=1")
+        self._rid += 1
+        self._ofs += 1
+        resp = await self._http.post(PROCESS_SESSION_URL + "?" + query, data=body,
+                                     cookies=self._cookies, headers=self._headers, timeout=self._request.timeout)
+        if resp.status_code != 200:
+            raise ProcessSessionError(f"processSession send HTTP {resp.status_code}: {resp.text[:200]}",
+                                      status_code=resp.status_code, retryable=resp.status_code >= 500)
 
     async def send(self, req0: list, req1: list) -> None:
         # 与网页端 ``application/json+protobuf`` 一致：JSPB 数组的 JSON 形态，

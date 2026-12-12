@@ -108,3 +108,92 @@ def test_non_streaming_canned_reply_raises(monkeypatch):
 
     with pytest.raises(gc.GeminiRefusalReply):
         asyncio.run(client._process_session_once("2+2", "gemini-3-pro", None, False))
+
+
+def test_botguard_failure_retries_instead_of_sending_a_tokenless_request(monkeypatch):
+    """签名失败必须是可重试错误，不能把没有 inner[3] 的请求发出去（那会拿到固定套话）。"""
+    from app.core import botguard
+
+    client = _client(monkeypatch)
+    client._http = object()
+    monkeypatch.setattr(botguard, "available", lambda: True)
+    calls = {"n": 0}
+
+    async def fake_sign(http, prompt, cid=""):
+        calls["n"] += 1
+        if calls["n"] == 1:
+            return None
+        return botguard.BotguardToken("!" + "a" * 20, "b" * 32)
+
+    monkeypatch.setattr(botguard, "sign", fake_sign)
+    monkeypatch.setattr(gc.settings, "gemini_botguard_enabled", True, raising=False)
+
+    async def events(_request):
+        yield ps.ProcessSessionEvent(kind="candidate", text="4")
+        yield ps.ProcessSessionEvent(kind="token", token="AwAAAA")
+
+    monkeypatch.setattr(client, "_process_session_events", events)
+
+    async def run():
+        return [e async for e in client._process_session_stream(
+            "2+2", "gemini-3-pro", None, False, ""
+        )]
+
+    out = asyncio.run(run())
+    assert calls["n"] >= 2          # 第一次签名失败 → 换一次重试
+    assert [e["type"] for e in out] == ["delta", "final"]
+    assert out[0]["text"] == "4"
+
+
+def test_process_session_headers_include_form_content_type(monkeypatch):
+    """WebChannel 上行缺 content-type 时 Google 前端直接 400（2026-12-12 真机事故）。"""
+    client = _client(monkeypatch)
+    client._auth_user = 0
+    headers = client._process_session_headers()
+    assert headers.get("content-type") == "application/x-www-form-urlencoded"
+
+
+def test_empty_process_session_reply_retries_instead_of_returning_nothing(monkeypatch):
+    """上游 200 但零正文：必须按可重试失败处理，不能回一个空答案。"""
+    client = _client(monkeypatch)
+    calls = {"n": 0}
+
+    async def events(_request):
+        calls["n"] += 1
+        if calls["n"] == 1:
+            yield ps.ProcessSessionEvent(kind="token", token="AwAAAA")
+        else:
+            yield ps.ProcessSessionEvent(kind="candidate", text="4")
+            yield ps.ProcessSessionEvent(kind="token", token="AwAAAA")
+
+    monkeypatch.setattr(client, "_process_session_events", events)
+
+    async def run():
+        return [e async for e in client._process_session_stream(
+            "2+2", "gemini-3-pro", None, False, ""
+        )]
+
+    out = asyncio.run(run())
+    assert calls["n"] == 2
+    assert [e["type"] for e in out] == ["delta", "final"]
+    assert out[-1]["text"] == "4"
+
+
+def test_http_400_is_not_downgraded_to_the_old_channel(monkeypatch):
+    """400 = 我们自己的请求不合法，必须暴露；只有 404/405 才允许回退旧接口。"""
+    client = _client(monkeypatch)
+
+    async def events(_request):
+        raise ps.ProcessSessionError("processSession send HTTP 400: boom", status_code=400)
+        yield  # pragma: no cover - 让函数保持 async generator
+
+    monkeypatch.setattr(client, "_process_session_events", events)
+
+    async def run():
+        return [e async for e in client._process_session_stream(
+            "2+2", "gemini-3-pro", None, False, ""
+        )]
+
+    with pytest.raises(gc.HTTPStatusError) as info:
+        asyncio.run(run())
+    assert info.value.status_code == 400

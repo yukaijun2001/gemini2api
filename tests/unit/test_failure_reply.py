@@ -176,6 +176,8 @@ def test_configured_phrases_are_added_and_blank_entries_ignored(monkeypatch):
         "sorry, something went wrong. please try your request again.",   # v1.6.60 内置（PR #22 真机样本）
             "我们的服务器已达负载上限。请稍后再试。",                          # v1.6.62 processSession 真机样本
             "我們的伺服器已達負載上限。請稍後再試。",
+        # v1.6.64 网页端「请求出错」横幅原文（老板截图样本）
+        "i encountered an error doing what you asked. could you try again?",
         "我好像遇到了错误，换个问题试试？", "something went wrong.",
     )
 

@@ -13,7 +13,7 @@ from app.utils.atomic_io import atomic_write_text
 
 logger = logging.getLogger(__name__)
 
-APP_VERSION = "1.6.63"
+APP_VERSION = "1.6.64"
 _DEPLOY_API_KEY_FILE = os.environ.get("GEMINI2API_API_KEY_FILE")
 
 
@@ -104,7 +104,7 @@ class Settings(BaseSettings):
     gemini_process_session: bool = True
     # 上游回固定失败套话（“我只是个语言模型……”）时的同账号重试次数。
     # 这类套话是网页端随机反滥用/故障的产物，隔一两秒重发通常就能拿到正常回答。
-    process_session_failure_retries: int = 2
+    process_session_failure_retries: int = 3
     # 生成时用 WAA + BotGuard 在请求里带上 inner[3]/inner[4]（网页端同款内容绑定令牌）。
     # 关掉后按网页端「WAA 不可用」形态发 null。
     gemini_botguard_enabled: bool = True

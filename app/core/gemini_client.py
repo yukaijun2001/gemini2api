@@ -632,6 +632,10 @@ class _ProcessSessionUnavailable(Exception):
     """processSession 端点不存在（旧部署 / 路径变更）时用于回退旧流式接口。"""
 
 
+class BotguardSigningFailed(RuntimeError):
+    """WAA/BotGuard 签名失败。可重试：同账号换一份 challenge 再签。"""
+
+
 # 思考路径失败后值得"原样退回不思考再试一次"的异常（非流式 / buffered / 真流式共用一份）。
 # 超时（GenerationTimedOut 等 TimeoutError）刻意不在里面：生成期超时已经吃掉了整个 POST
 # 预算，再打一次只会把用户的等待时间翻倍。
@@ -905,6 +909,8 @@ _BUILTIN_FAILURE_REPLIES = (
     # processSession 真机样本：上游限流时返回的固定提示。
     "我们的服务器已达负载上限。请稍后再试。",
     "我們的伺服器已達負載上限。請稍後再試。",
+    # 网页端「请求出错」横幅文案（老板 2026-12-12 截图）：上游偶发把这条当正文帧返回。
+    "I encountered an error doing what you asked. Could you try again?",
 )
 # 谷歌的「语言模型」类拒答套话（v1.6.47）：整段回答就是一句「我只是个语言模型、帮不了你」，不是回答。
 # 中转站会话记录里的真机样本（问题本身都很好答）：
@@ -1084,6 +1090,20 @@ class GeminiRefusalReply(GeminiFailureReply):
     """
 
     _what = "a canned refusal"
+
+
+class GeminiEmptyReply(GeminiFailureReply):
+    """processSession 回了 200 却没有正文（上游偶发空帧）。
+
+    空回答对客户端来说和失败套话一样不可用，但过去的 processSession 路径会把空文本当正常
+    结果返回：客户端收到 finish_reason=stop、content=""，既不重试也不换号。这里把它做成
+    可重试失败，走与失败套话同一条「同账号重试 → 换号 → 兜底」链路。
+    """
+
+    _what = "an empty reply"
+
+    def __init__(self):
+        HTTPStatusError.__init__(self, 502, "Gemini returned an empty reply")
 
 
 def failure_reply_error(kind: str, text) -> GeminiFailureReply:
@@ -4317,7 +4337,15 @@ class GeminiWebClient:
         attempts = max(1, int(getattr(settings, "process_session_failure_retries", 2)) + 1)
         for attempt in range(attempts):
             budget = _generate_timeout(resolved, prompt, self._model_table())
-            attestation = await self._process_session_attestation(prompt, budget)
+            try:
+                attestation = await self._process_session_attestation(prompt, budget)
+            except BotguardSigningFailed as exc:
+                if attempt + 1 >= attempts:
+                    raise
+                logger.warning("BotGuard signing failed on attempt %d/%d (%s); retrying",
+                               attempt + 1, attempts, exc)
+                await asyncio.sleep(0.3 * (attempt + 1))
+                continue
             request = self._process_session_payload_request(prompt, resolved, file_ids,
                                                             extended_thinking, budget, attestation)
             emitted_text = ""
@@ -4377,6 +4405,10 @@ class GeminiWebClient:
                 if images:
                     images = await self._build_image_entries(images)
                 text = _strip_image_placeholders(text, images)
+                if not text.strip() and not images and not emitted_any:
+                    # 上游 200 但一帧正文都没有：过去的实现会把它当正常结果回给客户端
+                    # （content="" + finish_reason=stop），既不重试也不换号。按可重试失败处理。
+                    raise GeminiEmptyReply()
                 yield {
                     "type": "final",
                     "text": text,
@@ -4389,8 +4421,13 @@ class GeminiWebClient:
                 raise GenerationStalled(budget, waited, 0, emitted_any) from None
             except ps.ProcessSessionError as exc:
                 mapped = self._process_session_http_error(exc)
-                if mapped.status_code in (400, 404, 405):
+                # 404/405 才是端点不存在（旧部署 / 路径变更），回退旧接口。
+                # 400 是**我们自己的请求**不合法（如 2026-12-12 的缺 content-type 事故），
+                # 不能静默降级：那会让网关一直用旧协议回答，与网页端行为不一致。
+                if mapped.status_code in (404, 405):
                     raise _ProcessSessionUnavailable from exc
+                if mapped.status_code == 400:
+                    logger.error("processSession rejected our request (HTTP 400): %s", str(exc)[:300])
                 raise mapped from exc
             except RequestsError as exc:
                 if getattr(exc, "code", None) == 28:
@@ -4809,7 +4846,7 @@ class GeminiWebClient:
         # 同名头不能出现两份（curl 会两条都发）。
         overridden = {
             "x-same-domain", "origin", "referer",
-            "sec-fetch-site", "sec-fetch-mode", "sec-fetch-dest", "accept",
+            "sec-fetch-site", "sec-fetch-mode", "sec-fetch-dest", "accept", "content-type",
         }
         for key in list(headers):
             if key.lower() in overridden:
@@ -4821,6 +4858,10 @@ class GeminiWebClient:
             "sec-fetch-site": "same-site",
             "sec-fetch-mode": "cors",
             "sec-fetch-dest": "empty",
+            # header_builder 的 header_order 里没有 content-type，_get_headers 不会补；
+            # 而 WebChannel 上行（count=N&ofs=...）缺这个头时 Google 前端直接回 400 HTML，
+            # 于是 processSession 被静默降级成旧 StreamGenerate（2026-12-12 真机复现）。
+            "content-type": "application/x-www-form-urlencoded",
         })
         return headers
 
@@ -4854,7 +4895,13 @@ class GeminiWebClient:
         )
 
     async def _process_session_attestation(self, prompt: str, budget: float):
-        """网页端的 inner[3]/inner[4]：WAA + BotGuard 内容绑定令牌。失败返回 None（写 null）。"""
+        """网页端的 inner[3]/inner[4]：WAA + BotGuard 内容绑定令牌。
+
+        返回 None 只有两种含义：开关关闭、或依赖没装（此时按网页端 "WAA 不可用" 写 null）。
+        开关开着、依赖也在、但签名失败时**抛 BotguardSigningFailed**，调用方换一次重试，
+        绝不把一条没有令牌的请求发出去 —— 实测无令牌的 processSession 会稳定拿到
+        "I'm having a hard time…" / "我只是个语言模型…" 这类套话。
+        """
         if not getattr(settings, "gemini_botguard_enabled", True):
             return None
         if not botguard.available():
@@ -4865,10 +4912,12 @@ class GeminiWebClient:
             return None
         try:
             async with asyncio.timeout(min(budget, 45.0)):
-                return await botguard.sign(http, prompt, cid="")
+                signed = await botguard.sign(http, prompt, cid="")
         except (asyncio.TimeoutError, TimeoutError):
-            logger.warning("BotGuard signing timed out; sending the request without it")
-            return None
+            raise BotguardSigningFailed("BotGuard signing timed out") from None
+        if signed is None:
+            raise BotguardSigningFailed("BotGuard signing failed")
+        return signed
 
     async def _process_session_events(self, request: ps.ProcessSessionRequest):
         cookies = self._get_cookies(ps.PROCESS_SESSION_URL)
@@ -4928,6 +4977,8 @@ class GeminiWebClient:
         if images:
             images = await self._build_image_entries(images)
         text = _strip_image_placeholders(text, images)
+        if not text.strip() and not images:
+            raise GeminiEmptyReply()
         return {
             "text": text,
             "conversation_id": "",
@@ -4985,14 +5036,24 @@ class GeminiWebClient:
                         "(%d/%d)", attempt + 1, attempts
                     )
                     await asyncio.sleep(0.4 * (attempt + 1))
+                except BotguardSigningFailed as exc:
+                    if attempt + 1 >= attempts:
+                        raise
+                    logger.warning("BotGuard signing failed (%d/%d): %s",
+                                   attempt + 1, attempts, exc)
+                    await asyncio.sleep(0.3 * (attempt + 1))
                 except HTTPStatusError as exc:
-                    # 端点不存在（旧部署 / 抓包失败）时回退旧接口；其它 4xx/5xx 照常交给上层换号。
-                    if exc.status_code in (400, 404, 405):
+                    # 端点不存在（旧部署 / 路径变更）时回退旧接口；其它 4xx/5xx 交给上层换号。
+                    # 400 是我们自己的请求不合法，必须暴露出来而不是静默降级。
+                    if exc.status_code in (404, 405):
                         logger.warning(
                             "processSession unavailable (HTTP %s); falling back to StreamGenerate",
                             exc.status_code,
                         )
                         break
+                    if exc.status_code == 400:
+                        logger.error("processSession rejected our request (HTTP 400): %s",
+                                     str(exc)[:300])
                     raise
 
         if extended_thinking:

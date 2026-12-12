@@ -35,13 +35,17 @@ WAA_CREATE_URL = "https://waa-pa.clients6.google.com/$rpc/google.internal.waa.v1
 # Chrome 稳定版内置 API key（网页端 Waa/Create 用的同一个），不是用户凭据
 WAA_API_KEY = "AIzaSyBGb5fGAyC-pRcRU6MUHb__b_vKha71HRE"
 GEMINI_WAA_SERVICE_KEY = "br1aemAN9owlYRs9NnsA"
-WAA_CACHE_TTL = 600.0
+WAA_CACHE_TTL = 180.0
 _WAA_TIMEOUT = 20.0
 
 # BotGuard 在纯 V8 里运行需要的浏览器环境桩：window/document/navigator/screen/crypto
 # 与「有定时器就立刻排空」的事件循环替身。改动前先跑 tests/unit/test_botguard.py。
 ENVIRONMENT_STUBS = r"""
 var window = globalThis;
+// 每次新建 isolate 先删掉本地持久化的随机源种子（见 _invoke）与前一次的 BotGuard 实例
+window.__crypto_seed = null;
+window.__bg_instance = undefined;
+
 var self = globalThis;
 var top = globalThis;
 var parent = globalThis;
@@ -137,9 +141,19 @@ window.navigator = {
 };
 window.screen = { width: 1920, height: 1080, availWidth: 1920, availHeight: 1040, colorDepth: 24, pixelDepth: 24 };
 window.performance = { now: function() { return Date.now(); }, timing: { navigationStart: Date.now() - 5000 } };
+// 用 xorshift32 而不是 Math.random：同一次签名里反复取随机数时不会重复同一序列，
+// 且每次调用 _invoke 都会用新种子重建（见 _invoke）。
 window.crypto = {
     getRandomValues: function(buffer) {
-        for (var i = 0; i < buffer.length; i++) buffer[i] = Math.floor(Math.random() * 256);
+        if (!window.__crypto_seed) window.__crypto_seed = (Date.now() ^ 0x9e3779b9) >>> 0 || 1;
+        var s = window.__crypto_seed;
+        for (var i = 0; i < buffer.length; i++) {
+            s ^= s << 13; s >>>= 0;
+            s ^= s >>> 17;
+            s ^= s << 5; s >>>= 0;
+            buffer[i] = s & 0xff;
+        }
+        window.__crypto_seed = s;
         return buffer;
     }
 };
@@ -181,6 +195,10 @@ class _ChallengeCache:
     def put(self, bytecode: str, script: str) -> None:
         with self._lock:
             self._bytecode, self._script, self._fetched_at = bytecode, script, time.monotonic()
+
+    def invalidate(self) -> None:
+        with self._lock:
+            self._bytecode, self._script, self._fetched_at = "", "", 0.0
 
 
 _cache = _ChallengeCache()
@@ -233,6 +251,9 @@ def _new_runtime(script: str):
 
 def _invoke(mr, bytecode: str, qh: str, cid: str) -> str:
     """在 V8 里初始化 BotGuard 并按 (qh, cid) 取令牌（同步、阻塞）。"""
+    # 单次签名里 BotGuard 会被调用两次，第二次（真正 invoke）常见 ``M is not a function``。
+    # 用真实浏览器种子之外的新随机源重建一次运行时状态即可稳定产出令牌。
+    mr.eval("globalThis.__crypto_seed = " + str(int.from_bytes(os.urandom(4), "big") + 1) + ";")
     mr.eval("window.__raw_bytecode = " + json.dumps(bytecode) + ";")
     mr.eval("""
     (function() {
@@ -262,23 +283,38 @@ async def sign(http, prompt: str, *, cid: str = "", timeout: float = 30.0) -> Bo
     """
     salt = os.urandom(16).hex()
     qh = hashlib.sha256((prompt + salt).encode("utf-8")).hexdigest()
-    challenge = _cache.get()
-    try:
-        if challenge is None:
-            challenge = await asyncio.wait_for(_fetch_challenge(http), timeout=timeout)
-            _cache.put(*challenge)
-        bytecode, script = challenge
-        token = await asyncio.wait_for(
-            asyncio.to_thread(_run_sign, script, bytecode, qh, cid), timeout=timeout
-        )
-    except Exception as exc:  # WAA 抖动 / V8 超时都不该拖垮生成
-        logger.warning("BotGuard signing skipped (%s): %s", type(exc).__name__, exc)
-        return None
-    result = BotguardToken(token=token, salt=salt)
-    if not result.ok:
-        logger.warning("BotGuard token rejected: %s", token[:40])
-        return None
-    return result
+    last_error: Exception | str = "unknown"
+    # 两轮：第 1 轮用缓存，失败就丢掉 challenge 重新拉一次。
+    # 实测 bytecode/脚本与 V8 环境有轮换，同一份缓存偶发 ``E:M is not a function``；
+    # 换一份新 challenge 后能立刻恢复，所以这里必须重试，而不是把请求降级成 null。
+    for attempt in range(2):
+        challenge = _cache.get()
+        try:
+            if challenge is None:
+                challenge = await asyncio.wait_for(_fetch_challenge(http), timeout=timeout)
+                _cache.put(*challenge)
+            bytecode, script = challenge
+            token = await asyncio.wait_for(
+                asyncio.to_thread(_run_sign, script, bytecode, qh, cid), timeout=timeout
+            )
+        except Exception as exc:  # WAA 抖动 / V8 超时都不该拖垮生成
+            last_error = exc
+            _cache.invalidate()
+            if attempt == 0:
+                logger.info(
+                    "BotGuard signing failed (%s: %s); refetching challenge and retrying",
+                    type(exc).__name__, exc,
+                )
+            continue
+        result = BotguardToken(token=token, salt=salt)
+        if result.ok:
+            return result
+        last_error = f"token rejected: {token[:40]}"
+        _cache.invalidate()
+        if attempt == 0:
+            logger.info("BotGuard token rejected; refetching challenge and retrying")
+    logger.warning("BotGuard signing skipped after retry: %s", last_error)
+    return None
 
 
 def _run_sign(script: str, bytecode: str, qh: str, cid: str) -> str:
