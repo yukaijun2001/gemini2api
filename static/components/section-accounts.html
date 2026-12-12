@@ -111,10 +111,11 @@
                     <span class="plugin-step-number">1</span>
                     <i class="fas fa-download"></i> <span data-i18n="accounts.pluginDownload">下载插件 ZIP</span>
                 </button>
-                <a class="btn btn-outline" id="manualImportBtn" href="chrome://extensions/" target="_blank" rel="noopener">
+                <button type="button" class="btn btn-outline" id="manualImportBtn">
                     <span class="plugin-step-number">2</span>
-                    <i class="fas fa-file-import"></i> <span data-i18n="accounts.pluginManualImport">导入下载好的插件</span>
-                </a>
+                    <i class="fas fa-file-import"></i> <span data-i18n="accounts.pluginManualImport">选择插件目录并导入</span>
+                </button>
+                <input type="file" id="pluginDirectoryInput" webkitdirectory directory multiple hidden>
                 <button type="button" class="btn btn-outline" id="openPluginBtn">
                     <span class="plugin-step-number">3</span>
                     <i class="fas fa-puzzle-piece"></i> <span data-i18n="accounts.openPlugin">打开插件</span>

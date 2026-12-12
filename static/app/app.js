@@ -786,8 +786,6 @@ function openPluginImportModal() {
     const modal = document.getElementById('pluginImportModal');
     if (!modal) return;
     modal.classList.add('active');
-    const managerLink = document.getElementById('manualImportBtn');
-    if (managerLink) managerLink.href = _extensionsUrl();
     pingPluginBridge();
 }
 
@@ -845,8 +843,29 @@ function _extensionsUrl() {
     return /Edg\//.test(ua) ? 'edge://extensions/' : 'chrome://extensions/';
 }
 
-function openPluginManager() {
+function openPluginDirectoryPicker() {
+    const input = document.getElementById('pluginDirectoryInput');
+    if (!input) return;
+    input.click();
+}
+
+function handlePluginDirectorySelection(input) {
+    const files = Array.from(input?.files || []);
+    if (!files.length) return false; // User cancelled the folder picker.
+
+    const hasManifest = files.some((file) => file.webkitRelativePath?.split('/').length === 2
+        && file.webkitRelativePath.endsWith('/manifest.json'));
+    if (!hasManifest) {
+        showToast(t('accounts.pluginDirectoryInvalid'), 'error');
+        if (input) input.value = '';
+        return false;
+    }
+
+    // A web page cannot install extensions. After validating the selected
+    // directory, open the browser's manager so the user can load that folder.
     window.open(_extensionsUrl(), '_blank', 'noopener');
+    input.value = '';
+    return true;
 }
 
 async function submitAddAccount() {
@@ -1823,7 +1842,10 @@ function initEventListeners() {
         });
     }
     document.getElementById('downloadPluginBtn')?.addEventListener('click', downloadPluginBundle);
-    document.getElementById('manualImportBtn')?.addEventListener('click', openPluginManager);
+    document.getElementById('manualImportBtn')?.addEventListener('click', openPluginDirectoryPicker);
+    document.getElementById('pluginDirectoryInput')?.addEventListener('change', (event) => {
+        handlePluginDirectorySelection(event.currentTarget);
+    });
     document.getElementById('openPluginBtn')?.addEventListener('click', openPluginSidePanel);
 
     // Update cookie modal

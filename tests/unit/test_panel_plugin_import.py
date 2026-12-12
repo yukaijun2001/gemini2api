@@ -16,9 +16,11 @@ def test_panel_exposes_the_plugin_import_entry_and_bridge_marker():
         'id="pluginImportModal"',
         'id="downloadPluginBtn"',
         'id="manualImportBtn"',
+        'id="pluginDirectoryInput"',
         'id="openPluginBtn"',
     ):
         assert marker in accounts
+    assert 'type="file" id="pluginDirectoryInput" webkitdirectory directory multiple hidden' in accounts
     assert all(marker not in accounts for marker in (
         'id="importNowBtn"', 'id="pluginZipInput"', 'id="pluginManualPanel"',
         'id="pluginManualFile"', 'id="copyExtensionsUrlBtn"',
@@ -35,6 +37,8 @@ def test_panel_exposes_the_plugin_import_entry_and_bridge_marker():
     for marker in (
         "downloadPluginBundle",
         "_extensionsUrl",
+        "openPluginDirectoryPicker",
+        "handlePluginDirectorySelection",
         "openPluginSidePanel",
         "pluginDownloadHeaderBtn",
         "/admin/plugin/download",
@@ -62,6 +66,7 @@ def test_plugin_import_labels_exist_in_all_six_languages():
         "accounts.pluginDownloadFailed",
         "accounts.openPlugin",
         "accounts.pluginManualImport",
+        "accounts.pluginDirectoryInvalid",
     ]
     for key in keys:
         assert i18n.count(f"'{key}'") == 6, f"{key} must exist in all six language blocks"

@@ -24,6 +24,8 @@ def _run(tmp_path, scenario):
         "handlePluginMessage",
         "restorePluginImportAfterReload",
         "_extensionsUrl",
+        "openPluginDirectoryPicker",
+        "handlePluginDirectorySelection",
     )
     helpers = []
     for name in names:
@@ -43,6 +45,7 @@ def _run(tmp_path, scenario):
         const showToast = () => {};
         const makeElement = () => ({
             innerHTML: '', disabled: false, textContent: '', className: '', href: '',
+            click() { clicks.push(this.id); },
             classList: { active: false, add(value) { this.active = value === 'active'; },
                          remove(value) { if (value === 'active') this.active = false; } },
             querySelectorAll() { return []; },
@@ -62,7 +65,13 @@ def _run(tmp_path, scenario):
             addEventListener() {},
         };
         const document = {
-            getElementById(id) { return elements[id] ||= makeElement(); },
+            getElementById(id) {
+                if (!elements[id]) {
+                    elements[id] = makeElement();
+                    elements[id].id = id;
+                }
+                return elements[id];
+            },
             body: { appendChild() {} },
             createElement(tag) { return { tag, click() { clicks.push(tag); }, remove() {} }; },
         };
@@ -95,7 +104,6 @@ def test_opening_wizard_does_not_download_until_step_one(tmp_path):
         openPluginImportModal();
         assert.equal(elements.pluginImportModal.classList.active, true);
         assert.equal(fetchCalls.length, 0);
-        assert.equal(elements.manualImportBtn.href, 'chrome://extensions/');
         assert.deepEqual(messages.at(-1), [
             { source: 'gemini2api-panel', type: 'gemini2api:ping' },
             'https://panel.test',
@@ -106,8 +114,8 @@ def test_opening_wizard_does_not_download_until_step_one(tmp_path):
 def test_second_step_uses_current_chromium_extension_manager(tmp_path):
     _run(tmp_path, r"""
         assert.equal(_extensionsUrl(), 'chrome://extensions/');
-        openPluginImportModal();
-        assert.equal(elements.manualImportBtn.href, 'chrome://extensions/');
+        openPluginDirectoryPicker();
+        assert.equal(clicks.at(-1), 'pluginDirectoryInput');
     """)
 
 
@@ -115,8 +123,42 @@ def test_second_step_uses_edge_extension_manager_for_edge(tmp_path):
     _run(tmp_path, r"""
         navigator.userAgent = 'Mozilla/5.0 Edg/120.0';
         assert.equal(_extensionsUrl(), 'edge://extensions/');
-        openPluginImportModal();
-        assert.equal(elements.manualImportBtn.href, 'edge://extensions/');
+        const input = document.getElementById('pluginDirectoryInput');
+        input.files = [{ webkitRelativePath: 'plugin/manifest.json' }];
+        assert.equal(handlePluginDirectorySelection(input), true);
+        assert.equal(opened[0][0], 'edge://extensions/');
+    """)
+
+
+def test_cancelled_directory_picker_does_nothing(tmp_path):
+    _run(tmp_path, r"""
+        assert.equal(handlePluginDirectorySelection({ files: [], value: '' }), false);
+        assert.equal(opened.length, 0);
+        assert.equal(messages.length, 0);
+    """)
+
+
+def test_invalid_directory_is_rejected_without_opening_extension_manager(tmp_path):
+    _run(tmp_path, r"""
+        const input = { files: [{ webkitRelativePath: 'some-folder/readme.txt' }], value: 'selected' };
+        assert.equal(handlePluginDirectorySelection(input), false);
+        assert.equal(input.value, '');
+        assert.equal(opened.length, 0);
+    """)
+
+
+def test_valid_plugin_directory_opens_extension_manager(tmp_path):
+    _run(tmp_path, r"""
+        const input = {
+            files: [
+                { webkitRelativePath: 'gemini2api-plugin/manifest.json' },
+                { webkitRelativePath: 'gemini2api-plugin/background.js' },
+            ],
+            value: 'selected',
+        };
+        assert.equal(handlePluginDirectorySelection(input), true);
+        assert.deepEqual(opened, [['chrome://extensions/', '_blank', 'noopener']]);
+        assert.equal(input.value, '');
     """)
 
 
