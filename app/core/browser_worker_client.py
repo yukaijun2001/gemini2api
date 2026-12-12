@@ -47,9 +47,12 @@ class BrowserWorkerClient:
         return result if isinstance(result, dict) else {"value": result}
 
     async def open_account(self, account_id: str, *, psid: str, psidts: str,
-                           proxy: str = "") -> dict[str, Any]:
+                           proxy: str = "", cookies: dict[str, str] | None = None) -> dict[str, Any]:
         path = f"/accounts/{quote(str(account_id), safe='')}/open"
-        return await self._post(path, {"psid": psid, "psidts": psidts, "proxy": proxy})
+        return await self._post(path, {
+            "psid": psid, "psidts": psidts, "proxy": proxy,
+            "cookies": cookies or {},
+        })
 
     async def navigate(self, account_id: str) -> dict[str, Any]:
         path = f"/accounts/{quote(str(account_id), safe='')}/navigate"

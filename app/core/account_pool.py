@@ -1894,15 +1894,22 @@ class AccountPool:
             saw_thoughts = False
             final_evt = None
             try:
-                if self._browser_worker is not None:
+                if getattr(self, "_browser_worker", None) is not None:
                     # The browser worker owns one persistent Chromium context
                     # per account. It submits the prompt in Gemini itself and
                     # returns the rendered model text plus the real captured
                     # processSession request (including BG3 attestation).
                     try:
+                        browser_cookies = {}
+                        jar = getattr(account.client, "_cookie_jar", None)
+                        if jar is not None:
+                            try:
+                                browser_cookies = jar.get_all()
+                            except Exception:
+                                logger.debug("Could not read cookie jar for browser worker", exc_info=True)
                         await self._browser_worker.open_account(
                             account.id, psid=account.psid, psidts=account.psidts,
-                            proxy=account.proxy,
+                            proxy=account.proxy, cookies=browser_cookies,
                         )
                         browser_result = await self._browser_worker.generate(
                             account.id, prompt, int(max(1.0, settings.browser_worker_timeout) * 1000),

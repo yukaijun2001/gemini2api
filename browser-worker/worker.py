@@ -43,6 +43,9 @@ MAX_CAPTURES = max(1, int(os.getenv("BROWSER_WORKER_MAX_CAPTURES", "16")))
 class OpenRequest(BaseModel):
     psid: str = ""
     psidts: str = ""
+    # Optional complete Google cookie map from the account's persistent jar.
+    # PSID/PSIDTS remain accepted for backwards compatibility with the plugin.
+    cookies: dict[str, str] = Field(default_factory=dict)
     proxy: str = ""
     locale: str = "en-US"
     timezone_id: str = "UTC"
@@ -57,10 +60,13 @@ def _cookie(name: str, value: str) -> dict[str, Any]:
     profile.  This keeps the account import payload small and avoids copying
     unrelated browser state into another account profile.
     """
+    # OSID is host-only in Gemini's browser profile.  Other session cookies
+    # are valid for Google's subdomains.
+    domain = "gemini.google.com" if name in {"OSID", "__Secure-OSID"} else ".google.com"
     return {
         "name": name,
         "value": value,
-        "domain": ".google.com",
+        "domain": domain,
         "path": "/",
         "secure": True,
         "httpOnly": True,
@@ -182,6 +188,15 @@ class BrowserWorker:
             result["password"] = parsed.password
         return result
 
+    @staticmethod
+    def _cookies(options: OpenRequest) -> list[dict[str, Any]]:
+        values = dict(options.cookies or {})
+        if options.psid:
+            values.setdefault("__Secure-1PSID", options.psid.strip())
+        if options.psidts:
+            values.setdefault("__Secure-1PSIDTS", options.psidts.strip())
+        return [_cookie(name, str(value).strip()) for name, value in values.items() if str(value).strip()]
+
     async def _on_request(self, account: AccountBrowser, request) -> None:
         if "/v1/processSession" not in request.url:
             return
@@ -227,11 +242,7 @@ class BrowserWorker:
             # a newly imported account can immediately authenticate. Existing
             # profiles keep their browser-generated cookies unchanged.
             if options:
-                cookies = []
-                if options.psid:
-                    cookies.append(_cookie("__Secure-1PSID", options.psid.strip()))
-                if options.psidts:
-                    cookies.append(_cookie("__Secure-1PSIDTS", options.psidts.strip()))
+                cookies = self._cookies(options)
                 if cookies:
                     await account.context.add_cookies(cookies)
                     account.loaded_psid = options.psid.strip()
@@ -245,11 +256,7 @@ class BrowserWorker:
             # Cookie rotation is a normal part of account keepalive. Update
             # the existing context instead of creating another browser and
             # then reload the page so the new login state is observed.
-            cookies = []
-            if options.psid:
-                cookies.append(_cookie("__Secure-1PSID", options.psid.strip()))
-            if options.psidts:
-                cookies.append(_cookie("__Secure-1PSIDTS", options.psidts.strip()))
+            cookies = self._cookies(options)
             if cookies:
                 await account.context.add_cookies(cookies)
             account.loaded_psid = options.psid.strip()
