@@ -494,7 +494,10 @@ async function forceRefresh(createIfEmpty) {
 
   if (empty) {
     const at = Date.now();
-    const created = await createAccount(cfg, cfg.accountId, psid, psidts, cookies);
+    // 标签必须是邮箱：cfg.accountId 若本身是邮箱（老版本把邮箱当绑定值）就沿用；
+    // 是 account-N 之类的服务端 ID 时传空，交给服务端用探测到的邮箱填。
+    const label = /@/.test(String(cfg.accountId || "")) ? cfg.accountId : "";
+    const created = await createAccount(cfg, label, psid, psidts, cookies);
     if (!created.ok) {
       await log(t("logCreateAccountFail", created.error), "error");
       return created;
