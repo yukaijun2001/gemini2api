@@ -238,15 +238,15 @@ class BrowserWorker:
                     last_activity=time.monotonic(),
                 )
                 self._accounts[key] = account
-            elif options and options.proxy.strip() != account.proxy:
-                # A proxy change requires a fresh context; profile data remains.
-                account.proxy = options.proxy.strip()
-                await self._close_context(account)
         # Context creation and cookie rotation are serialized separately from
         # generation. AccountPool may have several slots for one account; two
         # concurrent /open calls must never race to launch Chromium or reload
         # cookies halfway through another request.
         async with account.lock:
+            if options and options.proxy.strip() != account.proxy:
+                # A proxy change requires a fresh context; profile data remains.
+                account.proxy = options.proxy.strip()
+                await self._close_context(account)
             opened = account.context is None
             if opened:
                 await self._open_context(account, options or OpenRequest(proxy=account.proxy))
@@ -284,9 +284,11 @@ class BrowserWorker:
             "timezone_id": options.timezone_id or "UTC",
             "viewport": account.fingerprint.get("viewport", {"width": 1365, "height": 768}),
             "device_scale_factor": account.fingerprint.get("device_scale_factor", 1),
-            "user_agent": account.fingerprint.get("user_agent"),
             "args": ["--no-sandbox", "--disable-dev-shm-usage"],
         }
+        user_agent = account.fingerprint.get("user_agent")
+        if user_agent:
+            launch_options["user_agent"] = user_agent
         proxy_options = self._proxy_options(account.proxy)
         if proxy_options:
             launch_options["proxy"] = proxy_options
