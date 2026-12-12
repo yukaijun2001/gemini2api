@@ -432,7 +432,13 @@ async function importFromPanel(proxy = "") {
       if (!applied.ok) return { ok: false, accountId: existing.id, error: applied.error };
       await log(t("logPanelImportProxyOk", existing.id), "success");
     }
-    return { ok: true, accountId: existing.id, created: false, status: submitted.status || "" };
+    return {
+      ok: true,
+      accountId: existing.id,
+      label: existing.label || "",
+      created: false,
+      status: submitted.status || "",
+    };
   }
 
   const at = Date.now();
@@ -441,13 +447,13 @@ async function importFromPanel(proxy = "") {
     await log(t("logCreateAccountFail", created.error), "error");
     return created;
   }
-  const { accountId, status } = created;
+  const { accountId, status, label } = created;
   await log(t("logCreateAccountOk", accountId, cookieSetText(cookies)), "success");
   await chrome.storage.local.set({ accountId });
   await recordPush(accountId, at, await cookieFingerprint(psid, psidts, cookies));
   await setCooldown(accountId);
   await logCheckedStatus(accountId, status);
-  return { ok: true, accountId, created: true, status };
+  return { ok: true, accountId, label: label || "", created: true, status };
 }
 
 async function sameRelayBinding(cfg) {

@@ -142,6 +142,22 @@ class DuplicateAccountError(ValueError):
         super().__init__(message)
 
 
+class AccountEmailError(ValueError):
+    """新导入的账号探测不到 Gemini 登录邮箱。
+
+    账号标签必须是邮箱（老板要求，面板上也按它区分账号）；拿不到邮箱时不落盘一个
+    ``account-N`` 的半成品，直接让本次导入失败并提示重新导入。
+    """
+
+    def __init__(self):
+        super().__init__(
+            "Could not detect the Gemini login email for this account. Make sure the "
+            "browser is logged in to gemini.google.com and import again."
+            " / 没能探测到这个账号的 Gemini 登录邮箱：请确认浏览器已登录 gemini.google.com "
+            "后重新导入"
+        )
+
+
 def client_says(client, method: str, *args) -> bool:
     """问 client 一个是 / 否；没有这个方法（旧替身）或出错都按「否」。"""
     fn = getattr(client, method, None)
@@ -1140,11 +1156,33 @@ class AccountPool:
             label=label or account_id,
             proxy=proxy,
         )
+        explicit_label = bool(str(label or "").strip())
         self._adding[psid] = account_id
         try:
             await self._init_account_client(account, **({"cookies": cookies} if cookies is not None else {}))
         finally:
             self._adding.pop(psid, None)
+        # 标签必须是邮箱：首次首页偶尔不携带 oPEP7c（冷启动 / 多账号登录），再走一次
+        # check_account 重新拉 /app；还拿不到就让本次导入失败，绝不落盘 account-N 标签。
+        # 用户显式填了标签（面板「添加账号」）时尊重手填内容，不强制邮箱。
+        # client 为 None 只出现在单测桩里（真实初始化总会建 client，哪怕最终不健康）；
+        # 这种情况下没有探测对象，保持旧行为。
+        if account.client is not None:
+            email = str(getattr(account.client, "email", "") or "").strip()
+            if not explicit_label and not email:
+                try:
+                    await account.client.check_account()
+                except Exception as e:
+                    logger.warning(f"Account {account_id}: email detection retry failed: {e}")
+                email = str(getattr(account.client, "email", "") or "").strip()
+            if not explicit_label and not email:
+                try:
+                    await account.client.shutdown()
+                except Exception:
+                    pass
+                raise AccountEmailError()
+            if not explicit_label:
+                account.label = email
         # 兜底：初始化联网期间，池里别的账号可能经 PUT /admin/accounts/{id}/cookies 或 reload-cookies 换成了
         # 这个 PSID。查完到 append 之间没有 await，不会再被插队
         dup = self._account_using(psid)

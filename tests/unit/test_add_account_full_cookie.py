@@ -95,6 +95,7 @@ def pool(monkeypatch, tmp_path):
     async def _obtain(self):
         first_app_cookies.append(self._cookie_jar.cookies_for_url(gc.GEMINI_APP_URL))
         self._session_token = "TOKEN"
+        self._email = "imported@example.com"
 
     monkeypatch.setattr(gc.GeminiWebClient, "_obtain_session_token", _obtain)
     monkeypatch.setattr(gc.GeminiWebClient, "_send_heartbeat", _noop)
@@ -307,6 +308,7 @@ def test_concurrent_adds_of_the_same_psid_build_only_one_client(app_main, gem_cl
         # /app 响应里捕获的 Cookie 照样落盘（update_from_response）
         self._cookie_jar.set("NID", "nid-" + self._psidts)
         self._session_token = "TOKEN"
+        self._email = "imported@example.com"
 
     monkeypatch.setattr(gc.GeminiWebClient, "_obtain_session_token", _slow_first_app)
 

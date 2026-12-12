@@ -16,6 +16,7 @@ from pydantic import BaseModel
 from app.config import APP_VERSION, mask_secret
 from app.core import keepalive_modes
 from app.core.account_pool import (
+    AccountEmailError,
     DuplicateAccountError,
     InvalidLabelError,
     account_pool,
@@ -418,6 +419,8 @@ async def add_account(req: AddAccountRequest, request: Request):
             status_code=409,
             content={"error": {"message": str(e), "type": "duplicate_account"}},
         )
+    except AccountEmailError as e:
+        return _invalid_request(str(e))
     except Exception as e:
         values = [psid, psidts, req.psid, req.psidts, *(c.value for c in full or ())]
         return JSONResponse(

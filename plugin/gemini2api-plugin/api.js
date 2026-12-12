@@ -173,7 +173,12 @@ async function createAccount(cfg, label, psid, psidts, cookies = null, proxy = "
     if (data?.status !== "ok" || typeof account?.id !== "string" || !account.id.trim()) {
       return { ok: false, error: t("errCreateResponseInvalid") };
     }
-    return { ok: true, accountId: account.id, status: knownAccountStatus(account.status) };
+    return {
+      ok: true,
+      accountId: account.id,
+      status: knownAccountStatus(account.status),
+      label: typeof account.label === "string" ? account.label : "",
+    };
   } catch {
     return { ok: false, error: t("errCreateRequestFail") };
   }

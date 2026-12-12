@@ -785,6 +785,7 @@ def adding(monkeypatch, tmp_path):
 
     async def _init(self, account):
         account.client = gc.GeminiWebClient(psid=account.psid, psidts=account.psidts)
+        account.client._email = "user@example.com"
         account.status = AccountStatus.ACTIVE
 
     monkeypatch.setattr(AccountPool, "_init_account_client", _init)

@@ -123,6 +123,23 @@ def test_add_account_without_a_label_uses_the_detected_email(pool):
     assert pool.saved()[0]["label"] == "user@gmail.com"
 
 
+def test_add_account_without_a_detected_email_is_rejected(pool, monkeypatch):
+    """探测不到邮箱时不能落盘 account-N 标签；本次导入直接失败，让用户重试。"""
+    class _NoEmailClient(_FakeClient):
+        def __init__(self, psid, psidts, proxy=""):
+            super().__init__(psid, psidts, proxy)
+            self.email = ""
+
+    monkeypatch.setattr(ap, "GeminiWebClient", _NoEmailClient)
+    account_pool = AccountPool()
+
+    with pytest.raises(ap.AccountEmailError):
+        asyncio.run(account_pool.add_account("PSID-NOEMAIL", "TS-NOEMAIL"))
+
+    assert account_pool.accounts == []
+    assert pool.saved() == []
+
+
 def test_check_account_backfills_a_default_label(pool):
     account = Account(id="account-0", psid="P", psidts="T", label="account-0")
     account.client = _FakeClient("P", "T")

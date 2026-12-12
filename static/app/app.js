@@ -847,7 +847,9 @@ function finishPluginImport(result) {
         return;
     }
     const status = result.status ? ` / ${result.status}` : '';
-    const suffix = result.accountId ? ` (${result.accountId}${status})` : '';
+    // 标签就是自动探测到的 Gemini 邮箱；优先显示它，账号 id 只作兜底。
+    const who = result.label || result.accountId;
+    const suffix = who ? ` (${who}${status})` : '';
     setPluginImportStatus(`${t('accounts.pluginImportOk')}${suffix}`, 'ok');
     showToast(`${t('accounts.pluginImportOk')}${suffix}`, 'success');
     loadAccounts();

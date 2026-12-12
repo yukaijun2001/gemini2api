@@ -19,6 +19,10 @@ AUTH = {"Authorization": "Bearer sk-test-key"}
 class _Client:
     is_healthy = True
     keepalive_mode = "browser"
+    email = "auto@example.com"
+
+    async def check_account(self):
+        return {"valid": True}
 
 
 @pytest.fixture
@@ -216,9 +220,9 @@ def test_post_rejects_a_label_the_edit_dialog_would_refuse(gem_client, empty_poo
 
 
 @pytest.mark.parametrize("label,expected", [
-    ("", "account-0"), ("   ", "account-0"), ("  work  ", "work"),
+    ("", "auto@example.com"), ("   ", "auto@example.com"), ("  work  ", "work"),
 ], ids=["empty", "blank", "trimmed"])
-def test_post_label_is_trimmed_and_an_empty_one_falls_back_to_the_id(gem_client, empty_pool, label, expected):
+def test_post_label_is_trimmed_and_an_empty_one_uses_the_detected_email(gem_client, empty_pool, label, expected):
     r = gem_client.post("/admin/accounts", json={"psid": "PSID-NEW", "psidts": "t", "label": label}, headers=AUTH)
 
     assert r.status_code == 200, r.text
