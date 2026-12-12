@@ -13,7 +13,7 @@ from app.utils.atomic_io import atomic_write_text
 
 logger = logging.getLogger(__name__)
 
-APP_VERSION = "1.6.67"
+APP_VERSION = "1.6.68"
 _DEPLOY_API_KEY_FILE = os.environ.get("GEMINI2API_API_KEY_FILE")
 
 

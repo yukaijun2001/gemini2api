@@ -4,6 +4,23 @@
 
 ---
 
+## [1.6.68] - 2026-12-12
+
+### Fixed
+
+- 🔬 **修正 processSession 把“子消息槽”误当 packed 字段的编码错误（真机 400 的根因）**：
+  JSPB 数组有歧义，`[0]` 既可能是 packed 重复字段，也可能是子消息 `{1: 0}`。网页端 inner 的
+  第 7/18/42 槽（JSPB 索引 6/17/41）是**子消息**，`x-goog-ext-73010989-bin` /
+  `x-goog-ext-73010990-bin` 也是；网关此前把它们按 packed 发送，上游回
+  `HTTP 400 Request contains an invalid argument`。真机定位方式：把网页 payload 与网关 payload
+  逐字段 diff，只缺这三个子字段；再用浏览器通道重放网关 payload，得到完全相同的 400。
+  现在用显式 `JspbMessage` 标记这几处，其余真正的 repeated 字段（inner 第 31 槽、模型头
+  features）仍按 packed 编码，并加了 wire-level 回归断言。
+- 🧬 **BotGuard 令牌改为绑定请求的 client_id**：WAA 令牌此前用空 `cid` 签名，格式合法、
+  上游也不报错，但会被判成无效证明并稳定返回“我只是一个语言模型……”套话。网页端是把令牌
+  绑在模型头第 17 槽的客户端会话 ID 上；现在签名用同一个 `self._session_uuid`。真机验证：
+  同一 prompt 把令牌换成按同一 cid 签出的值后，拒答消失、正常回答。
+
 ## [1.6.67] - 2026-12-12
 
 ### Fixed

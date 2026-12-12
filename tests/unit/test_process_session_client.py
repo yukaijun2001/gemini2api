@@ -145,6 +145,28 @@ def test_botguard_failure_retries_instead_of_sending_a_tokenless_request(monkeyp
     assert out[0]["text"] == "4"
 
 
+def test_attestation_binds_the_token_to_the_request_client_id(monkeypatch):
+    """WAA 令牌必须绑在模型头第 17 槽的 client_id 上；空 cid 会静默退化成拒答套话。"""
+    from app.core import botguard
+
+    client = _client(monkeypatch)
+    client._http = object()
+    seen = {}
+
+    async def fake_sign(http, prompt, cid=""):
+        seen["cid"] = cid
+        return botguard.BotguardToken("!" + "a" * 20, "b" * 32)
+
+    monkeypatch.setattr(botguard, "available", lambda: True)
+    monkeypatch.setattr(botguard, "sign", fake_sign)
+    monkeypatch.setattr(gc.settings, "gemini_botguard_enabled", True, raising=False)
+
+    token = asyncio.run(client._process_session_attestation("你的模型id", 30.0))
+
+    assert token is not None
+    assert seen["cid"] == client._session_uuid == "CLIENT-UUID"
+
+
 def test_process_session_headers_include_form_content_type(monkeypatch):
     """WebChannel 上行缺 content-type 时 Google 前端直接 400（2026-12-12 真机事故）。"""
     client = _client(monkeypatch)

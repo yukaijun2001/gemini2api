@@ -4951,7 +4951,10 @@ class GeminiWebClient:
             return None
         try:
             async with asyncio.timeout(min(budget, 45.0)):
-                signed = await botguard.sign(http, prompt, cid="")
+                # cid 必须与模型头第 17 槽（client_id）一致：网页端把令牌绑在客户端会话 ID 上。
+                # 用空 cid 签出来的令牌格式合法、上游也不报错，但会被当成无效证明 → 稳定回
+                # “我只是一个语言模型…”套话（真机对照：同一 prompt 换成网页端令牌即正常）。
+                signed = await botguard.sign(http, prompt, cid=self._session_uuid)
         except (asyncio.TimeoutError, TimeoutError):
             raise BotguardSigningFailed("BotGuard signing timed out") from None
         if signed is None:

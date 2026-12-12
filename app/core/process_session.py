@@ -81,6 +81,21 @@ def _tag(field_number: int, wire_type: int) -> bytes:
     return _varint((field_number << 3) | wire_type)
 
 
+class JspbMessage(list):
+    """显式标记“这个槽是子消息”。
+
+    JSPB 数组有歧义：``[0]`` 既可能是 packed 的重复字段（线上直接写 0 的字节），也可能是子消息
+    ``{1: 0}``（字节 ``08 00``）。网页端 inner 的第 7/18/42 槽是**子消息**；按 packed 发过去
+    上游会回 ``400 Request contains an invalid argument``（真机复现：网关与网页请求逐字段对比时
+    只有这 3 个字段的子字段缺失，重放网关 payload 得到完全相同的 400）。
+    """
+
+
+def msg(values: list) -> JspbMessage:
+    """把一个数组显式编码成嵌套消息（见 JspbMessage）。"""
+    return JspbMessage(values)
+
+
 def encode_jspb(values: list) -> bytes:
     """把 JSPB 数组按下标 n -> protobuf 字段 n+1 编码。
 
@@ -100,7 +115,10 @@ def encode_jspb(values: list) -> bytes:
             data = value.encode("utf-8")
             out += _tag(field_number, 2) + _varint(len(data)) + data
         elif isinstance(value, (list, tuple)):
-            if value and all(isinstance(item, int) and not isinstance(item, bool) for item in value):
+            if isinstance(value, JspbMessage):
+                nested = encode_jspb(list(value))
+                out += _tag(field_number, 2) + _varint(len(nested)) + nested
+            elif value and all(isinstance(item, int) and not isinstance(item, bool) for item in value):
                 packed = b"".join(_varint(item) for item in value)
                 out += _tag(field_number, 2) + _varint(len(packed)) + packed
             else:
@@ -257,15 +275,16 @@ def build_inner(request: ProcessSessionRequest) -> list:
         inner[4] = request.attestation_salt
     else:
         inner[4] = salt
-    inner[6] = [0]
+    # 7/18/42 槽在网页端是子消息（见 JspbMessage）；写成 packed 会被上游判 invalid argument。
+    inner[6] = msg([0])
     inner[7] = 1
     inner[10] = 1
     inner[11] = 0
-    inner[17] = [[0]]  # 网页端首轮 Turn Count 结构
+    inner[17] = msg([msg([0])])  # 网页端首轮 Turn Count 结构 {1: {1: 0}}
     inner[18] = 0
     inner[27] = 1
     inner[30] = [4, 27, 28, 16, 19, 12]
-    inner[41] = [1]
+    inner[41] = msg([1])
     if request.temporary_chat:
         # 网页端 Temporary Chat 槽；普通会话不写（对齐网页端真实请求）
         inner[45] = 1
@@ -323,9 +342,11 @@ def build_channel_headers(
         "x-goog-ext-525001261-bin:" + base64.b64encode(
             build_model_header(request, elapsed_ms)
         ).decode("ascii"),
-        "x-goog-ext-73010989-bin:" + _b64([0]),
+        # 网页端这里是子消息 {1: 0}（08 00），不是 packed 的单字节 00。
+        "x-goog-ext-73010989-bin:" + _b64(msg([0])),
         "x-goog-ext-525005358-bin:" + _b64([request_uuid, 1]),
-        "x-goog-ext-73010990-bin:" + _b64([0, 0, 0]),
+        # 同理：{1:0, 2:0, 3:0}（08 00 10 00 18 00）。
+        "x-goog-ext-73010990-bin:" + _b64(msg([0, 0, 0])),
         # Captured from the live Gemini Web UI request. This is a WebChannel
         # protocol header; the URL-form reqN___data__ values are base64 JSPB.
         "X-WebChannel-Content-Type:application/x-protobuf",

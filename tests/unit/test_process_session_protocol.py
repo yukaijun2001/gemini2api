@@ -85,6 +85,33 @@ def test_build_inner_temporary_chat_slots():
     assert inner[98] == 1
 
 
+def test_message_slots_are_nested_messages_not_packed():
+    """网页端 inner 的 7/18/42 槽是子消息，不能按 packed 重复字段发。
+
+    真机复现：网关 payload 与网页 payload 逐字段对比时只缺这三个子字段；把网关 payload
+    用浏览器通道重放，上游返回 400 ``Request contains an invalid argument``。
+    """
+    request = ps.ProcessSessionRequest(prompt="x", model_hash="hash", model_mode=3, thinking_level=4)
+    fields = _decode_jspb(ps.encode_jspb(ps.build_inner(request)))
+    assert fields[7] == [b"\x08\x00"]                    # {1: 0}
+    assert fields[18] == [b"\x0a\x02\x08\x00"]           # {1: {1: 0}}
+    assert fields[42] == [b"\x08\x01"]                   # {1: 1}
+    # 真正的 repeated 字段仍然是 packed（网页端第 31 槽 6 字节）。
+    assert fields[31] == [b"\x04\x1b\x1c\x10\x13\x0c"]
+
+
+def test_webchannel_headers_encode_message_payloads_nested():
+    request = ps.ProcessSessionRequest(prompt="x", model_hash="hash", model_mode=3, thinking_level=1)
+    headers = ps.build_channel_headers(
+        request=request, api_key="k", server_token="s", sapisid_hash="", elapsed_ms=0,
+    )
+    lines = headers.split("\r\n")
+    env = [l for l in lines if l.startswith("x-goog-ext-73010989-bin:")][0]
+    clock = [l for l in lines if l.startswith("x-goog-ext-73010990-bin:")][0]
+    assert base64.b64decode(env.split(":", 1)[1]) == b"\x08\x00"
+    assert base64.b64decode(clock.split(":", 1)[1]) == b"\x08\x00\x10\x00\x18\x00"
+
+
 def _candidate_frame(text: str = "hello", token: str = "", cid: str = "c_x") -> list:
     candidate = [
         "rc_x",
