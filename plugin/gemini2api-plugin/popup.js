@@ -63,8 +63,10 @@ async function renderAccounts(silent = false) {
     // ≥ 1.6.44 显示「不健康」（橙色，中转站自身的问题，插件不救）
     const { cls, text: label } = statusLabel(displayStatus(a), a.cooling_down);
     const id = escapeHtml(a.id);
+    const name = escapeHtml(a.label || a.id);
+    const idLine = a.label && a.label !== a.id ? `<div class="cookie">ID ${id}</div>` : "";
     const ck = a.psid ? `<div class="cookie">PSID ${escapeHtml(maskCookie(a.psid, t("cookieEmpty")))}</div>` : "";
-    return `<div class="acct"><div><b>${id}</b>${ck}</div><span class="badge ${cls}">${escapeHtml(label)}</span></div>`;
+    return `<div class="acct"><div><b>${name}</b>${idLine}${ck}</div><span class="badge ${cls}">${escapeHtml(label)}</span></div>`;
   }).join("");
 }
 

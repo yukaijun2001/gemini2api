@@ -12,6 +12,8 @@
   登录邮箱；首页偶尔不带 `oPEP7c` 会再走一次 `check_account`，仍拿不到就让本次导入返回
   400（`Could not detect the Gemini login email…`），绝不落盘 `account-N` 标签。插件
   `createAccount` 现在把服务端返回的 `label` 一起带回，面板导入成功的提示优先显示邮箱。
+- 🧩 插件侧栏的账号标题改为显示 `label`（邮箱），`account-N` 只作为第二行的 ID；导入成功后
+  一眼能看出是哪个邮箱。
 - 🧩 **插件 1.4.5：面板「一键导入」修好重复导入**：以前 `create-account` 只会新建，同一份
   Google 登录第二次导入必回 409。现在先按 PSID 找已有账号，找到就提交整份 Cookie 更新，
   只有确实不存在才新建；导入弹窗填写的代理出口对新账号随 `POST /admin/accounts` 提交，
