@@ -1894,7 +1894,8 @@ class AccountPool:
             saw_thoughts = False
             final_evt = None
             try:
-                if getattr(self, "_browser_worker", None) is not None:
+                if (getattr(self, "_browser_worker", None) is not None
+                        and not attachments and not gem_id):
                     # The browser worker owns one persistent Chromium context
                     # per account. It submits the prompt in Gemini itself and
                     # returns the rendered model text plus the real captured
@@ -1919,8 +1920,20 @@ class AccountPool:
                         text = str(browser_result.get("text") or "")
                         if not text:
                             raise BrowserWorkerError("browser page returned an empty model response")
+                        live_metrics.record_request(model, (time.time() - t0) * 1000)
+                        if not breaker_recorded:
+                            self._breaker_success(model, attempt_started)
+                            breaker_recorded = True
                         yield {"type": "delta", "text": text}
-                        yield {"type": "final", "text": text, "conversation_id": conversation_id, "images": []}
+                        final = {
+                            "type": "final", "text": text,
+                            "conversation_id": conversation_id, "images": [],
+                            "account_id": account.id,
+                        }
+                        email = str(getattr(account.client, "email", "") or "").strip()
+                        if email:
+                            final["account_email"] = email
+                        yield final
                         await self.release(account, success=True)
                         released = True
                         return

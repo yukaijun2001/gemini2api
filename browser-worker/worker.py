@@ -235,34 +235,36 @@ class BrowserWorker:
                 # A proxy change requires a fresh context; profile data remains.
                 account.proxy = options.proxy.strip()
                 await self._close_context(account)
-        opened = account.context is None
-        if opened:
-            await self._open_context(account, options or OpenRequest(proxy=account.proxy))
-            # Cookies are applied after opening the persistent context so that
-            # a newly imported account can immediately authenticate. Existing
-            # profiles keep their browser-generated cookies unchanged.
-            if options:
+        # Context creation and cookie rotation are serialized separately from
+        # generation. AccountPool may have several slots for one account; two
+        # concurrent /open calls must never race to launch Chromium or reload
+        # cookies halfway through another request.
+        async with account.lock:
+            opened = account.context is None
+            if opened:
+                await self._open_context(account, options or OpenRequest(proxy=account.proxy))
+                # Cookies are applied after opening the persistent context so
+                # that a newly imported account can immediately authenticate.
+                if options:
+                    cookies = self._cookies(options)
+                    if cookies:
+                        await account.context.add_cookies(cookies)
+                        account.loaded_psid = options.psid.strip()
+                        account.loaded_psidts = options.psidts.strip()
+                    if account.page is not None:
+                        await account.page.goto(GEMINI_URL, wait_until="domcontentloaded", timeout=90000)
+            elif options and (options.psid.strip() != account.loaded_psid
+                              or options.psidts.strip() != account.loaded_psidts):
+                # Cookie rotation is a normal part of account keepalive. Update
+                # the existing context instead of creating another browser and
+                # then reload the page so the new login state is observed.
                 cookies = self._cookies(options)
                 if cookies:
                     await account.context.add_cookies(cookies)
-                    account.loaded_psid = options.psid.strip()
-                    account.loaded_psidts = options.psidts.strip()
-                # A context starts on about:blank.  Load Gemini after cookies
-                # are installed so the first page request uses this account.
+                account.loaded_psid = options.psid.strip()
+                account.loaded_psidts = options.psidts.strip()
                 if account.page is not None:
                     await account.page.goto(GEMINI_URL, wait_until="domcontentloaded", timeout=90000)
-        elif options and (options.psid.strip() != account.loaded_psid
-                          or options.psidts.strip() != account.loaded_psidts):
-            # Cookie rotation is a normal part of account keepalive. Update
-            # the existing context instead of creating another browser and
-            # then reload the page so the new login state is observed.
-            cookies = self._cookies(options)
-            if cookies:
-                await account.context.add_cookies(cookies)
-            account.loaded_psid = options.psid.strip()
-            account.loaded_psidts = options.psidts.strip()
-            if account.page is not None:
-                await account.page.goto(GEMINI_URL, wait_until="domcontentloaded", timeout=90000)
         return account
 
     async def _open_context(self, account: AccountBrowser, options: OpenRequest) -> None:
