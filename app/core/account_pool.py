@@ -580,7 +580,7 @@ class AccountPool:
             client._expected_email = label
         await client.initialize(**({"cookies": cookies} if cookies is not None else {}))
         account.client = client
-        if self._browser_worker is not None:
+        if getattr(self, "_browser_worker", None) is not None:
             try:
                 jar = getattr(client, "_cookie_jar", None)
                 browser_cookies = jar.get_all() if jar is not None else {}
@@ -1364,7 +1364,7 @@ class AccountPool:
             if account.id == account_id:
                 if account.client:
                     await account.client.shutdown()
-                if self._browser_worker is not None:
+                if getattr(self, "_browser_worker", None) is not None:
                     try:
                         await self._browser_worker.close_account(account.id)
                     except BrowserWorkerError as exc:
@@ -2077,7 +2077,7 @@ class AccountPool:
         for account in self._accounts:
             if account.client:
                 await account.client.shutdown()
-            if self._browser_worker is not None:
+            if getattr(self, "_browser_worker", None) is not None:
                 try:
                     await self._browser_worker.close_account(account.id)
                 except BrowserWorkerError as exc:
