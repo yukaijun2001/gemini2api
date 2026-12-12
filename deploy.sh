@@ -55,10 +55,10 @@ main() {
 
     "${compose[@]}" config --quiet || fail 'Compose 配置无效，请确认已安装 Compose v2.24.4+。'
     printf '构建镜像（%s）…\n' "${revision:0:12}"
-    "${compose[@]}" build gemini2api browser-worker || fail '镜像构建失败，未替换正在运行的容器。'
+    "${compose[@]}" build browser-worker gemini2api || fail '镜像构建失败，未替换正在运行的容器。'
 
     printf '启动服务，等待 /health 健康检查…\n'
-    if ! "${compose[@]}" --profile browser up -d --no-build --pull never --wait --wait-timeout 180 gemini2api browser-worker; then
+    if ! "${compose[@]}" --profile browser up -d --no-build --pull never --wait --wait-timeout 180 browser-worker gemini2api; then
         "${compose[@]}" ps --all gemini2api browser-worker >&2 || true
         printf '查看日志：docker compose -f docker-compose.yml -f docker-compose.deploy.yml logs --tail=100 gemini2api\n' >&2
         fail '启动失败或健康检查未通过。'
