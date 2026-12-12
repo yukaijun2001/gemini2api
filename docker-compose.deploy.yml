@@ -12,13 +12,16 @@ services:
       GEMINI2API_API_KEY_FILE: /app/data/.bootstrap-api-key
       # 部署版默认使用账号级浏览器 worker；它会在每个账号的持久化
       # Chromium context 中生成网页端 processSession 请求。
-      BROWSER_WORKER_ENABLED: "true"
-      BROWSER_WORKER_URL: http://browser-worker:8080
+      BROWSER_WORKER_ENABLED: ${BROWSER_WORKER_ENABLED:-true}
+      BROWSER_WORKER_URL: ${BROWSER_WORKER_URL:-http://browser-worker:8080}
     ports: !override
       - "10006:5918"
     volumes: !override
       # 源码镜像自带 tzdata，不依赖宿主机的时区文件。
       - ./data:/app/data
+    depends_on:
+      browser-worker:
+        condition: service_healthy
 
   browser-worker:
     build:
