@@ -55,6 +55,20 @@ def test_timeout_sees_heartbeat_discovered_models():
         "传了账号实例表就该按发现到的 family 分层"
 
 
+def test_gemini4_neon_gets_the_pro_tier_timeout():
+    """4 Neon 的心跳 family 是 neon（model_number=3，网页「复杂任务」档）。
+
+    不登记 neon 就退 60s 兜底：2026-12-12 服务器上一首四行诗生成 60～65 秒，
+    2/3 的请求被我们自己掐断。Hydrogen 走 flash 档（120s）。
+    """
+    discovered = {
+        "gemini-4-neon": {"id": "797f3d0293f288ad", "family": "neon", "model_number": 3},
+        "gemini-4-hydrogen": {"id": "56fdd199312815e2", "family": "flash", "model_number": 1},
+    }
+    assert gc._generate_timeout("gemini-4-neon", "帮我写一首四行诗", discovered) == 300
+    assert gc._generate_timeout("gemini-4-hydrogen", "帮我写一首四行诗", discovered) == 120
+
+
 def test_pro_gets_more_time_than_flash_lite():
     """核心不变量：越强的族给的时间必须越多（别让分层退化成一个常数）。"""
     pro = gc._generate_timeout("gemini-3-pro", "难题")

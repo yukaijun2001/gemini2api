@@ -51,6 +51,11 @@ _GENERATE_TIMEOUT_BY_FAMILY = {
     "flash-lite": 60,
     "flash": 120,
     "pro": 300,
+    # 网页 4 Hydrogen（→ family flash）之外的新名字。Neon 的心跳类别与 Pro 同级
+    # （model_number=3，网页归在「复杂任务」一档），不登记就会退到 60s 兜底 ——
+    # 真机 2026-12-12：一首四行诗在服务器上生成 60～65 秒，被我们自己掐断 2/3。
+    "neon": 300,
+    "hydrogen": 120,
     # Carbon（11-24 前网页叫 4 Argon，同一个 id）的定位是 "Code & complex work"，和 pro 同级，
     # 所以给 pro 档的时间。给兜底值（60s）的话，一道复杂题会在还在生成时被我们自己掐断。
     "carbon": 300,
