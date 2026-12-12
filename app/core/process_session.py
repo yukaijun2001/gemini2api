@@ -481,6 +481,49 @@ def _status_error(content: dict) -> ProcessSessionError | None:
     return None
 
 
+
+def _read_varint(data: bytes, offset: int) -> tuple[int, int]:
+    value = 0; shift = 0
+    while offset < len(data):
+        byte = data[offset]; offset += 1
+        value |= (byte & 0x7f) << shift
+        if not byte & 0x80:
+            return value, offset
+        shift += 7
+        if shift > 63: break
+    raise ValueError("invalid varint")
+
+
+def _decode_jspb_message(data: bytes) -> list:
+    """Decode base64 WebChannel JSPB into the list shape consumed below."""
+    if not data: return []
+    fields: dict[int, object] = {}; i = 0
+    while i < len(data):
+        key, i = _read_varint(data, i); number, wire = key >> 3, key & 7
+        if number <= 0: raise ValueError("invalid field number")
+        if wire == 0:
+            value, i = _read_varint(data, i)
+        elif wire == 2:
+            length, i = _read_varint(data, i); end = i + length
+            if end > len(data): raise ValueError("truncated field")
+            raw = data[i:end]; i = end
+            try: value = _decode_jspb_message(raw) or raw.decode("utf-8")
+            except (ValueError, UnicodeDecodeError): value = raw.decode("utf-8")
+        else: raise ValueError(f"unsupported wire type {wire}")
+        if number in fields:
+            old = fields[number]; fields[number] = old + [value] if isinstance(old, list) else [old, value]
+        else: fields[number] = value
+    out = [None] * max(fields)
+    for n, value in fields.items(): out[n - 1] = value
+    return out
+
+
+def _decode_frame_content(content: str) -> list | None:
+    try:
+        raw = base64.b64decode(content + "=" * (-len(content) % 4), validate=True)
+        return _decode_jspb_message(raw)
+    except (ValueError, UnicodeDecodeError, base64.binascii.Error): return None
+
 def parse_frame_items(items: list) -> list[ProcessSessionEvent]:
     """把一条 ``[[id, content], ...]`` 帧转成协议事件。"""
     events: list[ProcessSessionEvent] = []
@@ -488,6 +531,17 @@ def parse_frame_items(items: list) -> list[ProcessSessionEvent]:
         if not isinstance(item, list) or len(item) < 2:
             continue
         content = item[1]
+        # Poll frames commonly wrap the base64 protobuf as ["..."];
+        # unwrap that transport envelope before decoding.
+        if isinstance(content, list) and len(content) == 1 and isinstance(content[0], str):
+            content = content[0]
+        if isinstance(content, str):
+            decoded = _decode_frame_content(content)
+            if decoded is None:
+                continue
+            # Binary frames encode the message directly, whereas JSON-expanded
+            # frames wrap it in an outer list. Normalize to the latter shape.
+            content = [decoded] if len(decoded) > 1 and decoded[0] is None else decoded
         if isinstance(content, dict):
             error = _status_error(content)
             if error is not None:
