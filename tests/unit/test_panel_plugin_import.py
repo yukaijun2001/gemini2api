@@ -12,7 +12,7 @@ def test_panel_exposes_the_plugin_import_entry_and_bridge_marker():
 
     accounts = (ROOT / "static" / "components" / "section-accounts.html").read_text(encoding="utf-8")
     for marker in (
-        'id="pluginImportBtn"',
+        'id="pluginDownloadHeaderBtn"',
         'id="pluginImportModal"',
         'id="importNowBtn"',
         'id="manualImportBtn"',
@@ -33,6 +33,7 @@ def test_panel_exposes_the_plugin_import_entry_and_bridge_marker():
     app_js = (ROOT / "static" / "app" / "app.js").read_text(encoding="utf-8")
     for marker in (
         "downloadPluginBundle",
+        "pluginDownloadHeaderBtn",
         "importPluginNow",
         "openLocalPluginPicker",
         "handleLocalPluginFile",

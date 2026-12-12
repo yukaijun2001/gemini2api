@@ -1932,7 +1932,8 @@ function initEventListeners() {
         });
     }
 
-    // Browser-extension import
+    // Browser-extension download/import
+    document.getElementById('pluginDownloadHeaderBtn')?.addEventListener('click', downloadPluginBundle);
     const pluginImportBtn = document.getElementById('pluginImportBtn');
     if (pluginImportBtn) {
         pluginImportBtn.addEventListener('click', openPluginImportModal);
