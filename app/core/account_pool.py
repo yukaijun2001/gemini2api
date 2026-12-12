@@ -1364,7 +1364,8 @@ class AccountPool:
             if account.id == account_id:
                 if account.client:
                     await account.client.shutdown()
-                if getattr(self, "_browser_worker", None) is not None:
+                if (getattr(self, "_browser_worker", None) is not None
+                        and not attachments and not gem_id):
                     try:
                         await self._browser_worker.close_account(account.id)
                     except BrowserWorkerError as exc:
