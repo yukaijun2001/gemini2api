@@ -16,6 +16,7 @@ import { initLanguageSwitcher } from './language-switcher.js';
 let isAppInitialized = false;
 let pluginBridgeDetected = false;
 const PLUGIN_RELOAD_PENDING_KEY = 'gemini2api:plugin-reload-pending';
+const PLUGIN_OPEN_PENDING_KEY = 'gemini2api:plugin-open-pending';
 
 function handlePluginMessage(event) {
     if (event.source !== window || event.origin !== window.location.origin) return;
@@ -23,9 +24,17 @@ function handlePluginMessage(event) {
     if (!data || data.source !== 'gemini2api-plugin') return;
     if (data.type === 'gemini2api:plugin-ready') {
         pluginBridgeDetected = true;
-        updatePluginBridgeStatus();
-    } else if (data.type === 'gemini2api:import-result') {
-        finishPluginImport(data.result);
+        try {
+            if (window.sessionStorage?.getItem(PLUGIN_OPEN_PENDING_KEY) === '1') {
+                window.sessionStorage.removeItem(PLUGIN_OPEN_PENDING_KEY);
+                window.postMessage(
+                    { source: 'gemini2api-panel', type: 'gemini2api:open-plugin' },
+                    window.location.origin
+                );
+            }
+        } catch {
+            // Extension detection still works when session storage is blocked.
+        }
     }
 }
 window.addEventListener('message', handlePluginMessage);
@@ -753,22 +762,10 @@ function pingPluginBridge() {
 /**
  * A content script is injected when the page is loaded.  Installing/reloading
  * an unpacked extension does not inject it into an already-open panel, which
- * made the old "Detect again" action report a false negative forever.  Keep
- * one reload request in sessionStorage so the panel can refresh itself once,
- * then restore the import dialog and probe the bridge on the new document.
+ * made the old "Detect again" action report a false negative forever. Keep a
+ * one-shot reload marker so Step 3 can refresh the panel, restore this wizard,
+ * and open the extension after the bridge is reinjected.
  */
-function requestPluginPanelReload() {
-    try {
-        window.sessionStorage?.setItem(PLUGIN_RELOAD_PENDING_KEY, '1');
-    } catch {
-        // Private/fingerprint browser storage can be disabled; reloading still
-        // helps and the user can open the import dialog again afterwards.
-    }
-    if (typeof window.location?.reload === 'function') {
-        window.location.reload();
-    }
-}
-
 function restorePluginImportAfterReload() {
     let pending = false;
     try {
@@ -781,44 +778,22 @@ function restorePluginImportAfterReload() {
 
     const modal = document.getElementById('pluginImportModal');
     if (modal) modal.classList.add('active');
-    updatePluginBridgeStatus();
     pingPluginBridge();
-    // The bridge's initial ready event normally arrives immediately.  A
-    // second probe covers slower extension service workers/fingerprint browsers
-    // without requiring another manual click.
     setTimeout(pingPluginBridge, 350);
-    setTimeout(() => {
-        if (!pluginBridgeDetected) {
-            updatePluginBridgeStatus();
-            showToast(t('accounts.pluginStillNotDetected'), 'warning');
-        }
-    }, 900);
-}
-
-function updatePluginBridgeStatus() {
-    const status = document.getElementById('pluginBridgeStatus');
-    if (!status) return;
-    status.textContent = pluginBridgeDetected
-        ? t('accounts.pluginDetected')
-        : t('accounts.pluginNotDetected');
-    status.className = `plugin-bridge-status ${pluginBridgeDetected ? 'ok' : 'warn'}`;
 }
 
 function openPluginImportModal() {
     const modal = document.getElementById('pluginImportModal');
     if (!modal) return;
     modal.classList.add('active');
-    updatePluginBridgeStatus();
+    const managerLink = document.getElementById('manualImportBtn');
+    if (managerLink) managerLink.href = _extensionsUrl();
     pingPluginBridge();
 }
 
 function closePluginImportModal() {
     const modal = document.getElementById('pluginImportModal');
-    if (modal) {
-        modal.classList.remove('active');
-        const proxy = document.getElementById('plugin-import-proxy');
-        if (proxy) proxy.value = '';
-    }
+    if (modal) modal.classList.remove('active');
 }
 
 async function downloadPluginBundle() {
@@ -840,7 +815,6 @@ async function downloadPluginBundle() {
         link.click();
         link.remove();
         setTimeout(() => URL.revokeObjectURL(url), 1000);
-        showToast(t('accounts.pluginDownloaded'), 'success');
     } catch (error) {
         showToast(`${t('accounts.pluginDownloadFailed')}: ${error.message}`, 'error');
     } finally {
@@ -849,130 +823,30 @@ async function downloadPluginBundle() {
     }
 }
 
-async function downloadPluginForManualInstall() {
-    await downloadPluginBundle();
-    // Keep the installation guide available after the ZIP is saved. The user
-    // can now load the unpacked directory in the current browser and use the
-    // modal's "Import now" action once the extension is ready.
-    openPluginImportModal();
-}
-
-async function copyPanelOrigin() {
-    const ok = await copyToClipboard(window.location.origin);
-    showToast(ok ? t('accounts.pluginCopyOk') : t('accounts.pluginCopyFailed'), ok ? 'success' : 'error');
-}
-
-async function copyAdminKey() {
-    const token = getToken();
-    if (!token) {
-        showToast(t('accounts.pluginApiKeyMissing'), 'warning');
+function openPluginSidePanel() {
+    if (!pluginBridgeDetected) {
+        try {
+            window.sessionStorage?.setItem(PLUGIN_OPEN_PENDING_KEY, '1');
+            window.sessionStorage?.setItem(PLUGIN_RELOAD_PENDING_KEY, '1');
+        } catch {
+            // The user can reload the panel manually if storage is blocked.
+        }
+        if (typeof window.location?.reload === 'function') window.location.reload();
         return;
     }
-    const ok = await copyToClipboard(token);
-    showToast(ok ? t('accounts.pluginCopyOk') : t('accounts.pluginCopyFailed'), ok ? 'success' : 'error');
-}
-
-function openPluginSidePanel() {
     window.postMessage(
         { source: 'gemini2api-panel', type: 'gemini2api:open-plugin' },
         window.location.origin
     );
-    if (pluginBridgeDetected) {
-        showToast(t('accounts.pluginOpenHint'), 'info');
-    } else {
-        showToast(t('accounts.pluginNotDetected'), 'warning');
-    }
-}
-
-function setPluginImportStatus(text, kind = '') {
-    const status = document.getElementById('pluginImportStatus');
-    if (!status) return;
-    status.textContent = text;
-    status.className = `plugin-bridge-status ${kind}`;
-}
-
-function finishPluginImport(result) {
-    const button = document.getElementById('importNowBtn');
-    if (button) button.disabled = false;
-    if (!result || !result.ok) {
-        const detail = result?.error ? `: ${result.error}` : '';
-        setPluginImportStatus(`${t('accounts.pluginImportFailed')}${detail}`, 'warn');
-        showToast(`${t('accounts.pluginImportFailed')}${detail}`, 'error');
-        return;
-    }
-    const status = result.status ? ` / ${result.status}` : '';
-    // 标签就是自动探测到的 Gemini 邮箱；优先显示它，账号 id 只作兜底。
-    const who = result.label || result.accountId;
-    const suffix = who ? ` (${who}${status})` : '';
-    setPluginImportStatus(`${t('accounts.pluginImportOk')}${suffix}`, 'ok');
-    showToast(`${t('accounts.pluginImportOk')}${suffix}`, 'success');
-    loadAccounts();
-    loadDashboard();
-}
-
-function importPluginNow() {
-    if (!pluginBridgeDetected) {
-        showToast(t('accounts.pluginImportNoPlugin'), 'warning');
-        return;
-    }
-    const button = document.getElementById('importNowBtn');
-    if (button) button.disabled = true;
-    setPluginImportStatus(t('accounts.pluginImporting'), '');
-    const proxy = (document.getElementById('plugin-import-proxy')?.value || '').trim();
-    const message = { source: 'gemini2api-panel', type: 'gemini2api:import-now' };
-    if (proxy) message.proxy = proxy;
-    window.postMessage(message, window.location.origin);
-}
-
-function openLocalPluginPicker() {
-    document.getElementById('pluginZipInput')?.click?.();
-}
-
-function handleLocalPluginFile(input) {
-    const file = input?.files?.[0];
-    if (!file) return;
-    if (!/\.zip$/i.test(file.name)) {
-        showToast(t('accounts.pluginZipRequired'), 'warning');
-        if (input) input.value = '';
-        return;
-    }
-    const panel = document.getElementById('pluginManualPanel');
-    if (panel) panel.hidden = false;
-    const label = document.getElementById('pluginManualFile');
-    if (label) {
-        label.textContent = `${t('accounts.selectedPluginFile')}: ${file.name} (${formatFileSize(file.size)})`;
-    }
 }
 
 function _extensionsUrl() {
     const ua = (typeof navigator !== 'undefined' && navigator.userAgent) || '';
-    if (/Edg\//.test(ua)) return 'edge://extensions';
-    return 'chrome://extensions';
+    return /Edg\//.test(ua) ? 'edge://extensions/' : 'chrome://extensions/';
 }
 
-async function copyExtensionsUrl() {
-    const ok = await copyToClipboard(_extensionsUrl());
-    showToast(
-        ok ? t('accounts.extensionsPageCopied') : t('accounts.pluginCopyFailed'),
-        ok ? 'success' : 'error'
-    );
-}
-
-function retryDetectPlugin() {
-    pingPluginBridge();
-    setTimeout(() => {
-        if (pluginBridgeDetected) {
-            updatePluginBridgeStatus();
-            showToast(t('accounts.pluginDetectedAfterRetry'), 'success');
-        } else {
-            // The extension was commonly loaded after this page.  Its content
-            // script cannot be injected into the existing document, so refresh
-            // the panel once instead of leaving the user in a false-negative
-            // state.  The dialog is restored after the reload.
-            showToast(t('accounts.pluginRefreshingPanel'), 'info');
-            requestPluginPanelReload();
-        }
-    }, 600);
+function openPluginManager() {
+    window.open(_extensionsUrl(), '_blank', 'noopener');
 }
 
 async function submitAddAccount() {
@@ -1940,31 +1814,16 @@ function initEventListeners() {
         });
     }
 
-    // Browser-extension download/import
-    document.getElementById('pluginDownloadHeaderBtn')?.addEventListener('click', downloadPluginForManualInstall);
-    const pluginImportBtn = document.getElementById('pluginImportBtn');
-    if (pluginImportBtn) {
-        pluginImportBtn.addEventListener('click', openPluginImportModal);
-    }
+    // Browser-extension setup wizard
+    document.getElementById('pluginDownloadHeaderBtn')?.addEventListener('click', openPluginImportModal);
     const pluginModal = document.getElementById('pluginImportModal');
     if (pluginModal) {
-        pluginModal.querySelectorAll('.modal-close, .modal-cancel').forEach(btn => {
-            btn.addEventListener('click', closePluginImportModal);
-        });
         pluginModal.addEventListener('click', (e) => {
             if (e.target === pluginModal) closePluginImportModal();
         });
     }
     document.getElementById('downloadPluginBtn')?.addEventListener('click', downloadPluginBundle);
-    document.getElementById('importNowBtn')?.addEventListener('click', importPluginNow);
-    document.getElementById('manualImportBtn')?.addEventListener('click', openLocalPluginPicker);
-    document.getElementById('pluginZipInput')?.addEventListener('change', (e) => {
-        handleLocalPluginFile(e.target);
-    });
-    document.getElementById('copyExtensionsUrlBtn')?.addEventListener('click', copyExtensionsUrl);
-    document.getElementById('retryDetectPluginBtn')?.addEventListener('click', retryDetectPlugin);
-    document.getElementById('copyPanelUrlBtn')?.addEventListener('click', copyPanelOrigin);
-    document.getElementById('copyAdminKeyBtn')?.addEventListener('click', copyAdminKey);
+    document.getElementById('manualImportBtn')?.addEventListener('click', openPluginManager);
     document.getElementById('openPluginBtn')?.addEventListener('click', openPluginSidePanel);
 
     // Update cookie modal

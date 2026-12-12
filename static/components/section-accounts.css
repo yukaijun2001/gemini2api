@@ -19,45 +19,36 @@
     align-items: center;
 }
 
-/* Browser-extension import guide */
-.plugin-steps {
-    margin: 0 0 1rem;
-    padding-left: 1.25rem;
-    color: var(--text-secondary);
-    line-height: 1.6;
+/* Compact three-step browser-extension setup wizard */
+.plugin-wizard-actions {
+    display: grid;
+    gap: 0.625rem;
 }
 
-.plugin-actions {
-    display: flex;
-    flex-wrap: wrap;
-    gap: 0.5rem;
-    margin: 1rem 0;
+.plugin-wizard-actions > .btn {
+    justify-content: flex-start;
+    min-height: 2.875rem;
+    text-decoration: none;
 }
 
-.plugin-bridge-status {
-    min-height: 1.25rem;
-    margin: 0.5rem 0;
-    font-size: 0.85rem;
+#pluginImportModal .modal-body {
+    padding-top: 0.75rem;
+    padding-bottom: 0.75rem;
 }
 
-.plugin-manual-panel {
-    margin: 1rem 0;
-    padding: 1rem;
-    border: 1px solid var(--border-color);
-    border-radius: var(--radius-lg);
-    background: var(--bg-secondary);
+#pluginImportModal .modal-content {
+    padding-top: 0;
 }
 
-.plugin-manual-panel[hidden] {
-    display: none;
-}
-
-.plugin-bridge-status.ok {
-    color: var(--success-color, #188038);
-}
-
-.plugin-bridge-status.warn {
-    color: var(--warning-color, #b06000);
+.plugin-step-number {
+    display: inline-grid;
+    width: 1.65rem;
+    height: 1.65rem;
+    place-items: center;
+    border-radius: 50%;
+    background: var(--primary-10, rgba(5, 150, 105, 0.12));
+    color: var(--primary-color, #059669);
+    font-weight: 700;
 }
 
 /* 模型熔断横幅：谷歌某个模型族故障中、开了兜底的请求暂时直接走兜底 */
