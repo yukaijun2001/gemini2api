@@ -158,6 +158,10 @@ def test_build_channel_headers_contains_required_lines():
     assert model[5] == [b"hash"]
     assert model.get(8, [0]) in ([0], [b"\x00"])  # 第 7 槽 = 0（普通会话）
     assert model[17] == [b"CLIENT"]
+    # 网页端 build descriptor = {1: "bl", 5: {1: 1}}，不能只发字符串数组 ["bl"]。
+    descriptor = _decode_jspb(model[18][0])
+    assert descriptor[1] == [b"bl"]
+    assert _decode_jspb(descriptor[5][0])[1] == [1]
 
 
 def test_inner_carries_botguard_token_when_present():

@@ -214,7 +214,10 @@ def build_model_header(request: ProcessSessionRequest, elapsed_ms: float) -> byt
         mode or None,
         level or None,
         request.client_id,
-        [request.build_label],
+        # Web Gemini serializes this as a nested client/build descriptor:
+        # {1: build_label, 5: {1: 1}}. Sending only [build_label] gives a valid
+        # protobuf frame but processSession rejects it with HTTP 400 invalid argument.
+        [request.build_label, None, None, None, [1, None]],
         None,
         _request_timing(elapsed_ms),
         None,
