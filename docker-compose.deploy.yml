@@ -49,5 +49,3 @@ services:
     restart: unless-stopped
     security_opt:
       - seccomp:unconfined
-    # Keep API startup ordering deterministic when using --wait.
-    
