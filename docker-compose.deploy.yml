@@ -26,6 +26,8 @@ services:
       dockerfile: Dockerfile
     image: gemini2api-browser-worker:local
     container_name: gemini2api-browser-worker
+    # The worker only needs the explicitly passed values below; do not make a
+    # server deployment depend on a host-side .env file being present.
     environment:
       BROWSER_WORKER_DATA: /app/data/browser_states
       BROWSER_WORKER_KEY: ${BROWSER_WORKER_KEY:-}
@@ -34,6 +36,14 @@ services:
       - ./data/browser_states:/app/data/browser_states
     expose:
       - "8080"
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8080/health', timeout=5)"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 30s
     restart: unless-stopped
     security_opt:
       - seccomp:unconfined
+    # Keep API startup ordering deterministic when using --wait.
+    
