@@ -210,6 +210,8 @@ def _is_retryable(exc: Exception) -> bool:
         return True
     if isinstance(exc, HTTPStatusError) and exc.status_code in (401, 403):
         return True
+    if isinstance(exc, BrowserWorkerError):
+        return True
     return False
 
 
@@ -578,6 +580,19 @@ class AccountPool:
             client._expected_email = label
         await client.initialize(**({"cookies": cookies} if cookies is not None else {}))
         account.client = client
+        if self._browser_worker is not None:
+            try:
+                jar = getattr(client, "_cookie_jar", None)
+                browser_cookies = jar.get_all() if jar is not None else {}
+                await self._browser_worker.open_account(
+                    account.id, psid=account.psid, psidts=account.psidts,
+                    proxy=account.proxy, cookies=browser_cookies,
+                )
+            except BrowserWorkerError as exc:
+                # Do not make account import lose its verified HTTP cookie
+                # state just because Chromium is temporarily booting. The
+                # next generation retries the same account worker session.
+                logger.warning("Account %s browser worker is not ready: %s", account.id, exc)
         label_changed = self._sync_email_label(account)
         if client.is_healthy:
             account.status = AccountStatus.ACTIVE
@@ -1349,6 +1364,11 @@ class AccountPool:
             if account.id == account_id:
                 if account.client:
                     await account.client.shutdown()
+                if self._browser_worker is not None:
+                    try:
+                        await self._browser_worker.close_account(account.id)
+                    except BrowserWorkerError as exc:
+                        logger.warning("Account %s browser worker close failed: %s", account.id, exc)
                 self._accounts.pop(i)
                 self._save_to_file()
                 return True
@@ -2057,6 +2077,11 @@ class AccountPool:
         for account in self._accounts:
             if account.client:
                 await account.client.shutdown()
+            if self._browser_worker is not None:
+                try:
+                    await self._browser_worker.close_account(account.id)
+                except BrowserWorkerError as exc:
+                    logger.warning("Account %s browser worker close failed: %s", account.id, exc)
         logger.info("Account pool shut down")
 
 

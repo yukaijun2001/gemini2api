@@ -16,6 +16,8 @@ import httpx
 class BrowserWorkerError(RuntimeError):
     """Worker could not open an account or complete a browser generation."""
 
+    status_code = 502
+
 
 class BrowserWorkerClient:
     def __init__(self, base_url: str, api_key: str = "", timeout: float = 120.0):

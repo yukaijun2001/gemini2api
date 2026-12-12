@@ -14,6 +14,7 @@ services:
       # Chromium context 中生成网页端 processSession 请求。
       BROWSER_WORKER_ENABLED: ${BROWSER_WORKER_ENABLED:-true}
       BROWSER_WORKER_URL: ${BROWSER_WORKER_URL:-http://browser-worker:8080}
+      BROWSER_WORKER_KEY: ${BROWSER_WORKER_KEY:-}
     ports: !override
       - "10006:5918"
     volumes: !override

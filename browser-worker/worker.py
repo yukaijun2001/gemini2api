@@ -165,6 +165,13 @@ class BrowserWorker:
             "seed": seed,
             "viewport": {"width": 1280 + digest[0] % 161, "height": 720 + digest[1] % 181},
             "device_scale_factor": 1,
+            # Stable per-profile desktop UA. It is generated once and reused
+            # on every restart; changing it per request would invalidate the
+            # browser session and make cookie rotation unreliable.
+            "user_agent": (
+                "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 "
+                f"(KHTML, like Gecko) Chrome/{120 + digest[2] % 9}.0.0.0 Safari/537.36"
+            ),
         }
         profile.mkdir(parents=True, exist_ok=True)
         try:
@@ -277,6 +284,7 @@ class BrowserWorker:
             "timezone_id": options.timezone_id or "UTC",
             "viewport": account.fingerprint.get("viewport", {"width": 1365, "height": 768}),
             "device_scale_factor": account.fingerprint.get("device_scale_factor", 1),
+            "user_agent": account.fingerprint.get("user_agent"),
             "args": ["--no-sandbox", "--disable-dev-shm-usage"],
         }
         proxy_options = self._proxy_options(account.proxy)
