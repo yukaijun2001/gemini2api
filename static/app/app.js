@@ -849,6 +849,14 @@ async function downloadPluginBundle() {
     }
 }
 
+async function downloadPluginForManualInstall() {
+    await downloadPluginBundle();
+    // Keep the installation guide available after the ZIP is saved. The user
+    // can now load the unpacked directory in the current browser and use the
+    // modal's "Import now" action once the extension is ready.
+    openPluginImportModal();
+}
+
 async function copyPanelOrigin() {
     const ok = await copyToClipboard(window.location.origin);
     showToast(ok ? t('accounts.pluginCopyOk') : t('accounts.pluginCopyFailed'), ok ? 'success' : 'error');
@@ -1933,7 +1941,7 @@ function initEventListeners() {
     }
 
     // Browser-extension download/import
-    document.getElementById('pluginDownloadHeaderBtn')?.addEventListener('click', downloadPluginBundle);
+    document.getElementById('pluginDownloadHeaderBtn')?.addEventListener('click', downloadPluginForManualInstall);
     const pluginImportBtn = document.getElementById('pluginImportBtn');
     if (pluginImportBtn) {
         pluginImportBtn.addEventListener('click', openPluginImportModal);

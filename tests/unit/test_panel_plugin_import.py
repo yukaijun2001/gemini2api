@@ -33,6 +33,7 @@ def test_panel_exposes_the_plugin_import_entry_and_bridge_marker():
     app_js = (ROOT / "static" / "app" / "app.js").read_text(encoding="utf-8")
     for marker in (
         "downloadPluginBundle",
+        "downloadPluginForManualInstall",
         "pluginDownloadHeaderBtn",
         "importPluginNow",
         "openLocalPluginPicker",
