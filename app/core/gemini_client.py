@@ -2018,20 +2018,24 @@ def _strip_cite_marks(text: str) -> str:
     return _CITE_MARK_RE.sub("", text) if "[cite" in text else text
 
 
-# 网页端「追问建议」chips：正文末尾会带一段只给 UI 渲染的 XML
+# 网页端「追问建议」chips：正文末尾会带一段只给 UI 渲染的 XML，网页里渲染成按钮，
+# API 客户端拿到的却是一整段标签噪音。2026-12-12 真机样本：
 #   <ElicitationsGroup message="…"><Elicitation label="…" query="…"/></ElicitationsGroup>
-# 网页里它渲染成按钮，API 客户端拿到的却是一整段标签噪音（2026-12-12 真机样本：
-# 「帮我写一首四行诗」的回答后面跟了三条建议）。只认这两个精确标签，正文其它 XML 不动。
+#   <FollowUp label="需要我按特定主题…" query="…"/>
+# 只认这几种精确标签，正文其它 XML 不动。
 _ELICITATIONS_GROUP_RE = re.compile(r"<ElicitationsGroup\b.*?</ElicitationsGroup>", re.DOTALL)
-_ELICITATION_TAG_RE = re.compile(r"<Elicitation\b[^>]*?/?>")
-_ELICITATION_MARKERS = ("<ElicitationsGroup", "<Elicitation")
+_FOLLOWUP_GROUP_RE = re.compile(r"<FollowUp\b.*?</FollowUp>", re.DOTALL)
+_ELICITATION_TAG_RE = re.compile(r"<(?:Elicitation|FollowUp)\b[^>]*?/?>")
+_ELICITATION_MARKERS = ("<ElicitationsGroup", "<Elicitation", "<FollowUp")
 
 
 def _strip_elicitations(text: str) -> str:
     """删掉 Elicitations 追问建议块；流式时把还没补全的标签从起点扣住。"""
     if "<Elicitation" not in text:
-        return text
+        if "<FollowUp" not in text:
+            return text
     cleaned = _ELICITATIONS_GROUP_RE.sub("", text)
+    cleaned = _FOLLOWUP_GROUP_RE.sub("", cleaned)
     cleaned = _ELICITATION_TAG_RE.sub("", cleaned)
     cut = _hold_from_marker(cleaned, _ELICITATION_MARKERS)
     cleaned = cleaned[:cut]

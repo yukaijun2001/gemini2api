@@ -228,3 +228,28 @@ def test_elicitations_chips_are_stripped_from_stream_and_final(monkeypatch):
     assert out[-1]["type"] == "final"
     assert "<Elicitation" not in out[-1]["text"]
     assert out[-1]["text"].startswith("晚风轻叩微凉的窗。")
+
+
+def test_followup_chip_is_stripped_from_stream_and_final(monkeypatch):
+    """另一种追问建议标签 <FollowUp …/> 也不能混进正文（2026-12-12 真机样本）。"""
+    client = _client(monkeypatch)
+    body = (
+        "风翻开黄昏的最后一页。\n\n"
+        '<FollowUp label="需要我按特定主题再写一首吗？" query="按冬天主题再写一首"/>'
+    )
+
+    async def events(_request):
+        yield ps.ProcessSessionEvent(kind="candidate", text=body)
+        yield ps.ProcessSessionEvent(kind="token", token="AwAAAA")
+
+    monkeypatch.setattr(client, "_process_session_events", events)
+
+    async def run():
+        return [e async for e in client._process_session_stream(
+            "写诗", "gemini-3-pro", None, False, ""
+        )]
+
+    out = asyncio.run(run())
+    streamed = "".join(e["text"] for e in out if e["type"] == "delta")
+    assert "<FollowUp" not in streamed
+    assert out[-1]["text"] == "风翻开黄昏的最后一页。"
