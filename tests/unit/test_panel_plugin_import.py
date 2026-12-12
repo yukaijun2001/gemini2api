@@ -92,6 +92,7 @@ def test_plugin_import_labels_exist_in_all_six_languages():
         "accounts.extensionsPageCopied",
         "accounts.pluginDetectedAfterRetry",
         "accounts.pluginStillNotDetected",
+        "accounts.pluginRefreshingPanel",
         "accounts.pluginImporting",
         "accounts.pluginImportOk",
         "accounts.pluginImportFailed",

@@ -15,6 +15,7 @@ import { initLanguageSwitcher } from './language-switcher.js';
 
 let isAppInitialized = false;
 let pluginBridgeDetected = false;
+const PLUGIN_RELOAD_PENDING_KEY = 'gemini2api:plugin-reload-pending';
 
 function handlePluginMessage(event) {
     if (event.source !== window || event.origin !== window.location.origin) return;
@@ -749,6 +750,51 @@ function pingPluginBridge() {
     );
 }
 
+/**
+ * A content script is injected when the page is loaded.  Installing/reloading
+ * an unpacked extension does not inject it into an already-open panel, which
+ * made the old "Detect again" action report a false negative forever.  Keep
+ * one reload request in sessionStorage so the panel can refresh itself once,
+ * then restore the import dialog and probe the bridge on the new document.
+ */
+function requestPluginPanelReload() {
+    try {
+        window.sessionStorage?.setItem(PLUGIN_RELOAD_PENDING_KEY, '1');
+    } catch {
+        // Private/fingerprint browser storage can be disabled; reloading still
+        // helps and the user can open the import dialog again afterwards.
+    }
+    if (typeof window.location?.reload === 'function') {
+        window.location.reload();
+    }
+}
+
+function restorePluginImportAfterReload() {
+    let pending = false;
+    try {
+        pending = window.sessionStorage?.getItem(PLUGIN_RELOAD_PENDING_KEY) === '1';
+        if (pending) window.sessionStorage.removeItem(PLUGIN_RELOAD_PENDING_KEY);
+    } catch {
+        pending = false;
+    }
+    if (!pending) return;
+
+    const modal = document.getElementById('pluginImportModal');
+    if (modal) modal.classList.add('active');
+    updatePluginBridgeStatus();
+    pingPluginBridge();
+    // The bridge's initial ready event normally arrives immediately.  A
+    // second probe covers slower extension service workers/fingerprint browsers
+    // without requiring another manual click.
+    setTimeout(pingPluginBridge, 350);
+    setTimeout(() => {
+        if (!pluginBridgeDetected) {
+            updatePluginBridgeStatus();
+            showToast(t('accounts.pluginStillNotDetected'), 'warning');
+        }
+    }, 900);
+}
+
 function updatePluginBridgeStatus() {
     const status = document.getElementById('pluginBridgeStatus');
     if (!status) return;
@@ -911,7 +957,12 @@ function retryDetectPlugin() {
             updatePluginBridgeStatus();
             showToast(t('accounts.pluginDetectedAfterRetry'), 'success');
         } else {
-            showToast(t('accounts.pluginStillNotDetected'), 'warning');
+            // The extension was commonly loaded after this page.  Its content
+            // script cannot be injected into the existing document, so refresh
+            // the panel once instead of leaving the user in a false-negative
+            // state.  The dialog is restored after the reload.
+            showToast(t('accounts.pluginRefreshingPanel'), 'info');
+            requestPluginPanelReload();
         }
     }, 600);
 }
@@ -2102,6 +2153,7 @@ async function initApp() {
     initNavigation();
     initEventListeners();
     setTimeout(pingPluginBridge, 500);
+    restorePluginImportAfterReload();
     initLogs();
     initUsageStats();
     initSettings();

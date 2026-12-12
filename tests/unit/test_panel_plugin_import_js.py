@@ -30,6 +30,9 @@ def _run(tmp_path, scenario):
         "importPluginNow",
         "openLocalPluginPicker",
         "handleLocalPluginFile",
+        "retryDetectPlugin",
+        "requestPluginPanelReload",
+        "restorePluginImportAfterReload",
     )
     helpers = []
     for name in names:
@@ -40,6 +43,7 @@ def _run(tmp_path, scenario):
     stub = r"""
         import assert from 'node:assert/strict';
         let pluginBridgeDetected = false;
+        const PLUGIN_RELOAD_PENDING_KEY = 'gemini2api:plugin-reload-pending';
         const toasts = [], messages = [], fetchCalls = [], clicks = [];
         const elements = {};
         const t = key => key;
@@ -65,6 +69,15 @@ def _run(tmp_path, scenario):
             createElement(tag) { return { tag, click() { clicks.push(tag); }, remove() {} }; },
         };
         const URL = { createObjectURL: () => 'blob:test', revokeObjectURL() {} };
+        const sessionStore = new Map();
+        const sessionStorage = {
+            getItem: key => sessionStore.get(key) ?? null,
+            setItem: (key, value) => sessionStore.set(key, String(value)),
+            removeItem: key => sessionStore.delete(key),
+        };
+        let reloads = 0;
+        window.sessionStorage = sessionStorage;
+        window.location.reload = () => { reloads += 1; };
         const fetch = async (...args) => {
             fetchCalls.push(args);
             return { ok: true, blob: async () => ({}) };
@@ -176,4 +189,24 @@ def test_manual_plugin_file_shows_the_selected_zip(tmp_path):
             document.getElementById('pluginManualFile').textContent,
             /gemini2api-plugin\.zip/,
         );
+    """)
+
+
+def test_retry_detect_refreshes_panel_when_extension_was_loaded_after_page(tmp_path):
+    _run(tmp_path, r"""
+        retryDetectPlugin();
+        assert.equal(reloads, 1);
+        assert.equal(window.sessionStorage.getItem('gemini2api:plugin-reload-pending'), '1');
+    """)
+
+
+def test_pending_reload_restores_dialog_and_probes_bridge(tmp_path):
+    _run(tmp_path, r"""
+        window.sessionStorage.setItem('gemini2api:plugin-reload-pending', '1');
+        restorePluginImportAfterReload();
+        assert.equal(window.sessionStorage.getItem('gemini2api:plugin-reload-pending'), null);
+        assert.equal(elements.pluginImportModal.classList.active, true);
+        assert.deepEqual(messages.at(-1), [
+            'post', { source: 'gemini2api-panel', type: 'gemini2api:ping' }, 'https://panel.test',
+        ]);
     """)
