@@ -782,5 +782,13 @@
         "content": "$1"
       }
     }
+  },
+  "logPanelImportProxyOk": {
+    "message": "Egress proxy updated for account $1",
+    "placeholders": {
+      "1": {
+        "content": "$1"
+      }
+    }
   }
 }

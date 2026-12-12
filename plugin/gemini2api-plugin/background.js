@@ -4,7 +4,14 @@
 //      （只读 cookie，不刷新标签页）。
 // 两条线推的都是完整 cookie（v1.4.0）：浏览器访问 gemini.google.com/app 时会发的全部 cookie，
 // 含 gemini.google.com host-only 的 OSID——谷歌 2026-11-20 改版后只有 PSID/PSIDTS 会被打回登录页。
-import { getConfig, fetchStatus, submitCookies, checkAccount, createAccount } from "./api.js";
+import {
+  getConfig,
+  fetchStatus,
+  submitCookies,
+  checkAccount,
+  createAccount,
+  updateAccountProxy,
+} from "./api.js";
 import { readGeminiCookies, readGeminiSession, isSameAccount, hasGeminiOsid } from "./cookies.js";
 import { t, formatLogTime, accountStatusText } from "./i18n.js";
 import {
@@ -407,13 +414,26 @@ async function failForceRefresh(error) {
 }
 
 /** Add a new account even when the relay already has other accounts. */
-async function createNewAccount(proxy = "") {
+async function importFromPanel(proxy = "") {
   const cfg = await getConfig();
   const st = await fetchStatus(cfg);
   if (!st.ok) return failForceRefresh(st.error);
   const { psid, psidts, cookies } = await readGeminiSession();
   if (!psid) return failForceRefresh(t("logNoLocalPsid"));
   if (!await sameRelayBinding(cfg)) return failForceRefresh(t("errForceConfigChanged"));
+
+  // 同一份谷歌登录已经导入过：更新 Cookie，而不是再 POST 一次（服务端会回 409）。
+  const existing = st.accounts.find((a) => isSameAccount(psid, a.psid));
+  if (existing) {
+    const submitted = await submitAccountCookies(cfg, existing.id, psid, psidts, cookies);
+    if (!submitted.ok) return submitted;
+    if (proxy) {
+      const applied = await updateAccountProxy(cfg, existing.id, proxy);
+      if (!applied.ok) return { ok: false, accountId: existing.id, error: applied.error };
+      await log(t("logPanelImportProxyOk", existing.id), "success");
+    }
+    return { ok: true, accountId: existing.id, created: false, status: submitted.status || "" };
+  }
 
   const at = Date.now();
   const created = await createAccount(cfg, "", psid, psidts, cookies, proxy);
@@ -597,7 +617,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   }
   if (msg && msg.type === "create-account") {
     const proxy = typeof msg.proxy === "string" ? msg.proxy.trim() : "";
-    exclusive(() => createNewAccount(proxy)).then(
+    exclusive(() => importFromPanel(proxy)).then(
       sendResponse,
       async () => sendResponse(await failForceRefresh(t("errForceUnexpected"))),
     );

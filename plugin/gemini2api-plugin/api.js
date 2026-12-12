@@ -179,12 +179,35 @@ async function createAccount(cfg, label, psid, psidts, cookies = null, proxy = "
   }
 }
 
+/**
+ * 面板导入时填写的代理出口：账号已存在时走 PATCH，只改 proxy，不碰 Cookie / 标签 / 保活方式。
+ * 新建账号的代理已经在 POST /admin/accounts 的 payload 里，不需要再调这个。
+ */
+async function updateAccountProxy(cfg, accountId, proxy) {
+  const base = normalizeBase(cfg.baseUrl);
+  if (!base) return { ok: false, error: t("errNoBaseUrl") };
+  if (!accountId) return { ok: false, error: t("errMissingConfig") };
+  try {
+    const resp = await fetch(`${base}/admin/accounts/${encodeURIComponent(accountId)}/proxy`, {
+      method: "PATCH",
+      headers: submitHeaders(cfg.apiKey),
+      body: JSON.stringify({ proxy: String(proxy || "") }),
+      redirect: "error",
+    });
+    if (!resp.ok) return { ok: false, error: await httpError(resp) };
+    return { ok: true };
+  } catch (e) {
+    return { ok: false, error: t("errRequestFail", e.message) };
+  }
+}
+
 export {
   getConfig,
   fetchStatus,
   submitCookies,
   checkAccount,
   createAccount,
+  updateAccountProxy,
   normalizeBase,
   KEEPALIVE_HEADER,
   keepaliveHeaderValue,

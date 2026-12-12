@@ -53,15 +53,15 @@ def test_plugin_bundle_contains_the_installable_extension(client, monkeypatch):
 
         manifest = json.loads(archive.read("manifest.json"))
         assert manifest["manifest_version"] == 3
-        assert manifest["version"] == "1.4.4"
+        assert manifest["version"] == "1.4.5"
         assert manifest["content_scripts"] == [{
             "matches": ["http://*/*", "https://*/*"],
             "js": ["panel-bridge.js"],
             "run_at": "document_idle",
         }]
-        assert "createNewAccount" in archive.read("background.js").decode()
+        assert "importFromPanel" in archive.read("background.js").decode()
         assert "openPopupTab" in archive.read("background.js").decode()
-        assert "createNewAccount(proxy" in archive.read("background.js").decode()
+        assert "importFromPanel(proxy" in archive.read("background.js").decode()
         assert 'type: "create-account"' in archive.read("panel-bridge.js").decode()
         assert "data.proxy" in archive.read("panel-bridge.js").decode()
         assert "payload.proxy" in archive.read("api.js").decode()

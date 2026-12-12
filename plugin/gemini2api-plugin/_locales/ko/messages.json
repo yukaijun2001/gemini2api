@@ -782,5 +782,13 @@
         "content": "$1"
       }
     }
+  },
+  "logPanelImportProxyOk": {
+    "message": "계정 $1의 프록시 출구를 업데이트했습니다",
+    "placeholders": {
+      "1": {
+        "content": "$1"
+      }
+    }
   }
 }

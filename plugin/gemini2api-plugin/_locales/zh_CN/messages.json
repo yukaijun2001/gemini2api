@@ -782,5 +782,13 @@
         "content": "$1"
       }
     }
+  },
+  "logPanelImportProxyOk": {
+    "message": "账号 $1 的代理出口已更新",
+    "placeholders": {
+      "1": {
+        "content": "$1"
+      }
+    }
   }
 }

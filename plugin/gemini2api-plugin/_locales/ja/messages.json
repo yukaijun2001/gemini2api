@@ -782,5 +782,13 @@
         "content": "$1"
       }
     }
+  },
+  "logPanelImportProxyOk": {
+    "message": "アカウント $1 の代理出口を更新しました",
+    "placeholders": {
+      "1": {
+        "content": "$1"
+      }
+    }
   }
 }
