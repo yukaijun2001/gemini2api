@@ -1362,16 +1362,28 @@ class AccountPool:
     async def remove_account(self, account_id: str) -> bool:
         for i, account in enumerate(self._accounts):
             if account.id == account_id:
+                self._accounts.pop(i)
+                try:
+                    self._save_to_file()
+                except Exception:
+                    # Preserve in-memory state if durable deletion failed so
+                    # the API error does not leave the pool and disk divergent.
+                    self._accounts.insert(i, account)
+                    raise
+                # Persist the removal before closing runtime resources. Expired
+                # clients and an unavailable optional worker must not prevent
+                # deleting the authoritative account record.
                 if account.client:
-                    await account.client.shutdown()
-                if (getattr(self, "_browser_worker", None) is not None
-                        and not attachments and not gem_id):
+                    try:
+                        await account.client.shutdown()
+                    except Exception:
+                        logger.exception("Account %s client shutdown failed after deletion", account.id)
+                if getattr(self, "_browser_worker", None) is not None:
                     try:
                         await self._browser_worker.close_account(account.id)
-                    except BrowserWorkerError as exc:
-                        logger.warning("Account %s browser worker close failed: %s", account.id, exc)
-                self._accounts.pop(i)
-                self._save_to_file()
+                    except Exception as exc:
+                        logger.warning("Account %s browser worker close failed after deletion: %s",
+                                       account.id, exc)
                 return True
         return False
 
