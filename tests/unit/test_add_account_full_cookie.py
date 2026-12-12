@@ -166,6 +166,37 @@ def test_cookie_list_from_the_plugin_works_the_same(gem_client, pool):
     assert pool.saved()[0]["psid"] == PSID and pool.saved()[0]["psidts"] == PSIDTS
 
 
+def test_import_keeps_the_selected_tab_authuser_and_requires_matching_email(gem_client, pool):
+    response = _post(gem_client, {
+        "cookie_header": _header(),
+        "auth_user": 2,
+        "expected_email": "imported@example.com",
+    })
+
+    assert response.status_code == 200, response.text
+    account = ap.account_pool.accounts[0]
+    assert account.auth_user == 2
+    assert account.auth_user_confirmed is True
+    assert account.client._auth_user == 2
+    assert account.client._strict_auth_user is True
+    assert pool.saved()[0]["auth_user"] == 2
+    assert pool.saved()[0]["auth_user_confirmed"] is True
+
+
+def test_import_rejects_cookie_identity_different_from_selected_tab(gem_client, pool):
+    response = _post(gem_client, {
+        "cookie_header": _header(),
+        "auth_user": 2,
+        "expected_email": "another@example.com",
+    })
+
+    assert response.status_code == 409, response.text
+    assert response.json()["error"]["type"] == "account_identity_mismatch"
+    assert ap.account_pool.accounts == []
+    assert pool.saved() == []
+    _assert_no_secret(response.text)
+
+
 def test_psid_and_psidts_only_behave_like_v1654(gem_client, pool):
     r = _post(gem_client, {"psid": ' "PSID-LEGACY" ', "psidts": "TS-LEGACY;", "label": "old"})
 

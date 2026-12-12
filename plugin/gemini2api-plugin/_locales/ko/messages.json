@@ -796,5 +796,17 @@
   },
   "errEmailNotDetected": {
     "message": "Gemini 웹 로그인 이메일을 감지하지 못했습니다. 합성 계정 ID는 바인딩하지 않았습니다. Gemini에 로그인한 뒤 다시 시도하세요."
+  },
+  "errMultipleGeminiTabs": {
+    "message": "Gemini 탭이 여러 개입니다. 가져올 Gemini 탭에서 플러그인을 열어 주세요."
+  },
+  "errGeminiCookieStore": {
+    "message": "이 탭의 쿠키 저장소를 확인할 수 없습니다. 쿠키를 읽거나 가져오지 않았습니다."
+  },
+  "errGeminiIdentity": {
+    "message": "Gemini 로그인 이메일을 확인할 수 없습니다. 쿠키를 가져오지 않았습니다."
+  },
+  "errAccountIdentityMismatch": {
+    "message": "선택한 Gemini 탭 계정과 쿠키 로그인 상태가 일치하지 않아 가져오기를 취소했습니다."
   }
 }

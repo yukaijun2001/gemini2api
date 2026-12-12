@@ -161,6 +161,16 @@ class AccountEmailError(ValueError):
         )
 
 
+class AccountIdentityMismatchError(ValueError):
+    """The selected browser tab's Gemini identity did not match the imported session."""
+
+    def __init__(self):
+        super().__init__(
+            "The selected Gemini tab identity could not be verified against its cookies. "
+            "No account was imported. Refresh the Gemini tab and retry."
+        )
+
+
 def client_says(client, method: str, *args) -> bool:
     """问 client 一个是 / 否；没有这个方法（旧替身）或出错都按「否」。"""
     fn = getattr(client, method, None)
@@ -316,6 +326,10 @@ class Account:
     heal_cooldown_until: float = 0.0
     # 该账号 Gemini 请求的出口代理（已规范化，可能含凭据；对外只展示 mask_proxy）。
     proxy: str = ""
+    # Google account slot selected in Gemini's /u/N path. Multiple signed-in
+    # Google accounts may share the same browser cookie jar.
+    auth_user: int = 0
+    auth_user_confirmed: bool = False
     # EXPIRED 恢复探测失败后的冷却截止时间戳（loop.time()）；只有绑定账号的请求会读它
     recover_cooldown_until: float = 0.0
     # EXPIRED 恢复探测的单飞标志（照 healing 的样子：锁外跑、只允许一个请求在跑）
@@ -530,6 +544,8 @@ class AccountPool:
                     psidts=(item.get("psidts") or "").strip().strip('"').strip("'").rstrip(";"),
                     label=stored_label,
                     proxy=proxy,
+                    auth_user=max(0, min(100, int(item.get("auth_user", 0) or 0))),
+                    auth_user_confirmed=bool(item.get("auth_user_confirmed", False)),
                 )
             except Exception as e:
                 logger.warning(f"Skipping corrupt account entry #{i} in {path}: {e}")
@@ -570,6 +586,8 @@ class AccountPool:
     async def _init_account_client(self, account: Account, cookies: list | None = None):
         """cookies：添加账号时带来的整套 Cookie（见 add_account），在第一次 GET /app 之前装进罐。"""
         client = GeminiWebClient(psid=account.psid, psidts=account.psidts, proxy=account.proxy)
+        client._auth_user = account.auth_user
+        client._strict_auth_user = account.auth_user_confirmed
         # 本服务新建的上游会话记进这个账号的自建会话名单（白名单清理，issue #23）。
         # client 自己不知道 account id，装在这里：名单按账号分区，不分区的话第一个账号清理时
         # 会把属于别的账号的 cid 全判成「网页里不存在」而剔出名单。
@@ -580,19 +598,7 @@ class AccountPool:
             client._expected_email = label
         await client.initialize(**({"cookies": cookies} if cookies is not None else {}))
         account.client = client
-        if getattr(self, "_browser_worker", None) is not None:
-            try:
-                jar = getattr(client, "_cookie_jar", None)
-                browser_cookies = jar.get_all() if jar is not None else {}
-                await self._browser_worker.open_account(
-                    account.id, psid=account.psid, psidts=account.psidts,
-                    proxy=account.proxy, cookies=browser_cookies,
-                )
-            except BrowserWorkerError as exc:
-                # Do not make account import lose its verified HTTP cookie
-                # state just because Chromium is temporarily booting. The
-                # next generation retries the same account worker session.
-                logger.warning("Account %s browser worker is not ready: %s", account.id, exc)
+        account.auth_user = int(getattr(client, "_auth_user", account.auth_user) or 0)
         label_changed = self._sync_email_label(account)
         if client.is_healthy:
             account.status = AccountStatus.ACTIVE
@@ -1153,7 +1159,8 @@ class AccountPool:
         return None
 
     async def add_account(self, psid: str, psidts: str, label: str = "",
-                          cookies: list | None = None, proxy: str = "") -> Account:
+                          cookies: list | None = None, proxy: str = "", auth_user: int = 0,
+                          expected_email: str = "") -> Account:
         """cookies：整套 Cookie（v1.6.55 规格 C1，已由 admin 接口校验、且其中 .google.com 的
         __Secure-1PSID/1PSIDTS 与 psid/psidts 一致），第一次初始化之前装进新账号的罐；不给 = 与 v1.6.54 一致。
 
@@ -1165,6 +1172,11 @@ class AccountPool:
             proxy = normalize_proxy(proxy)
         except ValueError as e:
             raise ValueError(f"Invalid proxy: {e}") from e
+        if isinstance(auth_user, bool) or not isinstance(auth_user, int) or not 0 <= auth_user <= 100:
+            raise ValueError("auth_user must be an integer between 0 and 100")
+        expected_email = (expected_email or "").strip()
+        if expected_email and ("@" not in expected_email or len(expected_email) > 254):
+            raise ValueError("expected_email must be a valid email address")
         dup = self._account_using(psid)
         if dup is not None:
             # 同一份谷歌登录已经导入：永远 409，不新建、也不在这里换 Cookie（插件会走
@@ -1194,8 +1206,10 @@ class AccountPool:
             psidts=_clean_cookie(psidts),
             # Reserve a temporary non-display label until /app exposes the
             # current Gemini login email; this value is never persisted.
-            label="",
+            label=expected_email,
             proxy=proxy,
+            auth_user=auth_user,
+            auth_user_confirmed=bool(expected_email),
         )
         self._adding[psid] = account_id
         try:
@@ -1213,12 +1227,23 @@ class AccountPool:
             except Exception as e:
                 logger.warning(f"Account {account_id}: email detection retry failed: {e}")
             email = str(getattr(account.client, "email", "") or "").strip()
+        if expected_email and email.casefold() != expected_email.casefold():
+            try:
+                await account.client.shutdown()
+            except Exception:
+                pass
+            raise AccountIdentityMismatchError()
         if not email:
             try:
                 await account.client.shutdown()
             except Exception:
                 pass
             raise AccountEmailError()
+        if expected_email:
+            account.client._expected_email = expected_email
+            account.client._strict_auth_user = True
+        account.auth_user = int(getattr(account.client, "_auth_user", account.auth_user) or 0)
+        account.auth_user_confirmed = bool(expected_email)
         account.label = email
         # 兜底：初始化联网期间，池里别的账号可能经 PUT /admin/accounts/{id}/cookies 或 reload-cookies 换成了
         # 这个 PSID。查完到 append 之间没有 await，不会再被插队
@@ -1934,6 +1959,11 @@ class AccountPool:
                     # returns the rendered model text plus the real captured
                     # processSession request (including BG3 attestation).
                     try:
+                        if account.auth_user_confirmed and not account.client.is_healthy:
+                            # A selected-tab identity mismatch is fail-closed;
+                            # never let the browser worker quietly sign into
+                            # authuser=0 and generate with a different account.
+                            raise BrowserWorkerError("selected Gemini account identity is not verified")
                         browser_cookies = {}
                         jar = getattr(account.client, "_cookie_jar", None)
                         if jar is not None:
@@ -1944,6 +1974,7 @@ class AccountPool:
                         await self._browser_worker.open_account(
                             account.id, psid=account.psid, psidts=account.psidts,
                             proxy=account.proxy, cookies=browser_cookies,
+                            auth_user=int(getattr(account.client, "_auth_user", account.auth_user) or 0),
                         )
                         browser_result = await self._browser_worker.generate(
                             account.id, prompt, int(max(1.0, settings.browser_worker_timeout) * 1000),
@@ -2082,6 +2113,10 @@ class AccountPool:
             })
             if a.proxy:
                 accounts_data[-1]["proxy"] = a.proxy
+            if a.auth_user:
+                accounts_data[-1]["auth_user"] = a.auth_user
+            if a.auth_user_confirmed:
+                accounts_data[-1]["auth_user_confirmed"] = True
         path = Path(settings.accounts_file)
         # 原子写：accounts.json 存 PSID 凭据，写入中途崩溃/断电不得截断成半截 JSON（VULN-010）。
         atomic_write_text(path, json.dumps({"accounts": accounts_data}, indent=2, ensure_ascii=False))

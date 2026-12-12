@@ -17,13 +17,96 @@ const COOKIE_PSIDTS = "__Secure-1PSIDTS";
 // 别的谷歌服务（mail、myaccount……）也各有一份同名的 OSID，只认 gemini.google.com 的。
 const GEMINI_OSID_COOKIES = ["OSID", "__Secure-OSID"];
 
+const GEMINI_CONTEXT_ERRORS = Object.freeze({
+  NO_TAB: "no-gemini-tab",
+  AMBIGUOUS: "ambiguous-gemini-tabs",
+  NO_STORE: "gemini-cookie-store-unavailable",
+  NO_IDENTITY: "gemini-page-identity-unavailable",
+});
+
+function isGeminiTab(tab) {
+  try {
+    const url = new URL(tab?.url || "");
+    return url.hostname.toLowerCase() === GEMINI_HOST;
+  } catch {
+    return false;
+  }
+}
+
+function authUserFromTab(tab) {
+  const match = String(tab?.url || "").match(/\/u\/(\d+)(?:\/|$)/);
+  return match ? Number(match[1]) : 0;
+}
+
+/**
+ * Resolve the exact Gemini tab and cookie jar to use. Never read from the
+ * extension's default cookie store as a fallback: container/incognito browser
+ * profiles can have different Gemini sessions under the same hostname.
+ */
+async function resolveGeminiContext({ tabId = null, windowId = null } = {}) {
+  let selected = null;
+  if (Number.isInteger(tabId)) {
+    try {
+      const preferred = await chrome.tabs.get(tabId);
+      if (isGeminiTab(preferred)) selected = preferred;
+      else if (windowId == null && Number.isInteger(preferred.windowId)) windowId = preferred.windowId;
+    } catch {
+      // The originating tab may have closed while the extension UI was open;
+      // continue only within its window, never across unrelated windows.
+    }
+  }
+
+  if (!selected) {
+    const activeTabs = await chrome.tabs.query({ active: true, lastFocusedWindow: true });
+    const active = activeTabs.find((tab) => isGeminiTab(tab));
+    if (active && (windowId == null || active.windowId === windowId)) selected = active;
+    if (windowId == null && activeTabs[0] && Number.isInteger(activeTabs[0].windowId)) {
+      windowId = activeTabs[0].windowId;
+    }
+  }
+
+  if (!selected) {
+    let candidates = await chrome.tabs.query({ url: "*://gemini.google.com/*" });
+    if (Number.isInteger(windowId)) candidates = candidates.filter((tab) => tab.windowId === windowId);
+    const activeCandidates = candidates.filter((tab) => tab.active);
+    if (activeCandidates.length === 1) selected = activeCandidates[0];
+    else if (candidates.length === 1) selected = candidates[0];
+    else if (candidates.length > 1) throw new Error(GEMINI_CONTEXT_ERRORS.AMBIGUOUS);
+  }
+
+  if (!selected) throw new Error(GEMINI_CONTEXT_ERRORS.NO_TAB);
+
+  let storeId = selected.cookieStoreId;
+  if (typeof storeId !== "string" || !storeId) {
+    if (typeof chrome.cookies.getAllCookieStores === "function") {
+      const stores = await chrome.cookies.getAllCookieStores();
+      const matches = (Array.isArray(stores) ? stores : []).filter((store) =>
+        Array.isArray(store.tabIds) && store.tabIds.includes(selected.id)
+      );
+      if (matches.length === 1) storeId = matches[0].id;
+    }
+  }
+  if (typeof storeId !== "string" || !storeId) {
+    throw new Error(GEMINI_CONTEXT_ERRORS.NO_STORE);
+  }
+
+  return {
+    tab: selected,
+    tabId: selected.id,
+    windowId: selected.windowId,
+    storeId,
+    authUser: authUserFromTab(selected),
+  };
+}
+
 /**
  * 读取单个 cookie 的值，读不到返回 null。
  * 优先按 https://gemini.google.com 这个 url 读，确保拿到 .google.com 域下的值。
  */
-async function getCookie(name) {
+async function getCookie(name, context = null) {
   try {
-    const c = await chrome.cookies.get({ url: GEMINI_URL, name });
+    const resolved = context?.storeId ? context : await resolveGeminiContext(context || {});
+    const c = await chrome.cookies.get({ url: GEMINI_URL, name, storeId: resolved.storeId });
     return c && c.value ? c.value : null;
   } catch (e) {
     console.warn(`[cookies] 读取 ${name} 失败:`, e);
@@ -35,12 +118,13 @@ async function getCookie(name) {
  * 读取 Gemini 认证 cookie 对。
  * 返回 { psid, psidts }，任一为 null 表示没读到（可能未登录或域不对）。
  */
-async function readGeminiCookies() {
+async function readGeminiCookies(context = null) {
+  const resolved = context?.storeId ? context : await resolveGeminiContext(context || {});
   const [psid, psidts] = await Promise.all([
-    getCookie(COOKIE_PSID),
-    getCookie(COOKIE_PSIDTS),
+    getCookie(COOKIE_PSID, resolved),
+    getCookie(COOKIE_PSIDTS, resolved),
   ]);
-  return { psid, psidts };
+  return { psid, psidts, context: resolved };
 }
 
 /** cookie 是否属于 gemini.google.com 主机本身（host-only，或极少见的 .gemini.google.com 域 cookie） */
@@ -75,17 +159,21 @@ function toSubmitCookie(c) {
 
 /**
  * 读浏览器访问 gemini.google.com/app 时会发的全部 cookie（含 HttpOnly 与 host-only 的 OSID）。
- * 没有名字的 cookie 丢掉。getAll 不可用或出错返回 null（不抛；错误信息里没有 cookie 值）。
+ * 没有名字的 cookie 丢掉。API 不可用 / 请求失败时抛出上下文错误；绝不回退到默认 Cookie Store。
  */
-async function readAllGeminiCookies() {
-  if (typeof chrome.cookies.getAll !== "function") return null;
+async function readAllGeminiCookies(context = null) {
+  if (typeof chrome.cookies.getAll !== "function") throw new Error(GEMINI_CONTEXT_ERRORS.NO_STORE);
   try {
-    const list = await chrome.cookies.getAll({ url: GEMINI_APP_URL });
-    if (!Array.isArray(list)) return null;
+    const resolved = context?.storeId ? context : await resolveGeminiContext(context || {});
+    const list = await chrome.cookies.getAll({ url: GEMINI_APP_URL, storeId: resolved.storeId });
+    if (!Array.isArray(list)) throw new Error(GEMINI_CONTEXT_ERRORS.NO_STORE);
     return list.filter((c) => c && typeof c.name === "string" && c.name).map(toSubmitCookie);
   } catch (e) {
+    if (e?.message === GEMINI_CONTEXT_ERRORS.AMBIGUOUS
+        || e?.message === GEMINI_CONTEXT_ERRORS.NO_TAB
+        || e?.message === GEMINI_CONTEXT_ERRORS.NO_STORE) throw e;
     console.warn("[cookies] 读取完整 Cookie 失败:", e && e.message);
-    return null;
+    throw new Error(GEMINI_CONTEXT_ERRORS.NO_STORE);
   }
 }
 
@@ -100,23 +188,54 @@ function cookieValue(cookies, name) {
 
 /**
  * 读 Gemini 会话：{ psid, psidts, cookies }，推给中转站用（主动同步 / 救火 / 强制刷新）。
- * - psid / psidts 从同一份 getAll 快照里取，保证与 cookies 里的 __Secure-1PSID/1PSIDTS 完全一致
- *   （gemini2api ≥ 1.6.53 收到不一致的会回 400；分开读的话浏览器恰好在两次读取之间轮换就会对不上）；
- * - getAll 不可用 / 出错、或快照里没有 PSID（未登录，只有访客 cookie，不推）时退回逐个读 PSID/PSIDTS，
- *   cookies 为 null——调用方按 1.3.0 的老格式只提交这两个。
- * - 快照里有 PSID 却没有 PSIDTS（或值为空）时同样退回、cookies 为 null：这时 body 的 psidts 是 ""、列表里
- *   又没有 __Secure-1PSIDTS，1.6.53 会判不一致回 400；救火失败不设冷却，每轮都会再刷新一次用户的 Gemini
- *   标签页。老格式中转站照旧接受。主动同步本来就要求两个都有，不受影响。
+ * Cookie 与页面身份必须来自同一个 Gemini tab / Cookie Store。核心 PSID 使用浏览器按目标 URL 的
+ * 规则选出的值，同时替换完整 Cookie 列表中的同名项，避免跨 path 同名值被服务端误选。
+ * API、Store 或会话不完整时不回退到扩展默认 Store。
  */
-async function readGeminiSession() {
-  const all = await readAllGeminiCookies();
-  if (all) {
-    const psid = cookieValue(all, COOKIE_PSID);
-    const psidts = cookieValue(all, COOKIE_PSIDTS);
-    if (psid && psidts) return { psid, psidts, cookies: all };
+async function readGeminiSession(context = null) {
+  const resolved = context?.storeId ? context : await resolveGeminiContext(context || {});
+  const [all, psidCookie, psidtsCookie] = await Promise.all([
+    readAllGeminiCookies(resolved),
+    chrome.cookies.get({ url: GEMINI_APP_URL, name: COOKIE_PSID, storeId: resolved.storeId }),
+    chrome.cookies.get({ url: GEMINI_APP_URL, name: COOKIE_PSIDTS, storeId: resolved.storeId }),
+  ]);
+  const psid = psidCookie?.value || null;
+  const psidts = psidtsCookie?.value || null;
+  // Keep only the exact core cookie chosen by the browser for this URL. Some
+  // profiles can contain same-name cookies at multiple paths; server-side
+  // validation must not accidentally select a different duplicate.
+  const cookies = (all || []).filter((cookie) =>
+    cookie.name !== COOKIE_PSID && cookie.name !== COOKIE_PSIDTS
+  );
+  if (psidCookie) cookies.push(toSubmitCookie(psidCookie));
+  if (psidtsCookie) cookies.push(toSubmitCookie(psidtsCookie));
+  // Fail closed: never mix a PSID from one API lookup/store with another
+  // snapshot, nor silently fall back to the extension's default store.
+  return { psid, psidts, cookies, authUser: resolved.authUser, context: resolved };
+}
+
+async function readGeminiPageIdentity(context) {
+  if (!context?.tabId || typeof chrome.scripting?.executeScript !== "function") {
+    throw new Error(GEMINI_CONTEXT_ERRORS.NO_IDENTITY);
   }
-  const { psid, psidts } = await readGeminiCookies();
-  return { psid, psidts, cookies: null };
+  const [result] = await chrome.scripting.executeScript({
+    target: { tabId: context.tabId },
+    func: () => {
+      const direct = window.WIZ_global_data?.oPEP7c || window._initData?.oPEP7c || "";
+      if (typeof direct === "string" && direct.includes("@")) return direct;
+      for (const script of document.scripts) {
+        const text = script.textContent || "";
+        const match = text.match(/(?:\\?"oPEP7c\\?"\s*:\s*\\?")(.*?)\\?"/);
+        if (match?.[1]?.includes("@")) return match[1].replaceAll("\\u0040", "@");
+      }
+      return "";
+    },
+  });
+  const email = typeof result?.result === "string" ? result.result.trim() : "";
+  if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+    throw new Error(GEMINI_CONTEXT_ERRORS.NO_IDENTITY);
+  }
+  return email;
 }
 
 /**
@@ -178,6 +297,9 @@ export {
   toSubmitCookie,
   hasGeminiOsid,
   isGeminiHostCookie,
+  resolveGeminiContext,
+  readGeminiPageIdentity,
+  GEMINI_CONTEXT_ERRORS,
   GEMINI_URL,
   GEMINI_APP_URL,
   GEMINI_HOST,

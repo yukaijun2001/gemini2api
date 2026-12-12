@@ -53,7 +53,8 @@ def test_plugin_bundle_contains_the_installable_extension(client, monkeypatch):
 
         manifest = json.loads(archive.read("manifest.json"))
         assert manifest["manifest_version"] == 3
-        assert manifest["version"] == "1.4.5"
+        assert manifest["version"] == "1.4.6"
+        assert "cookies" in manifest["permissions"] and "scripting" in manifest["permissions"]
         assert manifest["content_scripts"] == [{
             "matches": ["http://*/*", "https://*/*"],
             "js": ["panel-bridge.js"],
@@ -67,6 +68,11 @@ def test_plugin_bundle_contains_the_installable_extension(client, monkeypatch):
         assert "payload.proxy" in archive.read("api.js").decode()
         assert 'id="createAccount"' in archive.read("popup.html").decode()
         assert 'type: "create-account"' in archive.read("popup.js").decode()
+        cookies_js = archive.read("cookies.js").decode()
+        assert "storeId: resolved.storeId" in cookies_js
+        assert "getAllCookieStores" in cookies_js
+        assert "readGeminiPageIdentity" in cookies_js
+        assert "expected_email" in archive.read("api.js").decode()
         messages = json.loads(archive.read("_locales/zh_CN/messages.json"))
         assert "createAccountBtn" in messages
         assert "confirmCreateAnotherAccount" in messages

@@ -47,6 +47,7 @@ class OpenRequest(BaseModel):
     # PSID/PSIDTS remain accepted for backwards compatibility with the plugin.
     cookies: dict[str, str] = Field(default_factory=dict)
     proxy: str = ""
+    auth_user: int = Field(default=0, ge=0, le=100)
     locale: str = "en-US"
     timezone_id: str = "UTC"
     headless: bool = True
@@ -108,6 +109,7 @@ class AccountBrowser:
     account_id: str
     profile_dir: Path
     proxy: str = ""
+    auth_user: int = 0
     fingerprint: dict[str, Any] = field(default_factory=dict)
     context: BrowserContext | None = field(default=None, repr=False)
     page: Page | None = field(default=None, repr=False)
@@ -125,6 +127,7 @@ class AccountBrowser:
             "account_id": self.account_id,
             "profile_dir": str(self.profile_dir),
             "proxy": self.proxy,
+            "auth_user": self.auth_user,
             "state": self.state,
             "page_url": self.page.url if self.page else "",
             "captures": len(self.captures),
@@ -234,6 +237,7 @@ class BrowserWorker:
                     account_id=key,
                     profile_dir=profile,
                     proxy=(options.proxy.strip() if options else ""),
+                    auth_user=(options.auth_user if options else 0),
                     fingerprint=self._load_fingerprint(profile),
                     last_activity=time.monotonic(),
                 )
@@ -259,7 +263,8 @@ class BrowserWorker:
                         account.loaded_psid = options.psid.strip()
                         account.loaded_psidts = options.psidts.strip()
                     if account.page is not None:
-                        await account.page.goto(GEMINI_URL, wait_until="domcontentloaded", timeout=90000)
+                        await account.page.goto(self._gemini_url(options.auth_user),
+                                                wait_until="domcontentloaded", timeout=90000)
             elif options and (options.psid.strip() != account.loaded_psid
                               or options.psidts.strip() != account.loaded_psidts):
                 # Cookie rotation is a normal part of account keepalive. Update
@@ -271,8 +276,23 @@ class BrowserWorker:
                 account.loaded_psid = options.psid.strip()
                 account.loaded_psidts = options.psidts.strip()
                 if account.page is not None:
-                    await account.page.goto(GEMINI_URL, wait_until="domcontentloaded", timeout=90000)
+                    await account.page.goto(self._gemini_url(options.auth_user),
+                                            wait_until="domcontentloaded", timeout=90000)
+                account.auth_user = options.auth_user
+            elif options and options.auth_user != account.auth_user:
+                account.auth_user = options.auth_user
+                if account.page is not None:
+                    await account.page.goto(self._gemini_url(options.auth_user),
+                                            wait_until="domcontentloaded", timeout=90000)
         return account
+
+    @staticmethod
+    def _gemini_url(auth_user: int = 0) -> str:
+        index = max(0, min(100, int(auth_user or 0)))
+        if index:
+            parts = urlsplit(GEMINI_URL)
+            return f"{parts.scheme}://{parts.netloc}/u/{index}{parts.path or '/app'}"
+        return GEMINI_URL
 
     async def _open_context(self, account: AccountBrowser, options: OpenRequest) -> None:
         if self._pw is None:

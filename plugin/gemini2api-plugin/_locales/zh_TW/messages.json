@@ -796,5 +796,17 @@
   },
   "errEmailNotDetected": {
     "message": "未能偵測到 Gemini 網頁版登入郵箱；未綁定合成帳號 ID。請確認目前已登入 Gemini 網頁版後重試。"
+  },
+  "errMultipleGeminiTabs": {
+    "message": "發現多個 Gemini 分頁，請先在目標 Gemini 分頁點擊外掛再匯入"
+  },
+  "errGeminiCookieStore": {
+    "message": "瀏覽器未提供目標分頁的 Cookie 儲存區，未讀取或匯入 Cookie"
+  },
+  "errGeminiIdentity": {
+    "message": "無法確認目前 Gemini 網頁端登入郵箱，未匯入 Cookie"
+  },
+  "errAccountIdentityMismatch": {
+    "message": "網頁端目前帳號與伺服器 Cookie 登入身分不一致，已取消匯入"
   }
 }

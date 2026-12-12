@@ -21,6 +21,8 @@
     }
     if (data.type === "gemini2api:import-now") {
       const message = { type: "create-account" };
+      if (Number.isInteger(data.tabId)) message.tabId = data.tabId;
+      if (Number.isInteger(data.windowId)) message.windowId = data.windowId;
       if (typeof data.proxy === "string" && data.proxy.trim()) message.proxy = data.proxy.trim();
       chrome.runtime.sendMessage(message).then(
         (result) => post("gemini2api:import-result", { result }),

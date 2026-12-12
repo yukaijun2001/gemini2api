@@ -2578,6 +2578,7 @@ class GeminiWebClient:
     _language = "en"
     # 多账号 Google 登录：Gemini 的 /u/N 与 X-Goog-AuthUser。0 = 默认账号。
     _auth_user = 0
+    _strict_auth_user = False
     # 账号标签是邮箱时，用它做“当前登录的是不是这个号”的判据（见 _obtain_session_token）。
     _expected_email = ""
     # 首页 cfb2h 构建标签；模型目录扩展头第 17 槽要用它。
@@ -2610,6 +2611,7 @@ class GeminiWebClient:
         self._server_token = ""
         self._language = "en"
         self._auth_user = 0
+        self._strict_auth_user = False
         self._expected_email = ""
         self._build_label = ""
         self._fsid = ""
@@ -2837,7 +2839,9 @@ class GeminiWebClient:
             # 就地重试一次几乎是免费的，且正好能救回"缓存里的会话 Cookie 脏了 / PSIDTS 刚过期"
             # 这类最常见的启动失败。
             logger.warning("Token not found, rotating cookies")
-            if await self._rotate_cookies():
+            if not (getattr(self, "_strict_auth_user", False)
+                    and self._last_reload_error == "Gemini page identity did not match the selected account") \
+                    and await self._rotate_cookies():
                 await self._obtain_session_token()
 
         if self._session_token:
@@ -3253,7 +3257,7 @@ class GeminiWebClient:
             # 账号标签是邮箱、但默认账号（authuser=0）不是这个邮箱时，试 /u/1../u/3：
             # 多账号 Google 登录下 Ultra 往往在第二个账号上，而 cookie 是同一份。
             expected = self._expected_email.strip()
-            if expected and "@" in expected and (
+            if not getattr(self, "_strict_auth_user", False) and expected and "@" in expected and (
                     not self._email or self._email.casefold() != expected.casefold()):
                 for index in (1, 2, 3):
                     self._auth_user = index
@@ -3268,6 +3272,7 @@ class GeminiWebClient:
                     email = _extract_email(candidate.text)
                     if (email.casefold() == expected.casefold()
                             and re.search(r'"SNlM0e":"([^"]+)"', candidate.text)):
+                        self._email = email
                         logger.info(
                             "Account label %s matches Gemini authuser %s; switching to /u/%s",
                             expected, index, index,
@@ -3276,6 +3281,19 @@ class GeminiWebClient:
                         break
                 else:
                     self._auth_user = 0
+
+            if (getattr(self, "_strict_auth_user", False) and expected and "@" in expected
+                    and self._email.casefold() != expected.casefold()):
+                # Never accept a valid token belonging to another signed-in
+                # Google account. This is especially important for imports:
+                # one cookie jar can expose several /u/N identities.
+                self._session_token = ""
+                if getattr(self, "_strict_auth_user", False):
+                    self._email = ""
+                    self._auth_user = 0
+                self._last_reload_error = "Gemini page identity did not match the selected account"
+                logger.warning("Gemini account identity did not match the selected account")
+                return
 
             if resp.status_code != 200:
                 msg = f"Gemini returned HTTP {resp.status_code}"
@@ -5391,7 +5409,8 @@ class GeminiWebClient:
         jar_backup：这次换上的是整套 Cookie（插件 1.4.0 / 面板粘贴的整段 Cookie）时，换之前的整罐
         副本。只把 PSID / PSIDTS 写回去不够：罐里已经是另一套 OSID / SID / HSID …，必须整罐还原。
         """
-        psid, psidts, session_token, was_healthy, auth_expired, rotation_rejected_for, auth_error = prev
+        (psid, psidts, session_token, was_healthy, auth_expired, rotation_rejected_for,
+         auth_error, email, auth_user, expected_email, strict_auth_user) = prev
         if not was_healthy and not cookies_changed:
             return
         self._psid = psid
@@ -5401,6 +5420,10 @@ class GeminiWebClient:
         self._auth_expired = auth_expired
         self._auth_error = auth_error
         self._rotation_rejected_for = rotation_rejected_for
+        self._email = email
+        self._auth_user = auth_user
+        self._expected_email = expected_email
+        self._strict_auth_user = strict_auth_user
         if self._cookie_jar is not None:
             if jar_backup is not None:
                 self._cookie_jar.restore(jar_backup)
@@ -5496,7 +5519,8 @@ class GeminiWebClient:
         # /reload-cookies 拿同一份 cookie 挨个试）就把一个本来健康的 client 永久拉黑。
         prev_state = (
             self._psid, self._psidts, self._session_token, self._healthy, self._auth_expired,
-            self._rotation_rejected_for, self._auth_error,
+            self._rotation_rejected_for, self._auth_error, self._email, self._auth_user,
+            self._expected_email, self._strict_auth_user,
         )
 
         if psid:
@@ -5532,6 +5556,14 @@ class GeminiWebClient:
                     self._cookie_jar.set("__Secure-1PSIDTS", self._psidts)
 
             await self._obtain_session_token()
+            if (not self._session_token and getattr(self, "_strict_auth_user", False)
+                    and self._last_reload_error == "Gemini page identity did not match the selected account"):
+                self._restore_session_state(prev_state, cookies_changed=cookies_changed, jar_backup=jar_backup)
+                return {
+                    "success": False,
+                    "identity_mismatch": True,
+                    "error": "Gemini page identity did not match the selected account",
+                }
             if self._session_token:
                 if self._psid != prev_state[0]:
                     self._reset_model_catalog()
@@ -5545,6 +5577,11 @@ class GeminiWebClient:
                 return {"success": True}
 
             first_error = self._last_reload_error or "SNlM0e token not found"
+
+            if (getattr(self, "_strict_auth_user", False)
+                    and first_error == "Gemini page identity did not match the selected account"):
+                self._restore_session_state(prev_state, cookies_changed=cookies_changed, jar_backup=jar_backup)
+                return {"success": False, "identity_mismatch": True, "error": first_error}
 
             rotated = await self._rotate_cookies()
             if rotated:

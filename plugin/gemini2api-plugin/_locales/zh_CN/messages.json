@@ -796,5 +796,17 @@
   },
   "emailNotDetected": {
     "message": "邮箱待探测"
+  },
+  "errMultipleGeminiTabs": {
+    "message": "发现多个 Gemini 标签页，请先在目标 Gemini 标签页点击插件再导入"
+  },
+  "errGeminiCookieStore": {
+    "message": "浏览器未提供目标标签页的 Cookie 存储区，未读取或导入 Cookie"
+  },
+  "errGeminiIdentity": {
+    "message": "无法确认当前 Gemini 网页端登录邮箱，未导入 Cookie"
+  },
+  "errAccountIdentityMismatch": {
+    "message": "网页端当前账号与服务端 Cookie 登录身份不一致，已取消导入"
   }
 }

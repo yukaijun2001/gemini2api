@@ -1,6 +1,8 @@
 // popup.js —— 状态面板：展示账号状态、本地 Cookie、动作日志，手动触发检查/刷新
 import { getConfig, fetchStatus } from "./api.js";
-import { readGeminiSession, isSameAccount, maskCookie, hasGeminiOsid, toCookieHeader } from "./cookies.js";
+import {
+  readGeminiSession, readGeminiPageIdentity, isSameAccount, maskCookie, hasGeminiOsid, toCookieHeader,
+} from "./cookies.js";
 import { t, localizePage, accountStatusText, escapeHtml } from "./i18n.js";
 import { displayStatus, isSyncTriggerCookie } from "./sync.js";
 
@@ -91,7 +93,22 @@ async function renderCookie() {
   $("cookieCopyMsg").textContent = "";
   match.textContent = "";
 
-  const { psid, psidts, cookies } = await readGeminiSession();
+  let session;
+  try {
+    session = await readGeminiSession();
+  } catch {
+    if (renderId !== cookieRenderId) return;
+    match.className = "ck-match ck-warn";
+    match.textContent = t("notLoggedInGemini");
+    return;
+  }
+  let pageEmail = "";
+  try {
+    pageEmail = await readGeminiPageIdentity(session.context);
+  } catch {
+    pageEmail = "";
+  }
+  const { psid, psidts, cookies } = session;
   if (renderId !== cookieRenderId) return; // 切换显示模式及 Cookie 变化都可能触发并发读取
   const empty = t("cookieEmpty");
   const fmt = (v) => v ? escapeHtml(showFullCookie ? v : maskCookie(v, empty)) : null;
@@ -118,6 +135,11 @@ async function renderCookie() {
   if (!psid) {
     setMatch("miss", t("notLoggedInGemini"));
     return;
+  }
+  if (pageEmail) {
+    setMatch("ok", pageEmail);
+  } else {
+    setMatch("warn", t("errGeminiIdentity"));
   }
   const cfg = await getConfig();
   if (renderId !== cookieRenderId || !cfg.baseUrl) return;
@@ -226,7 +248,7 @@ $("createAccount").addEventListener("click", async () => {
   btn.textContent = t("processing");
   btn.disabled = true;
   try {
-    const result = await chrome.runtime.sendMessage({ type: "create-account" });
+    const result = await chrome.runtime.sendMessage({ type: "create-account", tabId: null });
     if (!result?.ok) {
       msg.className = "action-msg ck-miss";
       msg.textContent = t("forceRefreshFailed", result?.error || t("statusUnknown"));

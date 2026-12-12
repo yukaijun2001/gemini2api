@@ -796,5 +796,17 @@
   },
   "emailNotDetected": {
     "message": "Email not detected"
+  },
+  "errMultipleGeminiTabs": {
+    "message": "Multiple Gemini tabs found. Open the plugin from the Gemini tab you want to import."
+  },
+  "errGeminiCookieStore": {
+    "message": "The browser did not expose this tab’s cookie store. No cookies were read or imported."
+  },
+  "errGeminiIdentity": {
+    "message": "Could not verify the signed-in Gemini email. No cookies were imported."
+  },
+  "errAccountIdentityMismatch": {
+    "message": "The selected Gemini tab identity does not match the cookie session; import was cancelled."
   }
 }

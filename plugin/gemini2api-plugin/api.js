@@ -74,9 +74,11 @@ async function fetchStatus(cfg) {
   }
 }
 
-function cookiePayload(psid, psidts, cookies) {
+function cookiePayload(psid, psidts, cookies, authUser = null, expectedEmail = "") {
   const payload = { psid, psidts: psidts || "" };
   if (Array.isArray(cookies) && cookies.length) payload.cookies = cookies;
+  if (Number.isInteger(authUser) && authUser >= 0 && authUser <= 100) payload.auth_user = authUser;
+  if (typeof expectedEmail === "string" && expectedEmail.includes("@")) payload.expected_email = expectedEmail;
   return payload;
 }
 
@@ -86,10 +88,10 @@ function cookiePayload(psid, psidts, cookies) {
  * 非空就在 { psid, psidts } 之外带上 cookies（gemini2api ≥ 1.6.53 用它整套换上，含 gemini.google.com
  * 的 OSID；旧中转站按 pydantic 默认忽略未知字段，无需版本协商）；为空 / null 时照 1.3.0 只发 psid/psidts。
  */
-async function submitCookies(cfg, accountId, psid, psidts, cookies = null) {
+async function submitCookies(cfg, accountId, psid, psidts, cookies = null, authUser = null, expectedEmail = "") {
   const base = normalizeBase(cfg.baseUrl);
   if (!base) return { ok: false, error: t("errNoBaseUrl") };
-  const body = JSON.stringify(cookiePayload(psid, psidts, cookies));
+  const body = JSON.stringify(cookiePayload(psid, psidts, cookies, authUser, expectedEmail));
 
   if (accountId) {
     try {
@@ -103,6 +105,7 @@ async function submitCookies(cfg, accountId, psid, psidts, cookies = null) {
       if (resp.status === 404) {
         return { ok: false, error: t("errAccountNotFound", accountId) };
       }
+      if (resp.status === 409) return { ok: false, error: t("errAccountIdentityMismatch") };
       // 服务端的校验错误可能回显请求体；不要把原文带到界面或日志。
       return { ok: false, error: t("errPutFail", String(resp.status)) };
     } catch (e) {
@@ -154,10 +157,11 @@ async function checkAccount(cfg, accountId) {
  * 用户确认后，调用中转站的新增账号接口。绑定必须使用服务端返回的 ID，
  * 用户在侧栏填写的文本只作可选标签。创建成功不保证账号已激活。
  */
-async function createAccount(cfg, label, psid, psidts, cookies = null, proxy = "") {
+async function createAccount(cfg, label, psid, psidts, cookies = null, proxy = "", authUser = null,
+                             expectedEmail = "") {
   const base = normalizeBase(cfg.baseUrl);
   if (!base) return { ok: false, error: t("errNoBaseUrl") };
-  const payload = cookiePayload(psid, psidts, cookies);
+  const payload = cookiePayload(psid, psidts, cookies, authUser, expectedEmail);
   if (typeof label === "string" && label.trim()) payload.label = label.trim();
   if (typeof proxy === "string" && proxy.trim()) payload.proxy = proxy.trim();
   try {
@@ -167,6 +171,7 @@ async function createAccount(cfg, label, psid, psidts, cookies = null, proxy = "
       body: JSON.stringify(payload),
       redirect: "error",
     });
+    if (resp.status === 409) return { ok: false, error: t("errAccountIdentityMismatch") };
     if (!resp.ok) return { ok: false, error: t("errCreateFail", String(resp.status)) };
     const data = await resp.json().catch(() => null);
     const account = data?.account;

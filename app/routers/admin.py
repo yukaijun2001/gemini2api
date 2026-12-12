@@ -11,12 +11,13 @@ from typing import Any, Optional
 
 from fastapi import APIRouter, Request
 from fastapi.responses import JSONResponse, Response
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 from app.config import APP_VERSION, mask_secret
 from app.core import keepalive_modes
 from app.core.account_pool import (
     AccountEmailError,
+    AccountIdentityMismatchError,
     DuplicateAccountError,
     InvalidLabelError,
     account_pool,
@@ -226,6 +227,8 @@ class AddAccountRequest(BaseModel):
     psid: Optional[str] = None
     psidts: Optional[str] = None
     label: str = ""
+    auth_user: int = Field(default=0, ge=0, le=100)
+    expected_email: Optional[str] = Field(default=None, max_length=254)
     cookies: Optional[list[BrowserCookie]] = None
     cookie_header: Optional[str] = None
     proxy: Optional[str] = None
@@ -406,7 +409,8 @@ async def add_account(req: AddAccountRequest, request: Request):
     extra = {"cookies": full} if full is not None else {}
     try:
         account = await account_pool.add_account(
-            psid=psid, psidts=psidts, label=label, proxy=proxy, **extra,
+            psid=psid, psidts=psidts, label=label, proxy=proxy,
+            auth_user=req.auth_user, expected_email=req.expected_email or "", **extra,
         )
     except DuplicateAccountError as e:
         # 重复导入永远是 409：不新建账号、不动已有 Cookie。带上探测到（或原本就有）的
@@ -421,6 +425,11 @@ async def add_account(req: AddAccountRequest, request: Request):
         return JSONResponse(status_code=409, content={"error": content})
     except AccountEmailError as e:
         return _invalid_request(str(e))
+    except AccountIdentityMismatchError as e:
+        return JSONResponse(
+            status_code=409,
+            content={"error": {"message": str(e), "type": "account_identity_mismatch"}},
+        )
     except Exception as e:
         values = [psid, psidts, req.psid, req.psidts, *(c.value for c in full or ())]
         return JSONResponse(
@@ -565,6 +574,8 @@ async def probe_account_models(account_id: str):
 class UpdateCookiesRequest(BaseModel):
     psid: str
     psidts: str = ""
+    auth_user: Optional[int] = Field(default=None, ge=0, le=100)
+    expected_email: Optional[str] = Field(default=None, max_length=254)
     # 见 ReloadCookiesRequest：整套 Cookie，二选一；带了就整套换上，且 psid / psidts 必须与其中的
     # __Secure-1PSID / __Secure-1PSIDTS 一致（不一致 400）。完整 Cookie 只进该账号的 Cookie 罐文件
     # （data/cookies/<hash>.json），accounts.json 照旧只存 psid / psidts。
@@ -585,10 +596,49 @@ async def update_account_cookies(account_id: str, req: UpdateCookiesRequest, req
         if account.id == account_id:
             if account.client:
                 mode = _push_source(request)
+                old_auth_user = account.auth_user
+                old_auth_user_confirmed = account.auth_user_confirmed
+                old_expected_email = getattr(account.client, "_expected_email", "")
+                old_strict_auth_user = getattr(account.client, "_strict_auth_user", False)
+                if req.auth_user is not None:
+                    account.auth_user = req.auth_user
+                    account.client._auth_user = req.auth_user
+                if req.expected_email:
+                    account.client._expected_email = req.expected_email
+                    account.client._strict_auth_user = True
                 result = await account.client.reload_cookies(
                     psid=req.psid, psidts=req.psidts, keepalive_mode=mode, **extra,
                 )
+                if result.get("identity_mismatch"):
+                    account.auth_user = old_auth_user
+                    account.auth_user_confirmed = old_auth_user_confirmed
+                    account.client._auth_user = old_auth_user
+                    account.client._expected_email = old_expected_email
+                    account.client._strict_auth_user = old_strict_auth_user
+                    return JSONResponse(
+                        status_code=409,
+                        content={"error": {"message": "The selected Gemini tab identity did not match the imported session.",
+                                           "type": "account_identity_mismatch"}},
+                    )
                 if result.get("success"):
+                    if req.expected_email:
+                        actual_email = str(getattr(account.client, "email", "") or "").strip()
+                        if actual_email.casefold() != req.expected_email.casefold():
+                            account.auth_user = old_auth_user
+                            account.auth_user_confirmed = old_auth_user_confirmed
+                            account.client._auth_user = old_auth_user
+                            account.client._expected_email = old_expected_email
+                            account.client._strict_auth_user = old_strict_auth_user
+                            return JSONResponse(
+                                status_code=409,
+                                content={"error": {"message": "The selected Gemini tab identity did not match the imported session.",
+                                                   "type": "account_identity_mismatch"}},
+                            )
+                        account.label = actual_email
+                        account.auth_user_confirmed = True
+                        if req.auth_user is not None:
+                            account.auth_user = req.auth_user
+                        account.client._strict_auth_user = True
                     # 回写 accounts.json：否则面板刚救活的账号在下次重启时又拿着添加账号
                     # 那一刻的旧 cookie 起来（启动时的"配置值"就是 accounts.json 里这一份）。
                     persisted = account_pool.persist_account_cookies(account_id, req.psid, req.psidts)
@@ -599,8 +649,19 @@ async def update_account_cookies(account_id: str, req: UpdateCookiesRequest, req
                     elif persisted:
                         # 旧格式也要让配置快照跟上，否则下次启动会清掉之前换上的整套 Cookie
                         _sync_legacy_writeback(account, req.psid, req.psidts)
+                    if req.auth_user is not None or req.expected_email:
+                        try:
+                            account_pool._save_to_file()
+                        except Exception as e:
+                            logger.warning("Account %s auth-user selection could not be persisted: %s",
+                                           account.id, e)
                     await _after_cookie_reload(account, mode)
                     return {"status": "ok", "message": f"Account {account_id} cookies updated"}
+                account.auth_user = old_auth_user
+                account.auth_user_confirmed = old_auth_user_confirmed
+                account.client._auth_user = old_auth_user
+                account.client._expected_email = old_expected_email
+                account.client._strict_auth_user = old_strict_auth_user
                 return JSONResponse(
                     status_code=503,
                     content={"error": {"message": result.get("error", "Cookie reload failed"), "type": "reload_error"}},

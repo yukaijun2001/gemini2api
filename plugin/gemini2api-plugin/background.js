@@ -12,7 +12,10 @@ import {
   createAccount,
   updateAccountProxy,
 } from "./api.js";
-import { readGeminiCookies, readGeminiSession, isSameAccount, hasGeminiOsid } from "./cookies.js";
+import {
+  readGeminiCookies, readGeminiSession, isSameAccount, hasGeminiOsid,
+  resolveGeminiContext, readGeminiPageIdentity, GEMINI_CONTEXT_ERRORS,
+} from "./cookies.js";
 import { t, formatLogTime, accountStatusText } from "./i18n.js";
 import {
   needsRefresh,
@@ -129,20 +132,33 @@ function waitTabComplete(tabId, timeoutMs = 60000) {
   });
 }
 
-async function refreshGeminiTab() {
-  const tabs = await chrome.tabs.query({ url: "*://gemini.google.com/*" });
-  if (!tabs.length) {
-    return { ok: false, error: t("errNoGeminiTab") };
-  }
-  const tab = tabs[0];
-  await chrome.tabs.reload(tab.id, { bypassCache: false });
+async function refreshGeminiTab(context = null) {
+  let resolved;
   try {
-    await waitTabComplete(tab.id);
+    resolved = context?.storeId ? context : await resolveGeminiContext(context || {});
+  } catch (e) {
+    return { ok: false, error: geminiContextError(e) };
+  }
+  await chrome.tabs.reload(resolved.tabId, { bypassCache: false });
+  try {
+    await waitTabComplete(resolved.tabId);
   } catch {
     await log(t("logTabSlow"), "warn");
   }
   await new Promise((r) => setTimeout(r, 5000));
-  return { ok: true, tabId: tab.id };
+  try {
+    resolved = await resolveGeminiContext({ tabId: resolved.tabId, windowId: resolved.windowId });
+  } catch (e) {
+    return { ok: false, error: geminiContextError(e) };
+  }
+  return { ok: true, tabId: resolved.tabId, context: resolved };
+}
+
+function geminiContextError(error) {
+  if (error?.message === GEMINI_CONTEXT_ERRORS.AMBIGUOUS) return t("errMultipleGeminiTabs");
+  if (error?.message === GEMINI_CONTEXT_ERRORS.NO_STORE) return t("errGeminiCookieStore");
+  if (error?.message === GEMINI_CONTEXT_ERRORS.NO_IDENTITY) return t("errGeminiIdentity");
+  return t("errNoGeminiTab");
 }
 
 /**
@@ -155,9 +171,11 @@ function cookieSetText(cookies) {
   return t(osid ? "syncSetOsid" : "syncSetNoOsid", String(cookies.length));
 }
 
-async function submitAccountCookies(cfg, accountId, localPsid, localPsidts, localCookies) {
+async function submitAccountCookies(cfg, accountId, localPsid, localPsidts, localCookies,
+                                   authUser = null, expectedEmail = "") {
   const now = Date.now();
-  const sub = await submitCookies(cfg, accountId, localPsid, localPsidts, localCookies);
+  const sub = await submitCookies(cfg, accountId, localPsid, localPsidts, localCookies,
+    authUser, expectedEmail);
   // 救火、强制刷新都记进同步状态，兜底补推遇到相同指纹便不重复推送。
   await recordPush(accountId, now, sub.ok ? await cookieFingerprint(localPsid, localPsidts, localCookies) : null);
   if (!sub.ok) {
@@ -181,7 +199,8 @@ async function logCheckedStatus(accountId, status) {
   }
 }
 
-async function handleExpiredAccount(cfg, account, localPsid, localPsidts, localCookies = null) {
+async function handleExpiredAccount(cfg, account, localPsid, localPsidts, localCookies = null,
+                                    authUser = null, expectedEmail = "") {
   const accountId = account.id;
   if (await inCooldown(accountId, cfg.cooldownSeconds)) {
     await log(t("logAccountCooldown", accountId), "info");
@@ -190,7 +209,8 @@ async function handleExpiredAccount(cfg, account, localPsid, localPsidts, localC
   // 中转站仍报 active 但 is_healthy=false 的账号，日志写「会话失效」而不是「已过期」。
   const sessionInvalid = displayStatus(account) === "session_invalid";
   await log(t(sessionInvalid ? "logAccountSessionInvalidSubmit" : "logAccountExpiredSubmit", accountId), "warn");
-  await submitAccountCookies(cfg, accountId, localPsid, localPsidts, localCookies);
+  await submitAccountCookies(cfg, accountId, localPsid, localPsidts,
+    localCookies, authUser, expectedEmail);
 }
 
 function syncSkipMessage(pick, psid) {
@@ -218,7 +238,16 @@ function syncSkipMessage(pick, psid) {
  * 调用方须持有 exclusive 锁。失败只记日志、不抛，下一轮照常。
  */
 async function syncFromStatus(cfg, accounts, trigger) {
-  const { psid, psidts, cookies } = await readGeminiSession();
+  let session;
+  let expectedEmail;
+  try {
+    session = await readGeminiSession();
+    expectedEmail = await readGeminiPageIdentity(session.context);
+  } catch (e) {
+    await logNotice(geminiContextError(e), "warn");
+    return;
+  }
+  const { psid, psidts, cookies, authUser } = session;
   if (!psid || !psidts) {
     await logNotice(t("logSyncNoLocalCookie"), "info");
     return;
@@ -241,7 +270,7 @@ async function syncFromStatus(cfg, accounts, trigger) {
     return;
   }
 
-  const sub = await submitCookies(cfg, accountId, psid, psidts, cookies);
+  const sub = await submitCookies(cfg, accountId, psid, psidts, cookies, authUser, expectedEmail);
   await recordPush(accountId, now, sub.ok ? hash : null);
   if (sub.ok) {
     await clearNotice();
@@ -304,7 +333,16 @@ async function rescueAccounts(cfg, rescue) {
   //   所以本地 PSID 与要救的账号都对不上（例如那是别的浏览器负责的账号）就不刷新；
   //   读不到本地 PSID 时照旧刷新一次再读（下面会记「刷新后仍读不到」）。
   // - 冷却期内的账号本来就不会提交，全都在冷却就不刷新（部分在冷却时，由 handleExpiredAccount 逐个记）。
-  const { psid: currentPsid } = await readGeminiCookies();
+  let context;
+  let currentPsid;
+  try {
+    const current = await readGeminiCookies();
+    currentPsid = current.psid;
+    context = current.context;
+  } catch (e) {
+    await log(geminiContextError(e), "warn");
+    return;
+  }
   let due = rescue;
   if (!cfg.accountId && currentPsid) {
     due = rescue.filter((a) => isSameAccount(currentPsid, a.psid));
@@ -322,10 +360,25 @@ async function rescueAccounts(cfg, rescue) {
     return;
   }
 
-  const r = await refreshGeminiTab();
+  const r = await refreshGeminiTab(context);
   if (!r.ok) { await log(r.error, "error"); return; }
 
-  const { psid: localPsid, psidts: localPsidts, cookies: localCookies } = await readGeminiSession();
+  let refreshedSession;
+  try {
+    refreshedSession = await readGeminiSession(r.context);
+  } catch (e) {
+    await log(geminiContextError(e), "error");
+    return;
+  }
+  const { psid: localPsid, psidts: localPsidts, cookies: localCookies } = refreshedSession;
+  const localAuthUser = refreshedSession.authUser;
+  let expectedEmail = "";
+  try {
+    expectedEmail = await readGeminiPageIdentity(r.context);
+  } catch (e) {
+    await log(geminiContextError(e), "error");
+    return;
+  }
   if (!localPsid) {
     await log(t("logNoPsidAfterRefresh"), "error");
     return;
@@ -351,7 +404,8 @@ async function rescueAccounts(cfg, rescue) {
   }
 
   for (const acc of targets) {
-    await handleExpiredAccount(cfg, acc, localPsid, localPsidts, localCookies);
+    await handleExpiredAccount(cfg, acc, localPsid, localPsidts, localCookies,
+      localAuthUser, expectedEmail);
   }
 }
 
@@ -414,19 +468,36 @@ async function failForceRefresh(error) {
 }
 
 /** Add a new account even when the relay already has other accounts. */
-async function importFromPanel(proxy = "") {
+async function importFromPanel(proxy = "", sourceTab = null) {
   const cfg = await getConfig();
   const st = await fetchStatus(cfg);
   if (!st.ok) return failForceRefresh(st.error);
-  const { psid, psidts, cookies } = await readGeminiSession();
+  let context;
+  try {
+    context = await resolveGeminiContext({
+      tabId: sourceTab?.id,
+      windowId: sourceTab?.windowId,
+    });
+  } catch (e) {
+    return failForceRefresh(geminiContextError(e));
+  }
+  let expectedEmail;
+  try {
+    expectedEmail = await readGeminiPageIdentity(context);
+  } catch (e) {
+    return failForceRefresh(geminiContextError(e));
+  }
+  const { psid, psidts, cookies, authUser } = await readGeminiSession(context);
   if (!psid) return failForceRefresh(t("logNoLocalPsid"));
   if (!await sameRelayBinding(cfg)) return failForceRefresh(t("errForceConfigChanged"));
 
   // 同一份谷歌登录已经导入过：更新 Cookie，而不是再 POST 一次（服务端会回 409）。
   const existing = st.accounts.find((a) => isSameAccount(psid, a.psid));
   if (existing) {
-    const submitted = await submitAccountCookies(cfg, existing.id, psid, psidts, cookies);
+    const submitted = await submitAccountCookies(cfg, existing.id, psid, psidts,
+      cookies, authUser, expectedEmail);
     if (!submitted.ok) return submitted;
+    await chrome.storage.local.set({ accountId: existing.id });
     if (proxy) {
       const applied = await updateAccountProxy(cfg, existing.id, proxy);
       if (!applied.ok) return { ok: false, accountId: existing.id, error: applied.error };
@@ -449,7 +520,7 @@ async function importFromPanel(proxy = "") {
   }
 
   const at = Date.now();
-  const created = await createAccount(cfg, "", psid, psidts, cookies, proxy);
+  const created = await createAccount(cfg, "", psid, psidts, cookies, proxy, authUser, expectedEmail);
   if (!created.ok) {
     await log(t("logCreateAccountFail", created.error), "error");
     return created;
@@ -500,7 +571,13 @@ async function forceRefresh(createIfEmpty) {
     if (latest.accounts.length) return failForceRefresh(t("errCreateRelayNotEmpty"));
   }
 
-  const { psid, psidts, cookies } = await readGeminiSession();
+  const { psid, psidts, cookies, authUser } = await readGeminiSession(tab.context);
+  let expectedEmail = "";
+  try {
+    expectedEmail = await readGeminiPageIdentity(tab.context);
+  } catch (e) {
+    return failForceRefresh(geminiContextError(e));
+  }
   if (!psid) return failForceRefresh(t("logNoLocalPsid"));
   if (!await sameRelayBinding(cfg)) return failForceRefresh(t("errForceConfigChanged"));
 
@@ -509,7 +586,8 @@ async function forceRefresh(createIfEmpty) {
     // 标签必须是邮箱：cfg.accountId 若本身是邮箱（老版本把邮箱当绑定值）就沿用；
     // 是 account-N 之类的服务端 ID 时传空，交给服务端用探测到的邮箱填。
     const label = /@/.test(String(cfg.accountId || "")) ? cfg.accountId : "";
-    const created = await createAccount(cfg, label, psid, psidts, cookies);
+    const created = await createAccount(cfg, label, psid, psidts,
+      cookies, "", authUser, expectedEmail);
     if (!created.ok) {
       await log(t("logCreateAccountFail", created.error), "error");
       return created;
@@ -537,7 +615,8 @@ async function forceRefresh(createIfEmpty) {
 
   // 显式提交不受定时救火的冷却期限制，也不把正常账号写成「已过期」。
   await log(t("logForceRefreshSubmit", account.id), "info");
-  const submitted = await submitAccountCookies(cfg, account.id, psid, psidts, cookies);
+  const submitted = await submitAccountCookies(cfg, account.id, psid, psidts,
+    cookies, authUser, expectedEmail);
   if (!submitted.ok) return submitted;
   return { ok: true, accountId: account.id, created: false, status: submitted.status };
 }
@@ -638,7 +717,10 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   }
   if (msg && msg.type === "create-account") {
     const proxy = typeof msg.proxy === "string" ? msg.proxy.trim() : "";
-    exclusive(() => importFromPanel(proxy)).then(
+    const sourceTab = Number.isInteger(msg.tabId)
+      ? { id: msg.tabId, windowId: msg.windowId }
+      : (sender?.tab || null);
+    exclusive(() => importFromPanel(proxy, sourceTab)).then(
       sendResponse,
       async () => sendResponse(await failForceRefresh(t("errForceUnexpected"))),
     );
