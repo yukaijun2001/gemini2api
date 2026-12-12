@@ -197,3 +197,34 @@ def test_http_400_is_not_downgraded_to_the_old_channel(monkeypatch):
     with pytest.raises(gc.HTTPStatusError) as info:
         asyncio.run(run())
     assert info.value.status_code == 400
+
+
+def test_elicitations_chips_are_stripped_from_stream_and_final(monkeypatch):
+    """网页端追问建议块只给 UI 用，API 输出里不能出现这些标签。"""
+    client = _client(monkeypatch)
+    body = (
+        "晚风轻叩微凉的窗。\n\n"
+        '<ElicitationsGroup message="想换风格：">\n'
+        '  <Elicitation label="改成七言绝句" query="改写成七言绝句"/>\n'
+        "</ElicitationsGroup>"
+    )
+
+    async def events(_request):
+        # 模拟标签被拆成两帧到达：第一帧只到一半，不能流出去
+        yield ps.ProcessSessionEvent(kind="candidate", text=body[:12] + "<ElicitationsGr")
+        yield ps.ProcessSessionEvent(kind="candidate", text=body)
+        yield ps.ProcessSessionEvent(kind="token", token="AwAAAA")
+
+    monkeypatch.setattr(client, "_process_session_events", events)
+
+    async def run():
+        return [e async for e in client._process_session_stream(
+            "写诗", "gemini-3-pro", None, False, ""
+        )]
+
+    out = asyncio.run(run())
+    streamed = "".join(e["text"] for e in out if e["type"] == "delta")
+    assert "<Elicitation" not in streamed
+    assert out[-1]["type"] == "final"
+    assert "<Elicitation" not in out[-1]["text"]
+    assert out[-1]["text"].startswith("晚风轻叩微凉的窗。")

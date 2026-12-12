@@ -22,6 +22,10 @@
   换号 → 兜底，不再把空答案当成功。
 - 🧾 失败套话补上网页端「请求出错」横幅原文
   `I encountered an error doing what you asked. Could you try again?`。
+- 🧹 **追问建议 chips 不再混进正文**：网页端会在回答末尾塞
+  `<ElicitationsGroup><Elicitation .../></ElicitationsGroup>`（「想换风格：」下面那排按钮），
+  过去 API 输出原样带着这段标签。现在流式与会话收尾共用同一套剥离逻辑，流式还会把拆帧到达的
+  半截标签扣住；删块后残留的空行也一并去掉。
 
 ### Changed
 

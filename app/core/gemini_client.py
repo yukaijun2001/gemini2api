@@ -2013,6 +2013,29 @@ def _strip_cite_marks(text: str) -> str:
     return _CITE_MARK_RE.sub("", text) if "[cite" in text else text
 
 
+# 网页端「追问建议」chips：正文末尾会带一段只给 UI 渲染的 XML
+#   <ElicitationsGroup message="…"><Elicitation label="…" query="…"/></ElicitationsGroup>
+# 网页里它渲染成按钮，API 客户端拿到的却是一整段标签噪音（2026-12-12 真机样本：
+# 「帮我写一首四行诗」的回答后面跟了三条建议）。只认这两个精确标签，正文其它 XML 不动。
+_ELICITATIONS_GROUP_RE = re.compile(r"<ElicitationsGroup\b.*?</ElicitationsGroup>", re.DOTALL)
+_ELICITATION_TAG_RE = re.compile(r"<Elicitation\b[^>]*?/?>")
+_ELICITATION_MARKERS = ("<ElicitationsGroup", "<Elicitation")
+
+
+def _strip_elicitations(text: str) -> str:
+    """删掉 Elicitations 追问建议块；流式时把还没补全的标签从起点扣住。"""
+    if "<Elicitation" not in text:
+        return text
+    cleaned = _ELICITATIONS_GROUP_RE.sub("", text)
+    cleaned = _ELICITATION_TAG_RE.sub("", cleaned)
+    cut = _hold_from_marker(cleaned, _ELICITATION_MARKERS)
+    cleaned = cleaned[:cut]
+    if cleaned != text:
+        # 追问建议块前面通常留了两个换行；删掉块之后别把尾巴的空行带给客户端。
+        cleaned = cleaned.rstrip()
+    return cleaned
+
+
 def _cite_hold(cleaned: str) -> int:
     """流式：最后一个 `[` 起的尾巴还可能长成引用标记（`[c`、`[cite_sta`、`[cite: 1, `…）就从那里扣住。"""
     i = cleaned.rfind("[")
@@ -2048,6 +2071,7 @@ def _clean_control_markers(text: str) -> tuple[str, str]:
         text = _CODE_EVENT_MARK_RE.sub("", text)
     if "card_content/" in text:
         text = _CARD_CONTENT_RE.sub("", text)
+    text = _strip_elicitations(text)
     return text, "\n\n".join(thoughts)
 
 
@@ -2142,6 +2166,8 @@ def _stable_placeholder_prefix(text: str) -> str:
     # 否则它后面的正文会被下面的 host 前缀 hold 白白压到 final 才发。
     if "card_content/" in cleaned:
         cleaned = _CARD_CONTENT_RE.sub("", cleaned)
+    # 追问建议 chips（与 _clean_control_markers 同口径）
+    cleaned = _strip_elicitations(cleaned)
     # 引用标记（与 _clean_control_markers 同口径，同样排在最后）
     cleaned = _strip_cite_marks(cleaned)
     # 1) 占位 URL：尾部刚到一半的（含只到 `h`/`ht`/`htt` 的协议头）与已完整但数字还没
@@ -4372,20 +4398,24 @@ class GeminiWebClient:
                                 yield {"type": "thoughts", "text": delta}
                         if event.text:
                             last_text = event.text
+                            # 与旧 StreamGenerate 真流式同一套「可安全 emit 的前缀」：
+                            # 占位链接 / ctrl 标记 / 引用标记 / 追问建议 chips 都先扣住，
+                            # 保证流出去的内容始终是 final 正文的真前缀。
+                            visible = _stable_placeholder_prefix(last_text)
                             if not decided:
                                 if _could_be_failure_reply(last_text):
                                     held = last_text
                                 else:
                                     decided = True
-                                    delta = self._stream_delta(emitted_text, last_text)
+                                    delta = self._stream_delta(emitted_text, visible)
                                     if delta:
-                                        emitted_text = last_text
+                                        emitted_text = visible
                                         emitted_any = True
                                         yield {"type": "delta", "text": delta}
                             else:
-                                delta = self._stream_delta(emitted_text, last_text)
+                                delta = self._stream_delta(emitted_text, visible)
                                 if delta:
-                                    emitted_text = last_text
+                                    emitted_text = visible
                                     emitted_any = True
                                     yield {"type": "delta", "text": delta}
                         if event.images:
@@ -4396,7 +4426,7 @@ class GeminiWebClient:
                     raise failure_reply_error(kind, last_text)
                 if not decided:
                     # 扣住期间收到的正文：收尾时确认不是套话后补发。
-                    delta = self._stream_delta(emitted_text, held)
+                    delta = self._stream_delta(emitted_text, _stable_placeholder_prefix(held))
                     if delta:
                         emitted_text = held
                         emitted_any = True
