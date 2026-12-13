@@ -351,8 +351,12 @@ class BrowserWorker:
         # cookies halfway through another request.
         async with account.lock:
             if options:
-                account.expected_email = options.expected_email.strip().casefold()
-                account.identity_verified = False
+                expected = options.expected_email.strip().casefold()
+                if expected != account.expected_email:
+                    account.expected_email = expected
+                    account.identity_verified = False
+            cookies = self._cookies(options) if options else []
+            fingerprint = self._cookie_fingerprint(cookies) if options else ""
             if options and options.proxy.strip() != account.proxy:
                 # A proxy change requires a fresh context; profile data remains.
                 account.proxy = options.proxy.strip()
@@ -363,7 +367,6 @@ class BrowserWorker:
                 # Cookies are applied after opening the persistent context so
                 # that a newly imported account can immediately authenticate.
                 if options:
-                    cookies = self._cookies(options)
                     if cookies:
                         # Never clear the persistent profile first: doing so
                         # throws away a healthy signed-in session and leaves
@@ -371,26 +374,23 @@ class BrowserWorker:
                         await account.context.add_cookies(cookies)
                         account.loaded_psid = options.psid.strip()
                         account.loaded_psidts = options.psidts.strip()
-                        account.loaded_cookie_fingerprint = self._cookie_fingerprint(cookies)
+                        account.loaded_cookie_fingerprint = fingerprint
                     if account.page is not None:
                         await account.page.goto(self._gemini_url(options.auth_user),
                                                 wait_until="domcontentloaded", timeout=60000)
                 account.auth_user = options.auth_user if options else 0
             elif options and (options.psid.strip() != account.loaded_psid
                               or options.psidts.strip() != account.loaded_psidts
-                              or self._cookie_fingerprint(self._cookies(options)) != account.loaded_cookie_fingerprint):
+                              or fingerprint != account.loaded_cookie_fingerprint):
                 # Cookie rotation is a normal part of account keepalive. Update
-                # the existing context instead of creating another browser and
-                # then reload the page so the new login state is observed.
-                cookies = self._cookies(options)
+                # the existing context in place; navigating to /app here throws
+                # away a healthy warm page and costs a full reload on every
+                # rotation.
                 if cookies:
                     await account.context.add_cookies(cookies)
                 account.loaded_psid = options.psid.strip()
                 account.loaded_psidts = options.psidts.strip()
-                account.loaded_cookie_fingerprint = self._cookie_fingerprint(cookies)
-                if account.page is not None:
-                    await account.page.goto(self._gemini_url(options.auth_user),
-                                            wait_until="domcontentloaded", timeout=60000)
+                account.loaded_cookie_fingerprint = fingerprint
                 account.auth_user = options.auth_user
             elif options and options.auth_user != account.auth_user:
                 account.auth_user = options.auth_user
@@ -399,11 +399,20 @@ class BrowserWorker:
                                             wait_until="domcontentloaded", timeout=60000)
                 account.page_email = ""
                 account.identity_verified = False
+            # Warm fast path: the page is already open, signed in as the same
+            # account, and the cookie set has not changed. Skip the identity
+            # probe (which waits for WIZ_global_data) entirely.
+            if (options and account.context is not None and account.page is not None
+                    and account.identity_verified
+                    and expected == (account.page_email or "").casefold()
+                    and options.auth_user == account.auth_user
+                    and fingerprint == account.loaded_cookie_fingerprint):
+                account.last_activity = time.monotonic()
+                return account
             if options and account.context is not None:
                 # Idempotent: re-apply the imported cookie set on every open so
                 # a session that Google signed out is restored, without wiping
                 # cookies the profile refreshed itself.
-                cookies = self._cookies(options)
                 if cookies:
                     try:
                         await account.context.add_cookies(cookies)
@@ -1213,9 +1222,6 @@ class BrowserWorker:
             await self._open_new_chat(account)
         if account.page is None:
             raise RuntimeError("Gemini browser page closed while switching conversations")
-        await self._verify_page_identity(account, account.expected_email)
-        if not account.identity_verified:
-            raise RuntimeError("Gemini browser account identity changed while switching conversations")
         account.current_conversation_key = cid or key
         account.last_activity = time.monotonic()
 
@@ -1374,9 +1380,26 @@ class BrowserWorker:
             if await self._open_mode_picker(page) is None:
                 continue
             selected = await self._click_menu_item(page, wanted, "menuitemradio")
-            await asyncio.sleep(0.35)
-            # Selecting an item closes the menu. Reopen and verify the radio
-            # that Gemini actually marked checked, not the transient label.
+            if not selected:
+                try:
+                    await page.keyboard.press("Escape")
+                except PlaywrightError:
+                    pass
+                continue
+            # Fast path: the picker label updates in place after a DOM click.
+            # Only reopen the menu when the label still disagrees.
+            for _ in range(8):
+                try:
+                    label = (await self._mode_picker(page).get_attribute("aria-label")) or ""
+                except PlaywrightError:
+                    label = ""
+                if not short or short.casefold() in label.casefold():
+                    try:
+                        await page.keyboard.press("Escape")
+                    except PlaywrightError:
+                        pass
+                    return True
+                await asyncio.sleep(0.2)
             checked = ""
             if await self._open_mode_picker(page) is not None:
                 checked = await self._checked_menu_text(page)
@@ -1384,7 +1407,7 @@ class BrowserWorker:
                 await page.keyboard.press("Escape")
             except PlaywrightError:
                 pass
-            if selected and wanted.casefold() in checked.casefold():
+            if wanted.casefold() in checked.casefold():
                 logger.info("model select: attempt=%s checked=%r", attempt + 1, checked)
                 return True
             logger.warning(
@@ -1410,6 +1433,19 @@ class BrowserWorker:
                 continue
             # The thinking submenu animates in beside the model menu.
             await asyncio.sleep(0.35)
+            current = await page.evaluate("""() => {
+              const items = [...document.querySelectorAll("[role='menuitemradio']")];
+              const checked = items.find((n) =>
+                n.getAttribute('aria-checked') === 'true' &&
+                /^(Low|Medium|High)\\b/i.test((n.innerText || '').trim()));
+              return checked ? ((checked.innerText || '').trim()) : '';
+            }""")
+            if current.casefold().startswith(label.casefold()):
+                try:
+                    await page.keyboard.press("Escape")
+                except PlaywrightError:
+                    pass
+                return True
             selected = await self._click_menu_item(page, label, "menuitemradio")
             try:
                 await page.keyboard.press("Escape")
@@ -1418,10 +1454,8 @@ class BrowserWorker:
             if not selected:
                 logger.warning("thinking level option not found (wanted %s)", label)
                 continue
-            checked = await self._checked_thinking(page)
-            logger.info("thinking select: wanted=%s checked=%r", label, checked)
-            if checked.casefold().startswith(label.casefold()):
-                return True
+            logger.info("thinking select: wanted=%s (applied)", label)
+            return True
         return False
 
     async def _checked_thinking(self, page: Page) -> str:
@@ -1502,24 +1536,29 @@ class BrowserWorker:
         answer from the same page.
         """
         async with account.lock:
-            if not account.identity_verified or not account.expected_email:
-                raise RuntimeError("Gemini browser account identity has not been verified")
+            t_start = time.monotonic()
+            if not account.expected_email:
+                raise RuntimeError("Gemini browser account identity has not been configured")
             if account.page is None:
                 raise RuntimeError("browser page is not available")
             before = account.sequence
             account._capture_event.clear()
             page = account.page
-            await self._verify_page_identity(account, account.expected_email)
-            if not account.identity_verified or page is not account.page:
+            if not account.identity_verified:
+                await self._verify_page_identity(account, account.expected_email)
+            if not account.identity_verified or account.page is None:
                 raise RuntimeError("Gemini browser account identity verification failed")
             await self._prepare_conversation(account, request.conversation_id)
+            t_prepare = time.monotonic()
             page = account.page
             if page is None or not account.identity_verified:
                 raise RuntimeError("Gemini browser page closed while switching conversations")
             before = account.sequence
             account._capture_event.clear()
             model_selected = await self._select_model(page, request.model)
+            t_model = time.monotonic()
             thinking_selected = await self._select_thinking_level(page, request.thinking_level)
+            t_thinking = time.monotonic()
             model_active = ""
             try:
                 opener = self._mode_picker(page)
@@ -1705,6 +1744,7 @@ class BrowserWorker:
                     pass
             if not captures:
                 raise RuntimeError("timed out waiting for user processSession capture")
+            t_capture = time.monotonic()
             # Gemini renders the answer incrementally.  Read only the latest
             # model message after the network request has been observed; the
             # selector list spans current and older Gemini DOMs.
@@ -1764,6 +1804,18 @@ class BrowserWorker:
                     len(before_text or ""), len(candidate or ""), page.url.split("?")[0],
                 )
                 raise RuntimeError("Gemini returned no rendered answer")
+            t_answer = time.monotonic()
+            logger.info(
+                "generate timing account=%s model=%s prepare=%.0fms model_pick=%.0fms "
+                "thinking_pick=%.0fms send_capture=%.0fms answer=%.0fms total=%.0fms",
+                account.account_id, request.model,
+                (t_prepare - t_start) * 1000,
+                (t_model - t_prepare) * 1000,
+                (t_thinking - t_model) * 1000,
+                (t_capture - t_thinking) * 1000,
+                (t_answer - t_capture) * 1000,
+                (t_answer - t_start) * 1000,
+            )
             account.last_activity = time.monotonic()
             requested_cid = self._conversation_cid(str(request.conversation_id or ""))
             page_cid = self._conversation_cid(page.url)
