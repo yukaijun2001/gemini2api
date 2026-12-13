@@ -187,7 +187,8 @@ def test_non_stream_generate_uses_the_browser_worker_and_maps_thinking(api_impor
     assert result["text"] == "我当前的模型是 Gemini 4 Neon。"
     assert result["account_id"] == account.id
     assert worker.generated[0] == account.id
-    assert worker.generated[2]["thinking_level"] == "medium"
+    # THINKING_LEVEL_HIGH is 2 upstream; the old test encoded the swapped table.
+    assert worker.generated[2]["thinking_level"] == "high"
 
 
 def test_admin_import_returns_success_only_after_worker_page_identity_is_verified(

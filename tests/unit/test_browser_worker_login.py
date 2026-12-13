@@ -277,3 +277,15 @@ def test_click_menu_item_matches_text_without_an_accessible_name(worker_module):
     assert items[2].clicked is True
     assert items[0].clicked is False
     assert asyncio.run(module.BrowserWorker._click_menu_item(page, "Low")) is False
+
+
+def test_thinking_level_name_matches_the_upstream_constants():
+    from app.core.account_pool import _thinking_level_name
+    from app.core.gemini_client import (
+        THINKING_LEVEL_HIGH, THINKING_LEVEL_LOW, THINKING_LEVEL_MEDIUM,
+    )
+
+    assert _thinking_level_name(THINKING_LEVEL_HIGH) == "high"
+    assert _thinking_level_name(THINKING_LEVEL_MEDIUM) == "medium"
+    assert _thinking_level_name(THINKING_LEVEL_LOW) == "low"
+    assert _thinking_level_name("high") == "high"

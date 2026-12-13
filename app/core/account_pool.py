@@ -12,6 +12,7 @@ from app.core.gemini_client import (
     GeminiFailureReply, GeminiRefusalReply, GeminiWebClient, GenerationStalled, GenerationTimedOut,
     HTTPStatusError, ModelUnavailable, NO_HEALTHY_ACCOUNT_MSG, BOUND_ACCOUNT_UNAVAILABLE_MSG, PinnedAccountUnavailable,
     GATEWAY_THINKING_LEVELS, PUBLIC_MODELS, is_timeout_error, managed_cid_of, model_family, route_model,
+    THINKING_LEVEL_HIGH, THINKING_LEVEL_LOW, THINKING_LEVEL_MEDIUM,
 )
 from app.core import keepalive_modes
 from app.core.managed_chats import managed_chats
@@ -264,17 +265,26 @@ def _with_account_id(result, account: "Account"):
 
 
 def _thinking_level_name(value) -> str:
-    """Map the upstream integer level (1/2/4) or a legacy bool to its name."""
+    """Map the upstream integer level or a legacy bool to the UI's level name.
+
+    The upstream constants are LOW=1, MEDIUM=4, HIGH=2 (see
+    gemini_client.THINKING_LEVEL_*). The old hand-written table mapped 2 to
+    medium and 4 to high, so "high" reached the browser worker as "medium".
+    """
     if value is True:
         return "medium"
-    if value in (1, "1", "low"):
-        return "low"
-    if value in (2, "2", "medium"):
-        return "medium"
-    if value in (4, "4", "high"):
-        return "high"
     text = str(value or "").strip().lower()
-    return text if text in ("low", "medium", "high") else ""
+    if text in ("low", "medium", "high"):
+        return text
+    mapping = {
+        THINKING_LEVEL_LOW: "low",
+        THINKING_LEVEL_HIGH: "high",
+        THINKING_LEVEL_MEDIUM: "medium",
+    }
+    try:
+        return mapping.get(int(text), "")
+    except (TypeError, ValueError):
+        return ""
 
 
 def _pinned_unavailable(account_id: str, gem_id) -> PinnedAccountUnavailable:
