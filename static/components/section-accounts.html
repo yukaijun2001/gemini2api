@@ -99,7 +99,9 @@
             </button>
         </div>
         <div class="modal-body login-session-body">
-            <div id="loginSessionStatus" class="login-session-status" data-i18n="accounts.loginStarting">正在启动登录浏览器…</div>
+            <!-- no data-i18n here: the i18n MutationObserver would reset the
+                 live "waiting / importing" status on every DOM change. -->
+            <div id="loginSessionStatus" class="login-session-status">正在启动登录浏览器…</div>
             <iframe id="loginSessionFrame" class="login-session-frame" title="Gemini login"></iframe>
         </div>
         <div class="modal-footer">

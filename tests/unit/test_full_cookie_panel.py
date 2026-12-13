@@ -96,6 +96,13 @@ def test_add_account_modal_starts_a_browser_login_slot():
     assert "startLoginSession" in app
 
 
+def test_login_status_is_not_reset_by_the_i18n_observer():
+    html = _HTML.read_text(encoding="utf-8")
+    status = re.search(r'<div[^>]*id="loginSessionStatus"[^>]*>', html)
+    assert status is not None
+    assert "data-i18n" not in status.group(0)
+
+
 def test_start_login_session_sends_the_optional_proxy():
     js = _app_js()
     body = js[js.index("async function startLoginSession"):]
