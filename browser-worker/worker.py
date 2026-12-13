@@ -1276,7 +1276,7 @@ class BrowserWorker:
                     return opener
             except PlaywrightError:
                 pass
-            await asyncio.sleep(0.4)
+            await asyncio.sleep(0.2)
         return None
 
     async def _open_mode_picker(self, page: Page):
@@ -1290,7 +1290,7 @@ class BrowserWorker:
             await page.keyboard.press("Escape")
         except PlaywrightError:
             pass
-        await asyncio.sleep(0.25)
+        await asyncio.sleep(0.15)
         opener = await self._wait_mode_picker(page)
         if opener is None:
             return None
@@ -1299,7 +1299,7 @@ class BrowserWorker:
             await page.wait_for_selector(
                 "[role='menuitemradio']", state="visible", timeout=3000,
             )
-            await asyncio.sleep(0.35)
+            await asyncio.sleep(0.25)
             if await page.locator("[role='menuitemradio']").count() == 0:
                 return None
         except PlaywrightError:
@@ -1399,7 +1399,7 @@ class BrowserWorker:
                     except PlaywrightError:
                         pass
                     return True
-                await asyncio.sleep(0.2)
+                await asyncio.sleep(0.15)
             checked = ""
             if await self._open_mode_picker(page) is not None:
                 checked = await self._checked_menu_text(page)
@@ -1432,7 +1432,7 @@ class BrowserWorker:
                     pass
                 continue
             # The thinking submenu animates in beside the model menu.
-            await asyncio.sleep(0.35)
+            await asyncio.sleep(0.25)
             current = await page.evaluate("""() => {
               const items = [...document.querySelectorAll("[role='menuitemradio']")];
               const checked = items.find((n) =>
@@ -1684,14 +1684,14 @@ class BrowserWorker:
                         pass
                 return value
 
-            await asyncio.sleep(0.8)
+            await asyncio.sleep(0.5)
             if request.prompt.strip() in await _composer_text():
                 try:
                     await composer.click(timeout=2000)
                     await page.keyboard.press("Enter")
                 except PlaywrightError:
                     pass
-                await asyncio.sleep(0.8)
+                await asyncio.sleep(0.5)
             if request.prompt.strip() in await _composer_text():
                 raise RuntimeError(
                     "Gemini did not submit the prompt (composer still contains it)"
@@ -1790,7 +1790,7 @@ class BrowserWorker:
                     if candidate == text:
                         if stable_since is None:
                             stable_since = time.monotonic()
-                        elif time.monotonic() - stable_since >= 1.5:
+                        elif time.monotonic() - stable_since >= 1.2:
                             break
                     else:
                         text = candidate

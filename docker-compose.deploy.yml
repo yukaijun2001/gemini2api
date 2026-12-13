@@ -39,7 +39,10 @@ services:
       BROWSER_WORKER_KEY: ${BROWSER_WORKER_KEY:-}
       GEMINI_URL: https://gemini.google.com/app
       BROWSER_WORKER_MAX_CONTEXTS: ${BROWSER_WORKER_MAX_CONTEXTS:-4}
-      BROWSER_WORKER_IDLE_TIMEOUT: ${BROWSER_WORKER_IDLE_TIMEOUT:-900}
+      # Keep warm Chromium slots around for two hours. The reaper closing an
+      # idle slot turns the next request into a 20-30s cold start; with a small
+      # account pool the memory cost is worth the latency.
+      BROWSER_WORKER_IDLE_TIMEOUT: ${BROWSER_WORKER_IDLE_TIMEOUT:-7200}
       BROWSER_WORKER_LOGIN_TIMEOUT: ${BROWSER_WORKER_LOGIN_TIMEOUT:-900}
     volumes:
       - ./data/browser_states:/app/data/browser_states
