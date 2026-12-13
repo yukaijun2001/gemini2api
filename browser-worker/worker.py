@@ -1809,6 +1809,39 @@ async def account_snapshot(account_id: str) -> dict[str, Any]:
         raise HTTPException(status_code=502, detail=str(exc)) from exc
 
 
+@app.get("/accounts/{account_id}/mode", dependencies=[Depends(require_key)])
+async def account_mode(account_id: str) -> dict[str, Any]:
+    """Read the checked model / thinking entries from the mode picker."""
+    account = worker._accounts.get(str(account_id))
+    if account is None or account.page is None:
+        raise HTTPException(status_code=404, detail="account page is not open")
+    page = account.page
+    async with account.lock:
+        opener = worker._mode_picker(page)
+        try:
+            if await opener.count() == 0:
+                raise HTTPException(status_code=409, detail="mode picker not found")
+            label = (await opener.get_attribute("aria-label")) or ""
+            await opener.click(timeout=3000)
+            try:
+                await page.wait_for_selector("[role='menu']", state="visible", timeout=3000)
+            except PlaywrightError:
+                pass
+            items = await page.evaluate("""() => [...document.querySelectorAll("[role='menuitemradio']")]
+              .map((n) => ({
+                text: (n.innerText || '').trim(),
+                aria: n.getAttribute('aria-label') || '',
+                checked: n.getAttribute('aria-checked'),
+              }))""")
+            try:
+                await page.keyboard.press("Escape")
+            except PlaywrightError:
+                pass
+            return {"label": label, "items": items}
+        except PlaywrightError as exc:
+            raise HTTPException(status_code=502, detail=str(exc)) from exc
+
+
 @app.post("/accounts/{account_id}/open", dependencies=[Depends(require_key)])
 async def open_account(account_id: str, request: OpenRequest) -> dict[str, Any]:
     try:
