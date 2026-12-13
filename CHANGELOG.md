@@ -18,6 +18,8 @@
   worker 的 `pwuser`，且可能包含数万文件）；worker 只在顶层属主不对时才递归修复，
   避免重启时 chown 过慢导致健康检查超时。worker 增加 1GB shared memory 与 init。
 - 🚀 **deploy.sh 失败诊断**：健康检查失败时同时输出 browser-worker 最近日志。
+- 🔑 **`./deploy.sh --show-key` 显示真正生效的密钥**：升级部署的 `.env` 里已有
+  `API_KEY` 时直接打印它，不再误显示未被使用的 bootstrap 文件。
 
 ## [1.6.68] - 2026-12-12
 

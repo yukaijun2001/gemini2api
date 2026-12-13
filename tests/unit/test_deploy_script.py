@@ -142,6 +142,16 @@ def test_show_key_does_not_pull_or_rebuild(deployment):
     assert calls[-1][1][-3:] == ["gemini2api", "cat", "/app/data/.bootstrap-api-key"]
 
 
+def test_show_key_prefers_the_active_env_key(deployment):
+    (deployment.checkout / ".env").write_text("API_KEY=sk-existing-key\n", encoding="utf-8")
+
+    result = deployment.run("--show-key")
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert result.stdout.strip() == "sk-existing-key"
+    assert not any("exec" in args for _, args in deployment.docker_calls())
+
+
 def test_deploy_refuses_to_overwrite_dirty_checkout(deployment):
     head = _git(deployment.checkout, deployment.env, "rev-parse", "HEAD")
     deployment.advance_upstream()

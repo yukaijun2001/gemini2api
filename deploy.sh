@@ -35,6 +35,17 @@ main() {
     docker info >/dev/null || fail '无法连接 Docker daemon，请检查服务状态和当前用户的权限。'
 
     if [[ "${1:-}" == --show-key ]]; then
+        # An existing .env (common on upgraded servers) wins over the
+        # auto-generated bootstrap key; print the key that is actually active.
+        if [[ -f .env ]]; then
+            local env_key
+            env_key=$(sed -n 's/^API_KEY=//p' .env | tail -n 1 | tr -d '\r' |
+                sed -e 's/^"//' -e 's/"$//' -e "s/^'//" -e "s/'$//")
+            if [[ -n "$env_key" ]]; then
+                printf '%s\n' "$env_key"
+                return
+            fi
+        fi
         "${compose[@]}" exec -T --user appuser gemini2api cat /app/data/.bootstrap-api-key ||
             fail '未能读取自动生成的密钥。旧部署如已配置 ADMIN_API_KEY 或 API_KEY，请使用原密钥。'
         return

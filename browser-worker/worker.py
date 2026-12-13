@@ -20,7 +20,7 @@ from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
-from urllib.parse import urlsplit
+from urllib.parse import unquote, urlsplit
 
 from fastapi import Depends, FastAPI, Header, HTTPException, Query
 from pydantic import BaseModel, Field
@@ -199,9 +199,11 @@ class BrowserWorker:
             raise ValueError("proxy must be host:port or scheme://host:port")
         result = {"server": f"{parsed.scheme}://{parsed.hostname}:{parsed.port}"}
         if parsed.username:
-            result["username"] = parsed.username
+            # normalize_proxy percent-encodes credentials in the URL. Playwright
+            # expects the raw proxy username/password, including '@' or ':'.
+            result["username"] = unquote(parsed.username)
         if parsed.password:
-            result["password"] = parsed.password
+            result["password"] = unquote(parsed.password)
         return result
 
     @staticmethod
