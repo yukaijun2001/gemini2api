@@ -51,6 +51,9 @@ class _Page:
     async def goto(self, url, **kwargs):
         self.url = url
 
+    async def bring_to_front(self):
+        return None
+
     async def evaluate(self, script):
         return self.email
 

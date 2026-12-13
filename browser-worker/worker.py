@@ -544,7 +544,7 @@ class BrowserWorker:
                 raise RuntimeError("Xvfb exited immediately; is the display server installed?")
             session.x11vnc = await asyncio.create_subprocess_exec(
                 "x11vnc", "-display", display, "-rfbport", str(port), "-localhost",
-                "-nopw", "-forever", "-shared", "-quiet",
+                "-nopw", "-forever", "-shared", "-quiet", "-noxdamage",
                 stdout=asyncio.subprocess.DEVNULL, stderr=asyncio.subprocess.DEVNULL,
             )
             await asyncio.sleep(0.5)
@@ -588,6 +588,11 @@ class BrowserWorker:
             session.page = (session.context.pages[0] if session.context.pages
                             else await session.context.new_page())
             await session.page.goto(GEMINI_URL, wait_until="domcontentloaded", timeout=60000)
+            # Xvfb + XDamage sometimes reports an all-black initial framebuffer
+            # until the window is raised/repainted. Raise it once; x11vnc also
+            # runs with -noxdamage above so polling catches the first paint.
+            await session.page.bring_to_front()
+            await asyncio.sleep(0.3)
             session.state = "awaiting_login"
         except Exception:
             await self._cleanup_login_processes(session)
