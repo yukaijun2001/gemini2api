@@ -966,6 +966,35 @@ class BrowserWorker:
         needle = str(prompt or "").strip().encode("utf-8")
         return bool(needle) and needle in raw
 
+    @staticmethod
+    async def _ensure_persistent_chat(page: Page) -> bool:
+        """Leave Gemini's Temporary chat mode, which never persists a cid.
+
+        Temporary chats still render an ``/app/<id>`` URL, but that id cannot
+        be reopened later. If the profile is left in that mode, every resumed
+        conversation silently forks into a throwaway chat; turn it off before
+        switching conversations.
+        """
+        selectors = (
+            "button[aria-label*='Turn off temporary chat']",
+            "button[aria-label*='temporary chat is on']",
+            "button[aria-label*='Close temporary chat']",
+            "button[aria-label*='关闭临时聊天']",
+            "button[aria-label*='退出临时聊天']",
+        )
+        for selector in selectors:
+            button = page.locator(selector).first
+            try:
+                if not await button.count():
+                    continue
+                await button.click(timeout=3000)
+            except PlaywrightError:
+                continue
+            logger.info("disabled Gemini temporary chat")
+            await asyncio.sleep(0.6)
+            return True
+        return False
+
     async def _open_new_chat(self, account: AccountBrowser) -> None:
         """Open an empty Gemini chat, verified to carry no previous messages.
 
@@ -1070,6 +1099,7 @@ class BrowserWorker:
         page = account.page
         if page is None:
             raise RuntimeError("browser page is not available")
+        await self._ensure_persistent_chat(page)
         key = str(key or "").strip()
         cid = self._conversation_cid(key)
         target = ""
@@ -1584,6 +1614,11 @@ async def account_snapshot(account_id: str) -> dict[str, Any]:
             title: document.title,
             selectors: selectors_info,
             hasComposer: !!document.querySelector("[contenteditable='true']:not([style*='display: none'])"),
+            bodySample: (document.body.innerText || '').slice(0, 500),
+            buttons: [...document.querySelectorAll('button')]
+              .map((b) => b.getAttribute('aria-label') || (b.innerText || '').trim())
+              .filter(Boolean)
+              .slice(0, 80),
           };
         }""", list(MODEL_TEXT_SELECTORS))
     except PlaywrightError as exc:
