@@ -914,6 +914,14 @@ class BrowserWorker:
         # already /app: Gemini may keep the old conversation DOM at /app.
         if new_chat or current != wanted:
             await page.goto(target, wait_until="domcontentloaded", timeout=60000)
+            try:
+                await page.wait_for_selector(
+                    "[contenteditable='true']:visible, textarea:visible",
+                    state="visible", timeout=30000,
+                )
+            except PlaywrightError:
+                pass
+            await asyncio.sleep(0.3)
             await self._verify_page_identity(account, account.expected_email)
         account.current_conversation_key = key
         account.last_activity = time.monotonic()
@@ -1032,20 +1040,45 @@ class BrowserWorker:
             except PlaywrightError:
                 pass
             await asyncio.sleep(0.15)
-            composer = page.locator("textarea").first
+            composer = page.get_by_role(
+                "textbox", name=re.compile(r"Enter a prompt for Gemini|Ask Gemini|输入", re.I)
+            ).last
             for _ in range(40):
                 if await composer.count():
                     break
                 await asyncio.sleep(0.1)
             if await composer.count() == 0:
-                composer = page.locator("[contenteditable='true']").first
+                composer = page.locator("[contenteditable='true']:visible").last
+                for _ in range(40):
+                    if await composer.count():
+                        break
+                    await asyncio.sleep(0.1)
+            if await composer.count() == 0:
+                composer = page.locator("textarea:visible").last
                 for _ in range(40):
                     if await composer.count():
                         break
                     await asyncio.sleep(0.1)
             if await composer.count() == 0:
                 raise RuntimeError("Gemini composer not found")
+            await composer.click(timeout=3000)
             await composer.fill(request.prompt)
+            await asyncio.sleep(0.2)
+            try:
+                current_text = (await composer.inner_text()).strip()
+            except PlaywrightError:
+                current_text = ""
+            if request.prompt.strip() not in current_text:
+                try:
+                    current_text = (await composer.input_value()).strip()
+                except PlaywrightError:
+                    current_text = ""
+            if request.prompt.strip() not in current_text:
+                try:
+                    await composer.click(timeout=3000)
+                    await page.keyboard.insertText(request.prompt)
+                except PlaywrightError:
+                    pass
             send = page.locator("button[aria-label*='Send'], button[aria-label*='发送']").first
             for _ in range(40):
                 if await send.count():
@@ -1069,8 +1102,13 @@ class BrowserWorker:
                 ).first
                 if await send.count() == 0:
                     raise RuntimeError("Gemini send button not found")
-            await send.click()
-            deadline = time.monotonic() + request.timeout_ms / 1000
+            if await send.is_enabled():
+                await send.click()
+            else:
+                await composer.press("Enter")
+            deadline = time.monotonic() + min(20.0, request.timeout_ms / 1000)
+            capture_started = time.monotonic()
+            nudged = False
             # A page can emit several processSession requests for bootstrap,
             # polling and telemetry. The request carrying the user's message
             # is the one with req0/req1 form fields; do not return the first
@@ -1084,6 +1122,17 @@ class BrowserWorker:
                 ]
                 if captures:
                     break
+                if not nudged and time.monotonic() - capture_started >= 4:
+                    nudged = True
+                    try:
+                        remaining_text = (await composer.inner_text()).strip()
+                    except PlaywrightError:
+                        remaining_text = ""
+                    if request.prompt.strip() in remaining_text:
+                        try:
+                            await composer.press("Enter")
+                        except PlaywrightError:
+                            pass
                 account._capture_event.clear()
                 remaining = max(0.05, deadline - time.monotonic())
                 try:
