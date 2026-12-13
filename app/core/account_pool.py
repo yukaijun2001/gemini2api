@@ -13,6 +13,7 @@ from app.core.gemini_client import (
     HTTPStatusError, ModelUnavailable, NO_HEALTHY_ACCOUNT_MSG, BOUND_ACCOUNT_UNAVAILABLE_MSG, PinnedAccountUnavailable,
     GATEWAY_THINKING_LEVELS, PUBLIC_MODELS, is_timeout_error, managed_cid_of, model_family, route_model,
     THINKING_LEVEL_HIGH, THINKING_LEVEL_LOW, THINKING_LEVEL_MEDIUM,
+    is_generic_failure_reply,
 )
 from app.core import keepalive_modes
 from app.core.managed_chats import managed_chats
@@ -2106,6 +2107,10 @@ class AccountPool:
             if not text:
                 last_error = BrowserWorkerError("browser page returned an empty model response")
                 continue
+            if is_generic_failure_reply(text, None, prompt):
+                raise BrowserWorkerError(
+                    "browser page returned a failure/refusal reply"
+                )
             model_selected = bool(browser_result.get("model_selected"))
             if (not model_selected
                     and str(model or "").strip().casefold() not in ("", "auto", "gemini-auto")):
