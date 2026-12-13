@@ -391,22 +391,26 @@ class BrowserWorker:
                 account.page_email = ""
                 account.identity_verified = False
             if options and account.page is not None:
-                await self._verify_page_identity(account, options.expected_email)
-                if (not account.identity_verified
-                        and account.state == "identity_unavailable"
-                        and options.expected_email
-                        and account.page is not None):
-                    # A redirect or a transient app-load error can hide the
-                    # identity blob. Reload the app once instead of failing the
-                    # account open with a hard 409.
+                # A redirect or a transient app-load error can hide the
+                # identity blob. Retry a hard reload a couple of times instead
+                # of failing the account open with a hard 409 (which used to
+                # break the gateway's full-history retry).
+                for attempt in range(3):
+                    await self._verify_page_identity(
+                        account, options.expected_email, timeout_ms=8000,
+                    )
+                    if account.identity_verified or account.state == "identity_mismatch":
+                        break
+                    if attempt == 2 or account.page is None:
+                        break
                     try:
                         await account.page.goto(
                             self._gemini_url(account.auth_user),
                             wait_until="domcontentloaded", timeout=60000,
                         )
-                        await self._verify_page_identity(account, options.expected_email)
                     except PlaywrightError:
-                        pass
+                        break
+                    await asyncio.sleep(0.8)
         return account
 
     @staticmethod
@@ -784,15 +788,16 @@ class BrowserWorker:
         await self.close(account_id)
         shutil.rmtree(self._profile_dir(account_id), ignore_errors=True)
 
-    async def _verify_page_identity(self, account: AccountBrowser, expected_email: str) -> None:
+    async def _verify_page_identity(self, account: AccountBrowser, expected_email: str,
+                                    timeout_ms: int = 30000) -> None:
         page = account.page
         if page is None:
             raise RuntimeError("browser page is not available")
         try:
-            await page.wait_for_load_state("domcontentloaded", timeout=30000)
+            await page.wait_for_load_state("domcontentloaded", timeout=timeout_ms)
             await page.wait_for_function(
                 "() => !!(window.WIZ_global_data?.oPEP7c || window._initData?.oPEP7c)",
-                timeout=30000,
+                timeout=timeout_ms,
             )
         except PlaywrightError:
             pass
