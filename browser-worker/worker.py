@@ -1465,6 +1465,26 @@ class BrowserWorker:
                             pass
                         return True
                     await asyncio.sleep(0.15)
+                # Some menu cards ignore pointer clicks but respond to keyboard
+                # activation. This is the remaining path for Carbon on builds
+                # where its card is rendered as a focusable radio.
+                try:
+                    item = page.locator("[role='menuitemradio']").filter(
+                        has_text=re.compile(re.escape(wanted), re.I)
+                    ).last
+                    if await item.count():
+                        await item.focus()
+                        await page.keyboard.press("Enter")
+                        await asyncio.sleep(0.5)
+                        label = (await self._mode_picker(page).get_attribute("aria-label")) or ""
+                        if not short or short.casefold() in label.casefold():
+                            try:
+                                await page.keyboard.press("Escape")
+                            except PlaywrightError:
+                                pass
+                            return True
+                except PlaywrightError:
+                    pass
             checked = ""
             if await self._open_mode_picker(page) is not None:
                 checked = await self._checked_menu_text(page)
