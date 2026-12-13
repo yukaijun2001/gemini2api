@@ -2286,6 +2286,10 @@ class AccountPool:
                     # per account. Stream the rendered DOM deltas through the
                     # worker's SSE endpoint instead of waiting for the full text.
                     worker = self._browser_worker
+                    # The SSE route requires an already-open account; without
+                    # this, a cold or reaped slot returns 404 and the request
+                    # needlessly fails over.
+                    await self._browser_worker_open(account)
                     async for event in worker.generate_stream(
                         account.id, prompt,
                         int(max(1.0, settings.browser_worker_timeout) * 1000),
