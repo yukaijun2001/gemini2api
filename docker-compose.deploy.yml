@@ -13,7 +13,9 @@ services:
       # 部署版始终启用账号级浏览器 worker：导入账号必须立即打开并校验
       # 持久化 Chromium 会话，旧的 .env 里存着 false 也不能悄悄关掉它。
       BROWSER_WORKER_ENABLED: "true"
-      BROWSER_WORKER_URL: ${BROWSER_WORKER_URL:-http://browser-worker:8080}
+      # 固定走 compose 内部服务名；旧的 .env 若残留 localhost/外部地址也不能把
+      # 导入请求带偏。
+      BROWSER_WORKER_URL: "http://browser-worker:8080"
       BROWSER_WORKER_KEY: ${BROWSER_WORKER_KEY:-}
     ports: !override
       - "10006:5918"

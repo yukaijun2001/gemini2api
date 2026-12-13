@@ -9,8 +9,9 @@
 ### Fixed
 
 - 🐳 **Docker 部署的账号导入与 browser-worker 会话校验收口**：部署 overlay 强制
-  `BROWSER_WORKER_ENABLED=true`，旧的 `.env` 里残留 `false` 也不会让导入跳过
-  Chromium 身份校验；导入失败会回滚账号并返回 503
+  `BROWSER_WORKER_ENABLED=true` 且固定 `BROWSER_WORKER_URL=http://browser-worker:8080`，
+  旧的 `.env` 里残留 `false` / `localhost` 也不会让导入跳过 Chromium 身份校验；
+  导入失败会回滚账号并返回 503
   `browser_session_verification_failed`，不会留下半截账号。
 - 🧠 **启动时不再为每个账号预开 Chromium**：只有导入时立即打开并校验；重启后首次
   生成请求再懒加载并重新校验，避免多账号部署在启动阶段把内存打满。
