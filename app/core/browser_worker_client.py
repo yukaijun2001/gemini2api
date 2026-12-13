@@ -149,12 +149,17 @@ class BrowserWorkerClient:
         await self._post(path, {})
 
     async def create_login_session(self, account_id: str, *, proxy: str = "",
-                                   locale: str = "en-US", timezone_id: str = "UTC") -> dict[str, Any]:
+                                   locale: str = "en-US", timezone_id: str = "UTC",
+                                   email: str = "", password: str = "",
+                                   totp_secret: str = "") -> dict[str, Any]:
         return await self._post("/login-sessions", {
             "account_id": account_id,
             "proxy": proxy,
             "locale": locale,
             "timezone_id": timezone_id,
+            "email": email,
+            "password": password,
+            "totp_secret": totp_secret,
         }, timeout=max(self.timeout, 180.0))
 
     async def get_login_session(self, session_id: str) -> dict[str, Any]:

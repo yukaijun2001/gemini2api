@@ -119,6 +119,7 @@ def _harness() -> str:
         function escapeAttr(s) { return '<ATTR:' + String(s == null ? '' : s) + '>'; }
         async function apiCall() { return { accounts: _ARGV.accounts }; }
         """)
+        + "let accountsCache = [];\n"
         + f"const EMPTY_STREAK_THRESHOLD = {threshold.group(1)};\n"
         + "\n".join(pieces)
         + textwrap.dedent("""

@@ -24,6 +24,80 @@
     line-height: 1.65;
 }
 
+.batch-login-status {
+    margin-top: 0.25rem;
+    padding: 0.85rem 1rem;
+    border: 1px solid var(--border-color, rgba(127, 127, 127, 0.25));
+    border-radius: 12px;
+    background: var(--bg-secondary, rgba(127, 127, 127, 0.06));
+    max-height: 260px;
+    overflow: auto;
+}
+
+.batch-login-summary {
+    font-weight: 600;
+    margin-bottom: 0.5rem;
+}
+
+.batch-login-list {
+    list-style: none;
+    margin: 0;
+    padding: 0;
+    display: grid;
+    gap: 0.4rem;
+}
+
+.batch-login-item {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0.5rem;
+    padding: 0.35rem 0.5rem;
+    border-radius: 8px;
+    background: var(--bg-primary, transparent);
+    font-size: 0.9rem;
+}
+
+.batch-login-email {
+    font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+    overflow-wrap: anywhere;
+}
+
+.batch-login-state {
+    margin-left: auto;
+    color: var(--text-secondary, #888);
+    white-space: nowrap;
+}
+
+.batch-login-tier {
+    padding: 0.05rem 0.45rem;
+    border-radius: 999px;
+    background: rgba(76, 175, 80, 0.16);
+    color: #4caf50;
+    font-size: 0.78rem;
+    text-transform: uppercase;
+}
+
+.batch-login-error {
+    flex-basis: 100%;
+    color: var(--danger-color, #e5484d);
+    font-size: 0.82rem;
+    overflow-wrap: anywhere;
+}
+
+.batch-login-done {
+    border-left: 3px solid #4caf50;
+}
+
+.batch-login-failed,
+.batch-login-duplicate {
+    border-left: 3px solid var(--danger-color, #e5484d);
+}
+
+.batch-login-running {
+    border-left: 3px solid var(--primary-color, #4c8bf5);
+}
+
 .modal .modal-content.login-session-modal-content {
     width: min(96vw, 1120px);
     max-width: none;

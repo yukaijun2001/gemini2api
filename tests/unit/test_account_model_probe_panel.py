@@ -38,6 +38,8 @@ def _run(tmp_path, scenario):
         const escapeAttr = value => escapeHtml(value).replaceAll('"', '&quot;');
         const showToast = (...args) => toasts.push(args);
         const document = {getElementById(id) { return elements[id]; }};
+        let accountsCache = [];
+        const _modelBreakerBanner = () => '';
     """
     script = tmp_path / "panel-probe.mjs"
     script.write_text("\n".join([stub, *helpers, scenario]), encoding="utf-8")

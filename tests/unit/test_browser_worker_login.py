@@ -220,6 +220,40 @@ def test_model_display_names_map_to_the_gemini_picker(worker_module):
     assert display("carbon") == "4 Carbon"
 
 
+def test_totp_code_matches_rfc6238_and_2fa_vip_algorithm(worker_module):
+    module, _ = worker_module
+    secret = "GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ"  # base32 of b"12345678901234567890"
+    assert module.totp_code(secret, at=59) == "287082"
+    assert module.totp_code(secret, at=1111111109) == "081804"
+    # Spaces / lowercase / padding are accepted because users paste secrets
+    # straight out of the authenticator setup page.
+    assert module.totp_code("gezd gnbv gy3t qojq gezd gnbv gy3t qojq====", at=59) == "287082"
+    assert module.totp_code(
+        f"otpauth://totp/Google:user@example.test?secret={secret}&issuer=Google", at=59
+    ) == "287082"
+    with pytest.raises(ValueError):
+        module.totp_code("not-base32!")
+
+
+def test_credential_login_session_does_not_expose_secrets_in_snapshot(worker_module):
+    module, _ = worker_module
+    request = module.LoginSessionRequest(
+        account_id="account-10", email="user@example.test",
+        password="super-secret", totp_secret="JBSWY3DPEHPK3PXP",
+    )
+
+    async def scenario():
+        created = await module.worker.create_login_session(request)
+        assert "super-secret" not in repr(created)
+        assert "JBSWY3DPEHPK3PXP" not in repr(created)
+        session = module.worker.get_login_session(created["session_id"])
+        assert session.password == "super-secret"
+        assert session.totp_secret == "JBSWY3DPEHPK3PXP"
+        await module.worker.cancel_login_session(created["session_id"])
+
+    asyncio.run(scenario())
+
+
 class _FakeItem:
     def __init__(self, text):
         self.text = text

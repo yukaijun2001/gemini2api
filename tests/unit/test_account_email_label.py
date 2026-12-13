@@ -172,6 +172,6 @@ def test_check_account_backfills_a_default_label(pool):
 def test_login_intro_exists_in_all_six_languages():
     i18n = I18N.read_text(encoding="utf-8")
     html = HTML.read_text(encoding="utf-8")
-    assert 'data-i18n="accounts.loginIntro"' in html
-    for key in ("accounts.loginIntro",):
+    assert 'data-i18n="accounts.batchIntro"' in html
+    for key in ("accounts.batchIntro",):
         assert i18n.count(f"'{key}'") == 6, key

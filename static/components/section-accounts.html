@@ -73,7 +73,14 @@
             </button>
         </div>
         <div class="modal-body">
-            <p class="form-hint login-intro" data-i18n="accounts.loginIntro">点击开始后，服务器会在独立浏览器槽位里打开 Gemini 登录页。请在下方窗口里正常登录，检测到登录成功会自动导入账号。</p>
+            <p class="form-hint login-intro" data-i18n="accounts.batchIntro">每行一个账号：邮箱----密码----2FA密钥。2FA 填 Google Authenticator 的 base32 密钥（与 2fa.vip 使用的是同一套标准 TOTP 算法）。</p>
+            <div class="form-group">
+                <label for="batch-accounts" data-i18n="accounts.batchListLabel">账号列表</label>
+                <textarea id="batch-accounts" class="form-control" rows="7" spellcheck="false" autocomplete="off"
+                          data-i18n-placeholder="accounts.batchListPlaceholder"
+                          placeholder="user1@gmail.com----password----JBSWY3DPEHPK3PXP&#10;user2@gmail.com----password----KRSXG5CTMVRXEZLU"></textarea>
+                <span class="form-hint" data-i18n="accounts.batchListHint">2FA 可以留空（账号未开启两步验证时）。导入时会自动登录、探测邮箱与订阅等级。</span>
+            </div>
             <div class="form-group">
                 <label for="add-proxy" data-i18n="accounts.loginProxyLabel">代理出口（可选）</label>
                 <input type="text" id="add-proxy" class="form-control" autocomplete="off" spellcheck="false"
@@ -81,10 +88,12 @@
                        placeholder="http://user:pass@host:port / socks5://... / host:port:user:pass">
                 <span class="form-hint" data-i18n="accounts.loginProxyHint">登录浏览器和后续生成都走这个代理；留空使用服务器默认出口。</span>
             </div>
+            <div id="batchLoginStatus" class="batch-login-status" hidden aria-live="polite"></div>
         </div>
         <div class="modal-footer">
             <button class="btn btn-secondary modal-cancel" data-i18n="confirm.cancel">取消</button>
-            <button class="btn btn-primary" id="confirmAddAccount" data-i18n="accounts.startLogin">开始登录</button>
+            <button class="btn btn-secondary" id="startManualLogin" data-i18n="accounts.manualLogin">手动登录</button>
+            <button class="btn btn-primary" id="confirmAddAccount" data-i18n="accounts.startBatch">开始批量导入</button>
         </div>
     </div>
 </div>

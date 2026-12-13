@@ -875,7 +875,14 @@ async function removeAccount(accountId) {
 
 function openAddAccountModal() {
     const modal = document.getElementById('addAccountModal');
-    if (modal) modal.classList.add('active');
+    if (modal) {
+        modal.classList.add('active');
+        const status = document.getElementById('batchLoginStatus');
+        if (status) {
+            status.hidden = true;
+            status.innerHTML = '';
+        }
+    }
 }
 
 function closeAddAccountModal() {
@@ -884,6 +891,11 @@ function closeAddAccountModal() {
         modal.classList.remove('active');
         const inputs = modal.querySelectorAll('input, textarea');
         inputs.forEach(input => { input.value = ''; });
+        const status = document.getElementById('batchLoginStatus');
+        if (status) {
+            status.hidden = true;
+            status.innerHTML = '';
+        }
     }
 }
 
@@ -905,7 +917,7 @@ function showLoginSession(result) {
 
 async function startLoginSession() {
     const proxy = document.getElementById('add-proxy')?.value.trim() || '';
-    const button = document.getElementById('confirmAddAccount');
+    const button = document.getElementById('startManualLogin');
     if (button) {
         button.disabled = true;
         button.classList?.add('is-loading');
@@ -917,6 +929,106 @@ async function startLoginSession() {
         showLoginSession(result);
     } catch (error) {
         showToast(`${t('accounts.loginFailed')}: ${error.message}`, 'error');
+    } finally {
+        if (button) {
+            button.disabled = false;
+            button.classList?.remove('is-loading');
+            button.removeAttribute?.('aria-busy');
+        }
+    }
+}
+
+let batchLoginJobId = null;
+let batchLoginTimer = null;
+
+function renderBatchLogin(job) {
+    const status = document.getElementById('batchLoginStatus');
+    if (!status) return;
+    status.hidden = false;
+    const labels = {
+        queued: t('accounts.batchQueued'),
+        starting: t('accounts.batchStarting'),
+        email: t('accounts.batchSigningIn'),
+        password: t('accounts.batchSigningIn'),
+        totp: t('accounts.batchSigningIn'),
+        importing: t('accounts.batchImporting'),
+        done: t('accounts.batchDone'),
+        duplicate: t('accounts.batchDuplicate'),
+        failed: t('accounts.batchFailed'),
+        cancelled: t('accounts.batchCancelled'),
+    };
+    const rows = (job.items || []).map(item => {
+        const state = item.state || 'queued';
+        const label = labels[state] || item.stage || state;
+        const tier = item.tier ? `<span class="batch-login-tier">${escapeHtml(item.tier)}</span>` : '';
+        const detail = item.error
+            ? `<span class="batch-login-error">${escapeHtml(item.error)}</span>`
+            : '';
+        return `<li class="batch-login-item batch-login-${escapeAttr(state)}">
+            <span class="batch-login-email">${escapeHtml(item.email || '')}</span>
+            ${tier}<span class="batch-login-state">${escapeHtml(label)}</span>${detail}
+        </li>`;
+    }).join('');
+    status.innerHTML = `<div class="batch-login-summary">${escapeHtml(
+        t('accounts.batchProgress')
+    )} ${job.done || 0}/${job.total || 0}</div><ul class="batch-login-list">${rows}</ul>`;
+}
+
+async function pollBatchLogin(jobId) {
+    if (batchLoginJobId !== jobId) return;
+    batchLoginTimer = null;
+    try {
+        const job = await apiCall('GET', `/admin/accounts/batch-login/${encodeURIComponent(jobId)}`, null, { silent: true });
+        if (batchLoginJobId !== jobId) return;
+        renderBatchLogin(job);
+        if (job.state === 'done' || job.state === 'failed') {
+            const ok = (job.items || []).filter(item => item.state === 'done').length;
+            if (job.state === 'failed') {
+                showToast(job.error || t('accounts.batchFailed'), 'error');
+            } else {
+                showToast(`${t('accounts.batchFinished')} ${ok}/${job.total || 0}`, ok ? 'success' : 'error');
+            }
+            batchLoginJobId = null;
+            await loadAccounts();
+            await loadDashboard();
+            return;
+        }
+        batchLoginTimer = setTimeout(() => pollBatchLogin(jobId), 2000);
+    } catch (error) {
+        if (batchLoginJobId !== jobId) return;
+        const status = document.getElementById('batchLoginStatus');
+        if (status) {
+            status.hidden = false;
+            status.textContent = `${t('accounts.batchFailed')}: ${error.message}`;
+        }
+        batchLoginTimer = setTimeout(() => pollBatchLogin(jobId), 3000);
+    }
+}
+
+async function startBatchLogin() {
+    const text = document.getElementById('batch-accounts')?.value.trim() || '';
+    const proxy = document.getElementById('add-proxy')?.value.trim() || '';
+    const button = document.getElementById('confirmAddAccount');
+    if (!text) {
+        showToast(t('accounts.batchEmpty'), 'error');
+        return;
+    }
+    if (batchLoginJobId) {
+        showToast(t('accounts.batchRunning'), 'info');
+        return;
+    }
+    if (button) {
+        button.disabled = true;
+        button.classList?.add('is-loading');
+        button.setAttribute?.('aria-busy', 'true');
+    }
+    try {
+        const job = await apiCall('POST', '/admin/accounts/batch-login', proxy ? { text, proxy } : { text });
+        batchLoginJobId = job.job_id;
+        renderBatchLogin(job);
+        batchLoginTimer = setTimeout(() => pollBatchLogin(job.job_id), 1500);
+    } catch (error) {
+        showToast(`${t('accounts.batchFailed')}: ${error.message}`, 'error');
     } finally {
         if (button) {
             button.disabled = false;
@@ -1904,7 +2016,13 @@ function initEventListeners() {
     // Confirm add account
     const confirmBtn = document.getElementById('confirmAddAccount');
     if (confirmBtn) {
-        confirmBtn.addEventListener('click', startLoginSession);
+        confirmBtn.addEventListener('click', startBatchLogin);
+    }
+
+    // Optional interactive login (accounts without a stored password / TOTP)
+    const manualLoginBtn = document.getElementById('startManualLogin');
+    if (manualLoginBtn) {
+        manualLoginBtn.addEventListener('click', startLoginSession);
     }
 
     // Add account modal close buttons

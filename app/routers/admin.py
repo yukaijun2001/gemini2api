@@ -2,6 +2,7 @@ import asyncio
 import logging
 import os
 import platform
+import secrets
 import sys
 import time
 from datetime import datetime
@@ -461,6 +462,50 @@ async def get_account_login_session(session_id: str):
     return result
 
 
+async def _commit_login_session(worker, session, result) -> dict:
+    """Turn a completed worker login into a pool account (shared by both
+    interactive and credential imports). Raises the same exceptions as before;
+    the caller maps them to HTTP responses and discards the browser profile.
+    """
+    try:
+        items = cookies_from_browser(result.get("cookies") or [])
+        psid, psidts = _session_pair_of(items, None, None)
+        account = await account_pool.add_account(
+            psid=psid,
+            psidts=psidts,
+            label="",
+            cookies=items,
+            proxy=session.proxy,
+            auth_user=int(result.get("auth_user") or 0),
+            expected_email=str(result.get("email") or ""),
+            account_id=session.account_id,
+        )
+    except Exception:
+        await worker.discard_account(session.account_id)
+        raise
+    _log_full_cookie_set(account.id, items)
+    _sync_persisted_config(account, account.psid, account.psidts)
+    _record_keepalive_mode(account, keepalive_modes.MODE_SERVER)
+    try:
+        probe = await account_pool.probe_account_models(account.id)
+    except Exception as exc:
+        logger.warning("Account %s: post-login model probe failed: %s", account.id, exc)
+        probe = None
+    email = str(getattr(account.client, "email", "") or result.get("email") or "")
+    return {
+        "id": account.id,
+        "label": email,
+        "email": email,
+        "status": account.status.value,
+        "tier": (probe or {}).get("tier") or (
+            getattr(account.client, "account_tier", "") if account.client else ""
+        ),
+        "models": ((probe or {}).get("model_probe") or {}).get("models", []),
+        "browser_session": account.browser_session_state,
+        "browser_session_email": account.browser_session_email,
+    }
+
+
 @router.post("/accounts/login-session/{session_id}/complete")
 async def complete_account_login_session(session_id: str):
     session = login_sessions.get(session_id)
@@ -484,25 +529,11 @@ async def complete_account_login_session(session_id: str):
             content={"error": {"message": str(e), "type": "login_not_completed"}},
         )
     try:
-        items = cookies_from_browser(result.get("cookies") or [])
-        psid, psidts = _session_pair_of(items, None, None)
+        account = await _commit_login_session(worker, session, result)
     except CookieImportError as e:
-        await worker.discard_account(session.account_id)
         login_sessions.pop(session_id)
         return _invalid_cookies(e)
-    try:
-        account = await account_pool.add_account(
-            psid=psid,
-            psidts=psidts,
-            label="",
-            cookies=items,
-            proxy=session.proxy,
-            auth_user=int(result.get("auth_user") or 0),
-            expected_email=str(result.get("email") or ""),
-            account_id=session.account_id,
-        )
     except DuplicateAccountError as e:
-        await worker.discard_account(session.account_id)
         login_sessions.pop(session_id)
         content = {
             "message": str(e), "type": "duplicate_account",
@@ -513,7 +544,6 @@ async def complete_account_login_session(session_id: str):
             content["label"] = e.email
         return JSONResponse(status_code=409, content={"error": content})
     except BrowserSessionVerificationError as e:
-        await worker.discard_account(session.account_id)
         login_sessions.pop(session_id)
         return JSONResponse(
             status_code=503,
@@ -523,39 +553,15 @@ async def complete_account_login_session(session_id: str):
             }},
         )
     except Exception as e:
-        await worker.discard_account(session.account_id)
         login_sessions.pop(session_id)
-        values = [psid, psidts, *(c.value for c in items)]
+        values = [str(c.get("value") or "") for c in (result.get("cookies") or [])]
         return JSONResponse(
             status_code=500,
             content={"error": {"message": _without_cookie_values(str(e), values),
                                "type": "add_account_error"}},
         )
-    _log_full_cookie_set(account.id, items)
-    _sync_persisted_config(account, account.psid, account.psidts)
-    _record_keepalive_mode(account, keepalive_modes.MODE_SERVER)
-    try:
-        probe = await account_pool.probe_account_models(account.id)
-    except Exception as exc:
-        logger.warning("Account %s: post-login model probe failed: %s", account.id, exc)
-        probe = None
     login_sessions.pop(session_id)
-    email = str(getattr(account.client, "email", "") or result.get("email") or "")
-    return {
-        "status": "ok",
-        "account": {
-            "id": account.id,
-            "label": email,
-            "email": email,
-            "status": account.status.value,
-            "tier": (probe or {}).get("tier") or (
-                getattr(account.client, "account_tier", "") if account.client else ""
-            ),
-            "models": ((probe or {}).get("model_probe") or {}).get("models", []),
-            "browser_session": account.browser_session_state,
-            "browser_session_email": account.browser_session_email,
-        },
-    }
+    return {"status": "ok", "account": account}
 
 
 @router.delete("/accounts/login-session/{session_id}")
@@ -568,6 +574,249 @@ async def cancel_account_login_session(session_id: str):
     except BrowserWorkerError:
         logger.debug("worker login session already gone: %s", session_id, exc_info=True)
     login_sessions.pop(session_id)
+    return {"status": "ok", "cancelled": True}
+
+
+# ---------------------------------------------------------------------------
+# Batch credential import
+#
+# Input lines are ``email----password----2fa``. The 2FA column is the
+# base32 TOTP secret (the same key you paste on https://2fa.vip/). The site
+# computes the six digits locally with RFC 6238; the worker uses the identical
+# algorithm, so no third-party website has to be reachable during a batch.
+# ---------------------------------------------------------------------------
+
+_BATCH_LOGIN_JOBS: dict[str, dict] = {}
+_BATCH_LOGIN_MAX_LINES = 50
+_BATCH_LOGIN_JOB_TTL = 6 * 60 * 60
+
+
+class BatchLoginRequest(BaseModel):
+    text: str = Field(min_length=1, max_length=20000)
+    proxy: Optional[str] = None
+
+
+def _parse_batch_accounts(text: str) -> list[dict]:
+    entries: list[dict] = []
+    errors: list[str] = []
+    for number, raw in enumerate(str(text or "").splitlines(), start=1):
+        line = raw.strip()
+        if not line or line.startswith("#"):
+            continue
+        parts = [part.strip() for part in line.split("----")]
+        if len(parts) < 2:
+            errors.append(f"line {number}: expected email----password----2fa")
+            continue
+        email, password = parts[0], parts[1]
+        totp_secret = "----".join(parts[2:]).strip() if len(parts) > 2 else ""
+        if "@" not in email or email.startswith("@") or email.endswith("@"):
+            errors.append(f"line {number}: invalid email")
+            continue
+        if not password:
+            errors.append(f"line {number}: password is empty")
+            continue
+        entries.append({
+            "line": number,
+            "email": email,
+            "password": password,
+            "totp_secret": totp_secret,
+        })
+    if errors:
+        raise ValueError("; ".join(errors[:8]))
+    if not entries:
+        raise ValueError("no account lines found")
+    if len(entries) > _BATCH_LOGIN_MAX_LINES:
+        raise ValueError(f"at most {_BATCH_LOGIN_MAX_LINES} accounts per batch")
+    return entries
+
+
+def _purge_batch_jobs() -> None:
+    cutoff = time.time() - _BATCH_LOGIN_JOB_TTL
+    for job_id, job in list(_BATCH_LOGIN_JOBS.items()):
+        if job.get("created_at", 0) < cutoff:
+            _BATCH_LOGIN_JOBS.pop(job_id, None)
+    while len(_BATCH_LOGIN_JOBS) > 20:
+        oldest = min(_BATCH_LOGIN_JOBS, key=lambda key: _BATCH_LOGIN_JOBS[key]["created_at"])
+        _BATCH_LOGIN_JOBS.pop(oldest, None)
+
+
+def _batch_snapshot(job: dict) -> dict:
+    return {
+        "job_id": job["job_id"],
+        "state": job["state"],
+        "total": job["total"],
+        "done": job["done"],
+        "error": job.get("error", ""),
+        "items": [
+            {
+                "line": item.get("line", 0),
+                "email": item.get("email", ""),
+                "state": item.get("state", "queued"),
+                "stage": item.get("stage", ""),
+                "account_id": item.get("account_id", ""),
+                "tier": item.get("tier", ""),
+                "models": item.get("models", []),
+                "error": item.get("error", ""),
+            }
+            for item in job["items"]
+        ],
+    }
+
+
+async def _batch_import_one(worker, entry: dict, proxy: str, item: dict) -> None:
+    """Sign in one account and import it. Mutates ``item`` with progress."""
+    account_id = account_pool.reserve_account_id()
+    item["account_id"] = account_id
+    item["stage"] = "starting"
+    created = await worker.create_login_session(
+        account_id,
+        proxy=proxy,
+        email=entry["email"],
+        password=entry["password"],
+        totp_secret=entry["totp_secret"],
+    )
+    session_id = str(created.get("session_id") or "")
+    if not session_id:
+        raise RuntimeError("browser worker returned no login session id")
+    session = login_sessions.create(
+        account_id=str(created.get("account_id") or account_id),
+        proxy=proxy,
+        expires_at=float(created.get("expires_at") or 0),
+        session_id=session_id,
+    )
+    deadline = time.time() + 360
+    try:
+        while True:
+            if time.time() >= deadline:
+                raise RuntimeError("timed out waiting for the Google sign-in")
+            status = await worker.get_login_session(session_id)
+            state = str(status.get("state") or "")
+            progress = str(status.get("progress") or "")
+            if progress:
+                item["stage"] = progress
+            if state == "logged_in":
+                break
+            if state in ("failed", "expired", "cancelled"):
+                raise RuntimeError(
+                    str(status.get("automation_error") or status.get("error")
+                        or f"login {state}")
+                )
+            await asyncio.sleep(2.0)
+        item["stage"] = "importing"
+        result = await worker.complete_login_session(session_id)
+        summary = await _commit_login_session(worker, session, result)
+        item.update({
+            "state": "done",
+            "stage": "done",
+            "email": summary.get("email") or entry["email"],
+            "tier": summary.get("tier", ""),
+            "models": summary.get("models", []),
+            "account_id": summary.get("id", account_id),
+        })
+    finally:
+        login_sessions.pop(session_id)
+        # Complete removes the worker session; cancel is a no-op then. On any
+        # failure it also deletes the half-signed-in profile.
+        try:
+            await worker.cancel_login_session(session_id)
+        except Exception:
+            logger.debug("batch login: worker session cleanup failed", exc_info=True)
+
+
+async def _run_batch_login(job: dict, entries: list[dict], proxy: str) -> None:
+    try:
+        worker = _require_browser_worker()
+    except BrowserWorkerError as exc:
+        job["state"] = "failed"
+        job["error"] = str(exc)
+        return
+    for entry, item in zip(entries, job["items"]):
+        if job.get("cancelled"):
+            item["state"] = "cancelled"
+            item["stage"] = "cancelled"
+            continue
+        item["state"] = "running"
+        try:
+            await _batch_import_one(worker, entry, proxy, item)
+        except DuplicateAccountError as exc:
+            item.update({
+                "state": "duplicate",
+                "stage": "duplicate",
+                "email": exc.email or entry["email"],
+                "error": str(exc),
+            })
+        except Exception as exc:
+            message = str(exc)
+            # Never echo the password / TOTP secret back to the panel.
+            for secret in (entry["password"], entry["totp_secret"]):
+                if secret:
+                    message = message.replace(secret, "***")
+            item.update({"state": "failed", "stage": "failed", "error": message})
+        finally:
+            job["done"] += 1
+    job["state"] = "done"
+
+
+@router.post("/accounts/batch-login")
+async def start_batch_login(req: BatchLoginRequest):
+    try:
+        entries = _parse_batch_accounts(req.text)
+    except ValueError as exc:
+        return _invalid_request(str(exc))
+    try:
+        proxy = normalize_proxy(req.proxy)
+    except ValueError as exc:
+        return _invalid_request(f"Invalid proxy: {exc}")
+    try:
+        _require_browser_worker()
+    except BrowserWorkerError as exc:
+        return JSONResponse(
+            status_code=503,
+            content={"error": {"message": str(exc), "type": "browser_worker_unavailable"}},
+        )
+    _purge_batch_jobs()
+    job = {
+        "job_id": secrets.token_urlsafe(18),
+        "state": "running",
+        "total": len(entries),
+        "done": 0,
+        "error": "",
+        "created_at": time.time(),
+        "items": [
+            {
+                "line": entry["line"],
+                "email": entry["email"],
+                "state": "queued",
+                "stage": "queued",
+            }
+            for entry in entries
+        ],
+    }
+    _BATCH_LOGIN_JOBS[job["job_id"]] = job
+    task = asyncio.create_task(_run_batch_login(job, entries, proxy))
+    job["_task"] = task
+    task.add_done_callback(lambda _: job.pop("_task", None))
+    return {"status": "ok", **_batch_snapshot(job)}
+
+
+@router.get("/accounts/batch-login/{job_id}")
+async def get_batch_login(job_id: str):
+    _purge_batch_jobs()
+    job = _BATCH_LOGIN_JOBS.get(str(job_id))
+    if job is None:
+        return JSONResponse(
+            status_code=404,
+            content={"error": {"message": "batch job not found", "type": "not_found"}},
+        )
+    return _batch_snapshot(job)
+
+
+@router.delete("/accounts/batch-login/{job_id}")
+async def cancel_batch_login(job_id: str):
+    job = _BATCH_LOGIN_JOBS.get(str(job_id))
+    if job is None:
+        return {"status": "ok", "cancelled": False}
+    job["cancelled"] = True
     return {"status": "ok", "cancelled": True}
 
 

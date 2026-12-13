@@ -197,6 +197,7 @@ def _harness() -> str:
         const _apiCalls = [];
         async function apiCall(method, path) { _apiCalls.push(method + ' ' + path); return _ARGV.response; }
         """)
+        + "let accountsCache = [];\n"
         + f"const EMPTY_STREAK_THRESHOLD = {threshold.group(1)};\n"
         + "\n".join(pieces)
         + textwrap.dedent("""

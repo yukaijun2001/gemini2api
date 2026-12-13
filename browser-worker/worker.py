@@ -12,6 +12,7 @@ import asyncio
 import base64
 import binascii
 import hashlib
+import hmac
 import json
 import logging
 import os
@@ -19,6 +20,7 @@ import re
 import secrets
 import shutil
 import socket
+import struct
 import time
 from collections import deque
 from collections.abc import AsyncIterator
@@ -196,6 +198,10 @@ class LoginSession:
     proxy: str = ""
     state: str = "starting"
     email: str = ""
+    password: str = field(default="", repr=False)
+    totp_secret: str = field(default="", repr=False)
+    progress: str = "starting"
+    automation_error: str = ""
     auth_user: int = 0
     error: str = ""
     display: str = ""
@@ -206,6 +212,7 @@ class LoginSession:
     context: BrowserContext | None = field(default=None, repr=False)
     page: Page | None = field(default=None, repr=False)
     poll_task: Any = field(default=None, repr=False)
+    automation_task: Any = field(default=None, repr=False)
 
     def snapshot(self) -> dict[str, Any]:
         return {
@@ -213,6 +220,8 @@ class LoginSession:
             "account_id": self.account_id,
             "state": self.state,
             "email": self.email,
+            "progress": self.progress,
+            "automation_error": self.automation_error,
             "auth_user": self.auth_user,
             "error": self.error,
             "expires_at": self.expires_at,
@@ -224,6 +233,42 @@ class LoginSessionRequest(BaseModel):
     proxy: str = ""
     locale: str = "en-US"
     timezone_id: str = "UTC"
+    # Optional credential import. When email + password are present the worker
+    # signs in automatically (password + standard TOTP) instead of waiting for
+    # a human in the noVNC window.
+    email: str = ""
+    password: str = Field(default="", repr=False)
+    totp_secret: str = Field(default="", repr=False)
+
+
+def totp_code(secret: str, at: float | None = None, period: int = 30,
+              digits: int = 6) -> str:
+    """RFC 6238 TOTP (SHA-1), identical to what 2fa.vip computes locally.
+
+    2fa.vip advertises that the key never leaves the browser and calculates the
+    code locally with the standard algorithm. Doing the same here means the
+    server does not depend on a third-party website being reachable, and the
+    six digits match what that page would show for the same secret.
+    """
+    raw = str(secret or "").strip()
+    if raw.lower().startswith("otpauth://"):
+        try:
+            raw = (parse_qs(urlsplit(raw).query).get("secret") or [""])[0]
+        except ValueError:
+            raw = ""
+    cleaned = re.sub(r"[\s-]+", "", raw).upper().rstrip("=")
+    if not cleaned:
+        raise ValueError("the 2FA secret is empty")
+    cleaned += "=" * ((8 - len(cleaned) % 8) % 8)
+    try:
+        key = base64.b32decode(cleaned, casefold=True)
+    except (binascii.Error, ValueError) as exc:
+        raise ValueError("the 2FA secret is not valid base32") from exc
+    counter = int((time.time() if at is None else at) // period)
+    digest = hmac.new(key, struct.pack(">Q", counter), hashlib.sha1).digest()
+    offset = digest[-1] & 0x0F
+    value = int.from_bytes(digest[offset:offset + 4], "big") & 0x7FFFFFFF
+    return str(value % (10 ** digits)).zfill(digits)
 
 
 class BrowserWorker:
@@ -554,6 +599,17 @@ class BrowserWorker:
                     pass
 
     async def _cleanup_login_processes(self, session: LoginSession) -> None:
+        task = session.automation_task
+        session.automation_task = None
+        if task is not None and task is not asyncio.current_task():
+            task.cancel()
+            try:
+                await task
+            except asyncio.CancelledError:
+                pass
+            except Exception:
+                logger.debug("login automation cleanup failed for %s",
+                             session.session_id, exc_info=True)
         context = session.context
         session.context = None
         session.page = None
@@ -669,12 +725,260 @@ class BrowserWorker:
             await self._cleanup_login_processes(session)
             raise
 
+    @staticmethod
+    async def _visible(page: Page, selectors: tuple[str, ...]):
+        """First visible locator among *selectors*, or None.
+
+        Google changes the sign-in DOM regularly (v2 / v3 / country variants),
+        so every step accepts several selectors and simply polls for one that
+        is visible instead of betting on a single id.
+        """
+        for selector in selectors:
+            try:
+                locator = page.locator(selector).first
+                if await locator.count() and await locator.is_visible():
+                    return locator
+            except PlaywrightError:
+                continue
+        return None
+
+    @classmethod
+    async def _fill_first(cls, page: Page, selectors: tuple[str, ...],
+                          value: str) -> bool:
+        locator = await cls._visible(page, selectors)
+        if locator is None:
+            return False
+        try:
+            await locator.fill(value, timeout=4000)
+            return True
+        except PlaywrightError:
+            return False
+
+    @classmethod
+    async def _click_first(cls, page: Page, selectors: tuple[str, ...]) -> bool:
+        locator = await cls._visible(page, selectors)
+        if locator is None:
+            return False
+        try:
+            await locator.click(timeout=4000)
+            return True
+        except PlaywrightError:
+            try:
+                await locator.click(timeout=4000, force=True)
+                return True
+            except PlaywrightError:
+                return False
+
+    async def _automate_google_login(self, session: LoginSession) -> None:
+        """Drive Google's sign-in form with email / password / TOTP.
+
+        The browser is still a real headful Chromium behind Xvfb, so the
+        attestation and cookie jar are exactly the same as an interactive
+        login. Only the form filling is scripted. Any step we cannot recognise
+        fails closed (the session ends with an error) instead of leaving a
+        half-signed-in profile behind.
+        """
+        page = session.page
+        deadline = time.time() + min(LOGIN_TIMEOUT, 300)
+        session.progress = "opening"
+        email = (session.email or "").strip()
+        password = session.password or ""
+        totp_secret = (session.totp_secret or "").strip()
+        submitted_password = False
+        submitted_totp = False
+        totp_attempts = 0
+        totp_last_submit = 0.0
+        try:
+            while time.time() < deadline:
+                if self._login_sessions.get(session.session_id) is not session:
+                    return
+                if session.state not in ("starting", "awaiting_login", "signing_in"):
+                    return
+                if page is None or page.is_closed():
+                    raise RuntimeError("the login browser was closed")
+                try:
+                    identity = await self._read_page_identity(page)
+                except PlaywrightError:
+                    identity = ""
+                if identity:
+                    session.progress = "signed_in"
+                    return
+                url = str(page.url or "")
+                if "accounts.google.com" not in url:
+                    # The Gemini app redirects to Google sign-in when the
+                    # profile is empty. If it is still on Gemini without an
+                    # identity the cookies are stale, but a fresh profile may
+                    # also show a landing page with a "Sign in" button.
+                    if "gemini.google.com" in url:
+                        session.progress = "waiting_gemini"
+                        await self._click_first(page, (
+                            'a:has-text("Sign in")',
+                            'button:has-text("Sign in")',
+                            'a:has-text("登录")',
+                            'button:has-text("登录")',
+                        ))
+                    await asyncio.sleep(0.8)
+                    continue
+                session.state = "signing_in"
+
+                email_box = await self._visible(page, (
+                    'input[type="email"]',
+                    'input[name="identifier"]',
+                    "input#identifierId",
+                ))
+                if email_box is not None:
+                    value = ""
+                    try:
+                        value = await email_box.input_value()
+                    except PlaywrightError:
+                        pass
+                    if not value.strip():
+                        session.progress = "email"
+                        await email_box.fill(email, timeout=8000)
+                    next_clicked = await self._click_first(page, (
+                        "#identifierNext button", "#identifierNext",
+                        'button:has-text("Next")', 'div[role="button"]:has-text("Next")',
+                        'button:has-text("下一步")', 'div[role="button"]:has-text("下一步")',
+                    ))
+                    if next_clicked:
+                        session.progress = "email_submitted"
+                        await asyncio.sleep(1.2)
+                    continue
+
+                password_box = await self._visible(page, (
+                    'input[type="password"]',
+                    'input[name="Passwd"]',
+                ))
+                if password_box is not None:
+                    if not submitted_password:
+                        session.progress = "password"
+                        await password_box.fill(password, timeout=8000)
+                        submitted_password = True
+                    clicked = await self._click_first(page, (
+                        "#passwordNext button", "#passwordNext",
+                        'button:has-text("Next")', 'div[role="button"]:has-text("Next")',
+                        'button:has-text("下一步")', 'div[role="button"]:has-text("下一步")',
+                    ))
+                    if clicked:
+                        session.progress = "password_submitted"
+                        await asyncio.sleep(1.5)
+                    continue
+
+                totp_box = await self._visible(page, (
+                    "input#totpPin", 'input[name="totpPin"]',
+                    'input[type="tel"]', 'input[autocomplete="one-time-code"]',
+                    'input[aria-label*="code" i]',
+                ))
+                if totp_box is not None:
+                    if not totp_secret:
+                        raise RuntimeError(
+                            "this account requires a 2FA code but no TOTP secret was supplied"
+                        )
+                    stale = (submitted_totp and totp_attempts < 2
+                             and time.time() - totp_last_submit > 6)
+                    if not submitted_totp or stale:
+                        session.progress = "totp"
+                        # Generate the code immediately before typing so it
+                        # does not straddle a 30-second boundary.
+                        try:
+                            code = totp_code(totp_secret)
+                        except ValueError as exc:
+                            raise RuntimeError(str(exc)) from exc
+                        if stale:
+                            try:
+                                await totp_box.fill("", timeout=3000)
+                            except PlaywrightError:
+                                pass
+                        await totp_box.fill(code, timeout=8000)
+                        submitted_totp = True
+                        totp_attempts += 1
+                        totp_last_submit = time.time()
+                    clicked = await self._click_first(page, (
+                        "#totpNext button", "#totpNext",
+                        'button:has-text("Next")', 'div[role="button"]:has-text("Next")',
+                        'button:has-text("Verify")', 'div[role="button"]:has-text("Verify")',
+                        'button:has-text("下一步")', 'div[role="button"]:has-text("下一步")',
+                        'button:has-text("验证")', 'div[role="button"]:has-text("验证")',
+                    ))
+                    if clicked:
+                        session.progress = "totp_submitted"
+                        await asyncio.sleep(1.5)
+                    continue
+
+                # The default 2FA challenge may be "tap Yes on your phone".
+                # Switch to the authenticator-code method when we can see it.
+                clicked = await self._click_first(page, (
+                    'div[role="link"]:has-text("Authenticator")',
+                    'li:has-text("Authenticator")',
+                    'div[role="button"]:has-text("Authenticator")',
+                    'text=/Get a verification code from the .*Authenticator/i',
+                    'text=/Use your authenticator app/i',
+                    'text=/Authenticator app/i',
+                    'text=/验证器|身份验证器|身份验证应用/',
+                ))
+                if clicked:
+                    session.progress = "totp_choose"
+                    await asyncio.sleep(1.0)
+                    continue
+                clicked = await self._click_first(page, (
+                    'button:has-text("Try another way")',
+                    'div[role="button"]:has-text("Try another way")',
+                    'text=/Try another way|尝试其他方式|尝试其他验证方式/',
+                ))
+                if clicked:
+                    session.progress = "totp_choose"
+                    await asyncio.sleep(1.0)
+                    continue
+
+                # Post-login interstitials.
+                clicked = await self._click_first(page, (
+                    'button:has-text("Not now")',
+                    'div[role="button"]:has-text("Not now")',
+                    'button:has-text("No thanks")',
+                    'button:has-text("不用了")',
+                    'button:has-text("暂不")',
+                    'button:has-text("I agree")',
+                    'button:has-text("Accept all")',
+                    'button:has-text("同意")',
+                    'button:has-text("接受")',
+                ))
+                if clicked:
+                    session.progress = "interstitial"
+                    await asyncio.sleep(1.0)
+                    continue
+
+                # Surface Google's own error text instead of timing out.
+                try:
+                    body = await page.inner_text("body", timeout=1500)
+                except PlaywrightError:
+                    body = ""
+                for marker in (
+                    "Couldn't find your Google Account",
+                    "Wrong password",
+                    "This browser or app may not be secure",
+                    "Try again later",
+                    "尝试次数过多",
+                    "找不到您的 Google 账号",
+                    "密码错误",
+                ):
+                    if marker.casefold() in body.casefold():
+                        raise RuntimeError(f"Google sign-in rejected: {marker}")
+                await asyncio.sleep(0.8)
+            raise RuntimeError("timed out while signing in to Google")
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:
+            session.automation_error = str(exc)
+            session.state = "failed"
+            session.error = str(exc)
+            logger.warning("automated login failed for %s: %s", session.session_id, exc)
+
     async def _watch_login(self, session: LoginSession) -> None:
         try:
             while True:
                 if self._login_sessions.get(session.session_id) is not session:
                     return
-                if session.state not in ("starting", "awaiting_login"):
+                if session.state not in ("starting", "awaiting_login", "signing_in"):
                     return
                 if time.time() >= session.expires_at:
                     await self._cleanup_login_session(
@@ -740,6 +1044,9 @@ class BrowserWorker:
                 account_id=request.account_id,
                 profile_dir=self._profile_dir(request.account_id),
                 proxy=request.proxy.strip(),
+                email=request.email.strip(),
+                password=request.password,
+                totp_secret=request.totp_secret.strip(),
                 expires_at=time.time() + LOGIN_TIMEOUT,
             )
             self._login_sessions[session_id] = session
@@ -754,6 +1061,10 @@ class BrowserWorker:
                 )
                 raise
             session.poll_task = asyncio.create_task(self._watch_login(session))
+            if session.email and session.password:
+                session.automation_task = asyncio.create_task(
+                    self._automate_google_login(session)
+                )
             return session.snapshot()
 
     def get_login_session(self, session_id: str) -> LoginSession | None:
