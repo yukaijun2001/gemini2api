@@ -1619,6 +1619,20 @@ async def account_snapshot(account_id: str) -> dict[str, Any]:
               .map((b) => b.getAttribute('aria-label') || (b.innerText || '').trim())
               .filter(Boolean)
               .slice(0, 80),
+            temporaryNodes: [...document.querySelectorAll('*')]
+              .filter((n) => {
+                const label = (n.getAttribute && (n.getAttribute('aria-label') || '')) || '';
+                const text = (n.childElementCount === 0 && (n.textContent || '')) || '';
+                return /temporary|临时/i.test(label + ' ' + text);
+              })
+              .slice(0, 20)
+              .map((n) => ({
+                tag: n.tagName,
+                aria: n.getAttribute('aria-label') || '',
+                cls: (n.className && String(n.className).slice(0, 80)) || '',
+                text: (n.textContent || '').trim().slice(0, 80),
+              })),
+            storageKeys: Object.keys(localStorage).filter((k) => /temp|ghost|incognito/i.test(k)),
           };
         }""", list(MODEL_TEXT_SELECTORS))
     except PlaywrightError as exc:
