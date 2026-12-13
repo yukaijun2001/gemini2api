@@ -912,7 +912,27 @@ class BrowserWorker:
         wanted = target.split("#", 1)[0]
         # Always reload for a stateless/new-chat request, even when the URL is
         # already /app: Gemini may keep the old conversation DOM at /app.
-        if new_chat or current != wanted:
+        if new_chat:
+            # Prefer the SPA "New chat" action: a full reload of Gemini can be
+            # slow and, in some builds, restores the previous conversation.
+            new_chat_link = page.locator(
+                "a[aria-label='New chat'], a[aria-label='新对话'], "
+                "button[aria-label='New chat'], button[aria-label='新对话']"
+            ).first
+            if await new_chat_link.count():
+                await new_chat_link.click(timeout=4000)
+            else:
+                await page.goto(target, wait_until="domcontentloaded", timeout=60000)
+            try:
+                await page.wait_for_selector(
+                    "[contenteditable='true']:visible, textarea:visible",
+                    state="visible", timeout=30000,
+                )
+            except PlaywrightError:
+                pass
+            await asyncio.sleep(0.3)
+            await self._verify_page_identity(account, account.expected_email)
+        elif current != wanted:
             await page.goto(target, wait_until="domcontentloaded", timeout=60000)
             try:
                 await page.wait_for_selector(
