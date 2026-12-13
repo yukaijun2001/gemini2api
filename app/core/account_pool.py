@@ -222,13 +222,14 @@ def _is_5xx(exc: Exception) -> bool:
 
 
 def _browser_proxy_supported(proxy: str) -> bool:
-    """Playwright's Chromium cannot authenticate to SOCKS5 proxies.
+    """Proxied accounts use the HTTP client for now.
 
-    Such accounts still work through the HTTP client (curl_cffi supports
-    authenticated SOCKS5); use that path instead of failing the browser open.
+    Playwright cannot authenticate to SOCKS5, and switching an existing
+    browser profile to a new egress IP leaves the Gemini page signed out.
+    The HTTP client supports both HTTP and SOCKS5 proxy auth and reuses the
+    account cookie jar, so it is the reliable path behind a proxy.
     """
-    raw = str(proxy or "").strip().lower()
-    return not (raw.startswith("socks5://") and "@" in raw)
+    return not bool(str(proxy or "").strip())
 
 
 def _is_retryable(exc: Exception) -> bool:
@@ -2044,7 +2045,8 @@ class AccountPool:
         hit a half-hydrated page that fails before the account warms up.
         """
         for account in list(self._accounts):
-            if account.status != AccountStatus.ACTIVE or account.client is None:
+            if (account.status != AccountStatus.ACTIVE or account.client is None
+                    or not _browser_proxy_supported(account.proxy)):
                 continue
             try:
                 await self._browser_worker_open(account)
