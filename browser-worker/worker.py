@@ -991,7 +991,13 @@ class BrowserWorker:
         )
 
     async def _open_conversation(self, account: AccountBrowser, cid: str, target: str) -> None:
-        """Navigate to exactly one conversation and prove the URL landed there."""
+        """Navigate to exactly one conversation and prove its history rendered.
+
+        Gemini's SPA accepts the URL before the conversation messages are
+        mounted. Typing at that moment starts a *new* chat with a new id, which
+        silently drops the previous context. Wait for the rendered history (and
+        keep checking the URL) before letting the caller type anything.
+        """
         page = account.page
         if page is None:
             raise RuntimeError("browser page is not available")
@@ -1005,16 +1011,27 @@ class BrowserWorker:
                 if attempt == 1:
                     raise RuntimeError(f"could not open Gemini conversation {cid}") from exc
                 continue
-            await asyncio.sleep(0.3)
-            if not cid or self._conversation_cid(page.url) == cid:
-                return
+            deadline = time.monotonic() + 25.0
+            rendered = 0
+            last_len = 0
+            while time.monotonic() < deadline:
+                if cid and self._conversation_cid(page.url) != cid:
+                    break
+                rendered, last_text = await self._model_snapshot(
+                    page, MODEL_TEXT_SELECTORS, strict=True,
+                )
+                last_len = len(last_text or "")
+                if rendered > 0 and last_len > 0:
+                    return
+                await asyncio.sleep(0.3)
+            if attempt == 1:
+                raise RuntimeError(
+                    f"Gemini conversation {cid} did not render its history "
+                    f"(messages={rendered}, last_text_len={last_len}, url={page.url})"
+                )
             # A deleted/expired conversation redirects to /app. Retry once; if
             # it still does not land on the requested chat, fail closed. The
             # gateway then resends the full history as a new conversation.
-            if attempt == 1:
-                raise RuntimeError(
-                    f"Gemini conversation {cid} did not open (landed on {page.url})"
-                )
 
     async def _prepare_conversation(self, account: AccountBrowser, key: str) -> None:
         """Switch the persistent page to the requested conversation or a new chat.
@@ -1375,7 +1392,17 @@ class BrowserWorker:
                     len(before_text or ""), len(candidate or ""), page.url.split("?")[0],
                 )
             account.last_activity = time.monotonic()
+            requested_cid = self._conversation_cid(str(request.conversation_id or ""))
             page_cid = self._conversation_cid(page.url)
+            if requested_cid and page_cid != requested_cid:
+                # Gemini forked the turn into another chat (usually because the
+                # requested history had not rendered when we typed). Returning
+                # that answer would silently drop the previous context, so fail
+                # closed: the gateway resends the full history as a new chat.
+                raise RuntimeError(
+                    "Gemini left the requested conversation while answering "
+                    f"(requested={requested_cid}, landed={page_cid or page.url})"
+                )
             conversation_key = str(request.conversation_id or "").strip()
             browser_conversation_id = ""
             if page_cid:
