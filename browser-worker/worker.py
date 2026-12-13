@@ -811,11 +811,16 @@ class BrowserWorker:
         if not identity:
             # A redirect / transient error page can hide WIZ_global_data for a
             # moment. Do not close the context: the caller retries a reload.
+            logger.warning("identity unavailable account=%s url=%s",
+                           account.account_id, page.url.split("?")[0])
             account.page_email = ""
             account.identity_verified = False
             account.state = "identity_unavailable"
             return
         if identity.casefold() != expected_email.strip().casefold():
+            logger.warning("identity mismatch account=%s expected=%s got=%s url=%s",
+                           account.account_id, expected_email, identity,
+                           page.url.split("?")[0])
             account.page_email = str(identity or "")
             account.identity_verified = False
             account.state = "identity_mismatch"
