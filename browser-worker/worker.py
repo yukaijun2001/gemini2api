@@ -1300,7 +1300,7 @@ class BrowserWorker:
         while time.monotonic() < deadline:
             opener = self._mode_picker(page)
             try:
-                if await opener.count():
+                if await opener.count() and await opener.is_enabled():
                     return opener
             except PlaywrightError:
                 pass
@@ -1327,7 +1327,10 @@ class BrowserWorker:
             await page.wait_for_selector(
                 "[role='menuitemradio']", state="visible", timeout=3000,
             )
-            await asyncio.sleep(0.25)
+            # The menu exists before Angular finishes wiring its click handlers;
+            # a click in that window is silently ignored and leaves the model on
+            # Auto. Let it settle before selecting.
+            await asyncio.sleep(0.7)
             if await page.locator("[role='menuitemradio']").count() == 0:
                 return None
         except PlaywrightError:
@@ -1428,6 +1431,27 @@ class BrowserWorker:
                         pass
                     return True
                 await asyncio.sleep(0.15)
+            # The menu may still be open with a swallowed first click. Retry the
+            # DOM click in place before paying for a full reopen.
+            try:
+                still_open = await page.locator("[role='menuitemradio']").count()
+            except PlaywrightError:
+                still_open = 0
+            if still_open:
+                await self._click_menu_item(page, wanted, "menuitemradio")
+                await asyncio.sleep(0.5)
+                for _ in range(6):
+                    try:
+                        label = (await self._mode_picker(page).get_attribute("aria-label")) or ""
+                    except PlaywrightError:
+                        label = ""
+                    if not short or short.casefold() in label.casefold():
+                        try:
+                            await page.keyboard.press("Escape")
+                        except PlaywrightError:
+                            pass
+                        return True
+                    await asyncio.sleep(0.15)
             checked = ""
             if await self._open_mode_picker(page) is not None:
                 checked = await self._checked_menu_text(page)
@@ -1460,7 +1484,7 @@ class BrowserWorker:
                     pass
                 continue
             # The thinking submenu animates in beside the model menu.
-            await asyncio.sleep(0.25)
+            await asyncio.sleep(0.5)
             current = await page.evaluate("""() => {
               const items = [...document.querySelectorAll("[role='menuitemradio']")];
               const checked = items.find((n) =>
