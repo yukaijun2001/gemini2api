@@ -1342,6 +1342,7 @@ class BrowserWorker:
         except PlaywrightError:
             return False
         short = wanted.replace("4 ", "").strip()
+        logger.info("model select: wanted=%s picker_before=%r", wanted, label)
         if short and short.casefold() in label.casefold():
             return True
         for attempt in range(2):
@@ -1365,6 +1366,7 @@ class BrowserWorker:
             except PlaywrightError:
                 pass
             if selected and wanted.casefold() in checked.casefold():
+                logger.info("model select: attempt=%s checked=%r", attempt + 1, checked)
                 return True
             logger.warning(
                 "model selection retry %s: wanted %s, checked %r",
@@ -1691,11 +1693,22 @@ class BrowserWorker:
             self._remember_conversation(
                 account, conversation_key, page_cid, page.url,
             )
+            model_active_after = ""
+            try:
+                opener = self._mode_picker(page)
+                if await opener.count():
+                    model_active_after = (await opener.get_attribute("aria-label")) or ""
+            except PlaywrightError:
+                pass
+            logger.info(
+                "model after answer: requested=%s active=%r selected=%s",
+                request.model, model_active_after, model_selected,
+            )
             result = captures[-1].public()
             result["text"] = text
             result["model_requested"] = request.model
             result["model_selected"] = model_selected
-            result["model_active"] = model_active
+            result["model_active"] = model_active_after or model_active
             result["thinking_level_selected"] = thinking_selected
             result["conversation_id"] = browser_conversation_id or conversation_key
             result["conversation_url"] = page.url
