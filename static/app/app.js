@@ -809,11 +809,14 @@ function openTestAccountModal(accountId) {
         appendLog(`账号: ${email}`, '#e2e8f0');
         appendLog(`模型: ${model}`);
         appendLog('发送请求...');
+        const controller = new AbortController();
+        const timeoutMs = 70000;
+        const timer = setTimeout(() => controller.abort(), timeoutMs);
         try {
             const result = await apiCall('POST', `/admin/accounts/${encodeURIComponent(accountId)}/test`, {
                 model,
                 prompt: 'hi',
-            });
+            }, { signal: controller.signal, silent: true });
             const ms = result.elapsed_ms || 0;
             appendLog(`响应: ${result.ok ? 'OK' : 'FAILED'} (${ms}ms)`, result.ok ? '#34d399' : '#f87171');
             if (result.model_selected !== null && result.model_selected !== undefined) {
@@ -831,8 +834,13 @@ function openTestAccountModal(accountId) {
             appendLog(result.ok ? t('accounts.test.success') : t('accounts.test.failed'),
                 result.ok ? '#34d399' : '#f87171');
         } catch (error) {
-            appendLog(`${t('accounts.test.failed')}: ${error.message}`, '#f87171');
+            if (error && error.name === 'AbortError') {
+                appendLog('测试超时（70s），已取消', '#f87171');
+            } else {
+                appendLog(`${t('accounts.test.failed')}: ${error.message}`, '#f87171');
+            }
         } finally {
+            clearTimeout(timer);
             startBtn.disabled = false;
             startBtn.innerHTML = `<i class="fas fa-play"></i> ${escapeHtml(t('accounts.test.start'))}`;
             loadAccounts();

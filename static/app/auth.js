@@ -104,6 +104,10 @@ async function apiCall(method, path, body = null, options = {}) {
         headers
     };
 
+    if (options.signal) {
+        config.signal = options.signal;
+    }
+
     if (body && (method === 'POST' || method === 'PUT' || method === 'PATCH')) {
         config.body = JSON.stringify(body);
     }

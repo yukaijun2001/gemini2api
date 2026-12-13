@@ -1,3 +1,4 @@
+import asyncio
 import logging
 import os
 import platform
@@ -793,9 +794,27 @@ async def test_account_connection(account_id: str, req: TestAccountRequest):
     level = req.thinking_level.strip().lower()
     extended = level if level in ("low", "medium", "high") else False
     started = time.time()
+    # The browser path can otherwise wait through several 60s render windows.
+    # A diagnostic must return something within a bounded time.
+    timeout_seconds = 60.0
     try:
-        result = await account_pool.generate(
-            req.prompt, req.model, account_id=account_id, extended_thinking=extended,
+        result = await asyncio.wait_for(
+            account_pool.generate(
+                req.prompt, req.model, account_id=account_id, extended_thinking=extended,
+                browser_timeout_ms=45000,
+            ),
+            timeout=timeout_seconds,
+        )
+    except asyncio.TimeoutError:
+        return JSONResponse(
+            status_code=504,
+            content={
+                "ok": False,
+                "error": f"test timed out after {int(timeout_seconds)}s "
+                         "(browser slot did not produce an answer)",
+                "elapsed_ms": int((time.time() - started) * 1000),
+                "account_id": account_id,
+            },
         )
     except Exception as e:
         values = [v for a in account_pool.accounts for v in (a.psid, a.psidts)]

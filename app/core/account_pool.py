@@ -1995,7 +1995,8 @@ class AccountPool:
         _record_managed_chat(account.id, sent, observed)
 
     async def _browser_worker_generate(self, account: Account, prompt: str, model: str,
-                                       conversation_id: str, extended_thinking) -> dict | None:
+                                       conversation_id: str, extended_thinking,
+                                       browser_timeout_ms: int | None = None) -> dict | None:
         """Generate through the account's persistent Gemini browser slot.
 
         Returns a client-shaped result dict, or None when the browser worker is
@@ -2038,7 +2039,8 @@ class AccountPool:
 
         async def _generate_once() -> dict:
             return await worker.generate(
-                account.id, prompt, int(max(1.0, settings.browser_worker_timeout) * 1000),
+                account.id, prompt,
+                int(browser_timeout_ms or max(1.0, settings.browser_worker_timeout) * 1000),
                 model=model, conversation_id=conversation_id, thinking_level=level,
             )
 
@@ -2085,7 +2087,8 @@ class AccountPool:
 
     async def generate(self, prompt: str, model: str, conversation_id: str = "",
                        attachments: list | None = None, gem_id: str | None = None,
-                       account_id: str | None = None, extended_thinking: bool = False) -> dict:
+                       account_id: str | None = None, extended_thinking: bool = False,
+                       browser_timeout_ms: int | None = None) -> dict:
         # failover：某账号被可重试错误（5xx/未就绪/401·403）打回时，换下一个 active 账号重试，
         # 直到成功或无更多账号可试。5xx 限流账号进入冷却，401/403 标 expired。
         tried: set = set()
@@ -2116,6 +2119,7 @@ class AccountPool:
                         and not attachments and not gem_id):
                     result = await self._browser_worker_generate(
                         account, prompt, model, conversation_id, extended_thinking,
+                        browser_timeout_ms,
                     )
                 if result is None:
                     result = await account.client.generate(

@@ -2037,7 +2037,18 @@ async def generate_account(account_id: str, request: GenerateRequest) -> dict[st
     if account is None:
         raise HTTPException(status_code=404, detail="account is not open")
     try:
-        return await worker.generate(account, request)
+        return await asyncio.wait_for(
+            worker.generate(account, request),
+            timeout=max(30.0, request.timeout_ms / 1000 + 15),
+        )
+    except asyncio.TimeoutError:
+        # The page is holding the account lock; cancel it and reset the slot so
+        # the next request is not queued behind a dead render.
+        try:
+            await worker.close(account_id)
+        except Exception:
+            logger.exception("failed closing timed-out browser slot %s", account_id)
+        raise HTTPException(status_code=504, detail="browser generation timed out; slot reset")
     except Exception as exc:
         raise HTTPException(status_code=502, detail=str(exc)) from exc
 
