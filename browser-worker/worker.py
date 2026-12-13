@@ -256,6 +256,10 @@ def totp_code(secret: str, at: float | None = None, period: int = 30,
             raw = (parse_qs(urlsplit(raw).query).get("secret") or [""])[0]
         except ValueError:
             raw = ""
+    if re.fullmatch(r"\d{6}", raw):
+        raise ValueError(
+            "the 2FA column must be the base32 secret, not the 6-digit verification code"
+        )
     cleaned = re.sub(r"[\s-]+", "", raw).upper().rstrip("=")
     if not cleaned:
         raise ValueError("the 2FA secret is empty")

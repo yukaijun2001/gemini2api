@@ -231,6 +231,8 @@ def test_totp_code_matches_rfc6238_and_2fa_vip_algorithm(worker_module):
     assert module.totp_code(
         f"otpauth://totp/Google:user@example.test?secret={secret}&issuer=Google", at=59
     ) == "287082"
+    with pytest.raises(ValueError, match="base32 secret"):
+        module.totp_code("589382")
     with pytest.raises(ValueError):
         module.totp_code("not-base32!")
 
