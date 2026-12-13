@@ -1327,7 +1327,7 @@ class BrowserWorker:
             if request.prompt.strip() not in current_text:
                 try:
                     await composer.click(timeout=3000)
-                    await page.keyboard.insertText(request.prompt)
+                    await page.keyboard.insert_text(request.prompt)
                 except PlaywrightError:
                     pass
             send = page.locator("button[aria-label*='Send'], button[aria-label*='发送']").first
