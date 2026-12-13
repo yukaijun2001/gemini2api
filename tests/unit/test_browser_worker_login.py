@@ -239,6 +239,10 @@ class _FakeItems:
     def __init__(self, items):
         self.items = items
 
+    @property
+    def last(self):
+        return self
+
     async def count(self):
         return len(self.items)
 
@@ -252,6 +256,17 @@ class _FakeMenuPage:
 
     def locator(self, selector):
         return _FakeItems(self.items)
+
+    async def evaluate(self, script, arg):
+        wanted = str(arg.get("wanted", "")).casefold()
+        for item in self.items:
+            if wanted and wanted in item.text.casefold():
+                item.clicked = True
+                return True
+        return False
+
+    def get_by_role(self, role, name=None):
+        return _FakeItems([])
 
 
 def test_click_menu_item_matches_text_without_an_accessible_name(worker_module):

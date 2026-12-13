@@ -1264,24 +1264,42 @@ class BrowserWorker:
         wanted = str(text or "").strip().casefold()
         if not wanted:
             return False
-        items = page.locator(f"[role='{role}']")
         try:
-            count = await items.count()
+            clicked = await page.evaluate("""({role, wanted}) => {
+              const items = [...document.querySelectorAll(`[role='${role}']`)];
+              const target = items.find((node) =>
+                (((node.getAttribute('aria-label') || '') + ' ' +
+                  (node.innerText || '')).toLowerCase()).includes(wanted));
+              if (!target) return false;
+              // A DOM click works while the menu is still animating; a
+              // coordinate click can land on the neighbouring model item.
+              target.click();
+              return true;
+            }""", {"role": role, "wanted": wanted})
         except PlaywrightError:
             return False
-        for index in range(count):
-            item = items.nth(index)
-            try:
-                label = ((await item.get_attribute("aria-label")) or "") + " " + (await item.inner_text())
-            except PlaywrightError:
-                continue
-            if wanted in label.casefold():
-                try:
-                    await item.click(timeout=3000)
-                except PlaywrightError:
-                    continue
+        if clicked:
+            return True
+        # Fallback: accessible-name locator (works for Auto / Carbon / Medium).
+        try:
+            item = page.get_by_role(role, name=re.compile(re.escape(wanted), re.I)).last
+            if await item.count():
+                await item.click(timeout=3000)
                 return True
+        except PlaywrightError:
+            pass
         return False
+
+    @staticmethod
+    async def _checked_menu_text(page: Page, role: str = "menuitemradio") -> str:
+        try:
+            return await page.evaluate("""(role) => {
+              const items = [...document.querySelectorAll(`[role='${role}']`)];
+              const checked = items.find((n) => n.getAttribute('aria-checked') === 'true');
+              return checked ? ((checked.innerText || '').replace(/\\s+/g, ' ').trim()) : '';
+            }""", role)
+        except PlaywrightError:
+            return ""
 
     async def _select_model(self, page: Page, model: str) -> bool:
         """Select the requested model, or report failure (never silently keep it)."""
@@ -1299,33 +1317,46 @@ class BrowserWorker:
         short = wanted.replace("4 ", "").strip()
         if short and short.casefold() in label.casefold():
             return True
-        try:
-            await opener.click(timeout=3000)
+        for attempt in range(2):
             try:
+                label = (await self._mode_picker(page).get_attribute("aria-label")) or ""
+            except PlaywrightError:
+                label = ""
+            if short and short.casefold() in label.casefold():
+                return True
+            try:
+                opener = self._mode_picker(page)
+                await opener.click(timeout=3000)
                 await page.wait_for_selector("[role='menu']", state="visible", timeout=3000)
             except PlaywrightError:
-                pass
+                continue
+            # Let the menu finish its animation before clicking an item; a
+            # coordinate click during the slide can hit the adjacent model.
+            await asyncio.sleep(0.35)
             selected = await self._click_menu_item(page, wanted, "menuitemradio")
-            await asyncio.sleep(0.2)
+            await asyncio.sleep(0.35)
+            # Selecting an item closes the menu. Reopen and verify the radio
+            # that Gemini actually marked checked, not the transient label.
+            checked = ""
+            try:
+                opener = self._mode_picker(page)
+                await opener.click(timeout=3000)
+                await page.wait_for_selector("[role='menu']", state="visible", timeout=3000)
+                await asyncio.sleep(0.35)
+                checked = await self._checked_menu_text(page)
+            except PlaywrightError:
+                pass
             try:
                 await page.keyboard.press("Escape")
             except PlaywrightError:
                 pass
-            if not selected:
-                logger.warning("model option not found (wanted %s, menu label %r)", wanted, label)
-                return False
-            for _ in range(12):
-                try:
-                    label = (await self._mode_picker(page).get_attribute("aria-label")) or ""
-                except PlaywrightError:
-                    label = ""
-                if not short or short.casefold() in label.casefold():
-                    return True
-                await asyncio.sleep(0.2)
-            logger.warning("model selection mismatch: wanted %s, picker says %r", wanted, label)
-            return False
-        except PlaywrightError:
-            return False
+            if selected and wanted.casefold() in checked.casefold():
+                return True
+            logger.warning(
+                "model selection retry %s: wanted %s, checked %r",
+                attempt + 1, wanted, checked,
+            )
+        return False
 
     async def _select_thinking_level(self, page: Page, level: str) -> bool:
         """Select Gemini's Thinking level, matching the visible Low/Medium/High text."""
