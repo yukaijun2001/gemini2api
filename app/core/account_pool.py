@@ -2264,38 +2264,48 @@ class AccountPool:
                 if (getattr(self, "_browser_worker", None) is not None
                         and not attachments and not gem_id):
                     # The browser worker owns one persistent Chromium context
-                    # per account. It submits the prompt in Gemini itself and
-                    # returns the rendered model text plus the real captured
-                    # processSession request (including BG3 attestation).
-                    try:
-                        browser_result = await self._browser_worker_generate(
-                            account, prompt, model, conversation_id, extended_thinking,
-                        )
-                        if browser_result is None:
-                            raise BrowserWorkerError("browser-worker is not configured")
-                        text = browser_result["text"]
-                        live_metrics.record_request(model, (time.time() - t0) * 1000)
-                        if not breaker_recorded:
-                            self._breaker_success(model, attempt_started)
-                            breaker_recorded = True
-                        yield {"type": "delta", "text": text}
-                        final = {
-                            "type": "final", "text": text,
-                            "conversation_id": browser_result.get("conversation_id") or conversation_id,
-                            "images": [],
-                            "account_id": account.id,
-                            "thinking_level": browser_result.get("thinking_level", ""),
-                            "thinking_level_selected": browser_result.get("thinking_level_selected", False),
-                        }
-                        email = str(getattr(account.client, "email", "") or "").strip()
-                        if email:
-                            final["account_email"] = email
-                        yield final
-                        await self.release(account, success=True)
-                        released = True
-                        return
-                    except BrowserWorkerError:
-                        raise
+                    # per account. Stream the rendered DOM deltas through the
+                    # worker's SSE endpoint instead of waiting for the full text.
+                    worker = self._browser_worker
+                    async for event in worker.generate_stream(
+                        account.id, prompt,
+                        int(max(1.0, settings.browser_worker_timeout) * 1000),
+                        model=model, conversation_id=conversation_id,
+                        thinking_level=_thinking_level_name(extended_thinking),
+                    ):
+                        event_type = event.get("type")
+                        if event_type == "delta":
+                            delta = str(event.get("text") or "")
+                            if not delta:
+                                continue
+                            emitted_any = True
+                            saw_text = True
+                            if not breaker_recorded:
+                                self._breaker_success(model, attempt_started)
+                                breaker_recorded = True
+                            yield {"type": "delta", "text": delta}
+                        elif event_type == "final":
+                            text = str(event.get("text") or "")
+                            final = {
+                                "type": "final", "text": text,
+                                "conversation_id": event.get("conversation_id") or conversation_id,
+                                "images": [],
+                                "account_id": account.id,
+                                "thinking_level": event.get("thinking_level", ""),
+                                "thinking_level_selected": bool(
+                                    event.get("thinking_level_selected", False)),
+                            }
+                            email = str(getattr(account.client, "email", "") or "").strip()
+                            if email:
+                                final["account_email"] = email
+                            live_metrics.record_request(model, (time.time() - t0) * 1000)
+                            yield final
+                            await self.release(account, success=True)
+                            released = True
+                            return
+                    raise BrowserWorkerError(
+                        "browser stream ended without a final result"
+                    )
                 async for evt in account.client.generate_stream(prompt, model, conversation_id, attachments, gem_id,
                                                                   extended_thinking):
                     emitted_any = True

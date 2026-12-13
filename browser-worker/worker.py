@@ -21,6 +21,7 @@ import shutil
 import socket
 import time
 from collections import deque
+from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -28,6 +29,7 @@ from typing import Any
 from urllib.parse import parse_qs, unquote, urlsplit
 
 from fastapi import Depends, FastAPI, Header, HTTPException, Query, WebSocket, WebSocketDisconnect
+from fastapi.responses import StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 from playwright.async_api import (
@@ -1552,15 +1554,15 @@ class BrowserWorker:
             return 0, ""
         return int(value.get("count") or 0), str(value.get("text") or "")
 
-    async def generate(self, account: AccountBrowser, request: GenerateRequest) -> dict[str, Any]:
-        """Submit through the real Gemini page and return the captured request.
+    async def generate_events(self, account: AccountBrowser,
+                              request: GenerateRequest) -> AsyncIterator[dict[str, Any]]:
+        """Submit through the real Gemini page and stream the rendered answer.
 
-        DOM selectors vary with Gemini releases. This endpoint intentionally
-        returns the captured network request rather than pretending to parse a
-        response; the gateway bridge can consume the request and use the
-        browser's actual BG3 token. A future adapter can stream the rendered
-        answer from the same page.
+        Yields ``start``, ``delta`` (incremental rendered text), ``ping`` while
+        the model is thinking, and one ``final`` event with the captured request
+        metadata. ``generate`` below joins the deltas for the non-stream route.
         """
+        yield {"type": "start"}
         async with account.lock:
             t_start = time.monotonic()
             if not account.expected_email:
@@ -1775,7 +1777,9 @@ class BrowserWorker:
             # model message after the network request has been observed; the
             # selector list spans current and older Gemini DOMs.
             text = ""
+            sent_text = ""
             stable_since: float | None = None
+            last_ping = time.monotonic()
             # Keep the render wait well below the gateway's worker timeout
             # (120s): open + conversation restore already consumed part of the
             # budget, and the gateway can still retry with the full history.
@@ -1813,6 +1817,9 @@ class BrowserWorker:
                             account.account_id, before_count, len(before_text or ""),
                             current_count, len(candidate or ""), page.url.split("?")[0],
                         )
+                    if time.monotonic() - last_ping >= 5:
+                        last_ping = time.monotonic()
+                        yield {"type": "ping"}
                     await asyncio.sleep(0.2)
                     continue
                 if not candidate and not empty_logged and time.monotonic() - answer_started >= 10:
@@ -1830,6 +1837,20 @@ class BrowserWorker:
                         elif time.monotonic() - stable_since >= 1.2:
                             break
                     else:
+                        if candidate.startswith(sent_text):
+                            delta = candidate[len(sent_text):]
+                        else:
+                            # Gemini occasionally re-renders a message. Keep the
+                            # common prefix and only send the new suffix.
+                            common = 0
+                            for old, new in zip(sent_text, candidate):
+                                if old != new:
+                                    break
+                                common += 1
+                            delta = candidate[common:]
+                        if delta:
+                            sent_text = candidate
+                            yield {"type": "delta", "text": delta}
                         text = candidate
                         stable_since = None
                 await asyncio.sleep(0.2)
@@ -1892,7 +1913,17 @@ class BrowserWorker:
             result["conversation_id"] = browser_conversation_id or conversation_key
             result["conversation_url"] = page.url
             result["thinking_level"] = request.thinking_level
-            return result
+            yield {"type": "final", **result}
+
+    async def generate(self, account: AccountBrowser, request: GenerateRequest) -> dict[str, Any]:
+        """Non-stream wrapper around :meth:`generate_events`."""
+        final: dict[str, Any] | None = None
+        async for event in self.generate_events(account, request):
+            if event.get("type") == "final":
+                final = {key: value for key, value in event.items() if key != "type"}
+        if final is None:
+            raise RuntimeError("Gemini generation ended without a final result")
+        return final
 
     async def captures(self, account_id: str, after: int = 0) -> list[dict[str, Any]]:
         account = self._accounts.get(str(account_id))
@@ -2140,6 +2171,33 @@ async def generate_account(account_id: str, request: GenerateRequest) -> dict[st
         raise HTTPException(status_code=504, detail="browser generation timed out; slot reset")
     except Exception as exc:
         raise HTTPException(status_code=502, detail=str(exc)) from exc
+
+
+@app.post("/accounts/{account_id}/generate_stream", dependencies=[Depends(require_key)])
+async def generate_account_stream(account_id: str, request: GenerateRequest):
+    account = worker._accounts.get(str(account_id))
+    if account is None:
+        raise HTTPException(status_code=404, detail="account is not open")
+
+    async def events():
+        try:
+            async for event in worker.generate_events(account, request):
+                yield f"data: {json.dumps(event, ensure_ascii=False)}\n\n"
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:
+            logger.exception("streaming generate failed for %s", account_id)
+            payload = {"type": "error", "error": str(exc)}
+            yield f"data: {json.dumps(payload, ensure_ascii=False)}\n\n"
+
+    return StreamingResponse(
+        events(),
+        media_type="text/event-stream",
+        headers={
+            "Cache-Control": "no-cache",
+            "X-Accel-Buffering": "no",
+        },
+    )
 
 
 @app.get("/accounts/{account_id}/captures", dependencies=[Depends(require_key)])

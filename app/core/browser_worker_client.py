@@ -7,6 +7,8 @@ attestation and ``processSession`` request as the web UI.
 """
 from __future__ import annotations
 
+import json
+from collections.abc import AsyncIterator
 from typing import Any
 from urllib.parse import quote
 
@@ -95,6 +97,48 @@ class BrowserWorkerClient:
             "conversation_id": conversation_id, "thinking_level": thinking_level,
         },
                                 timeout=max(self.timeout, timeout_ms / 1000 + 15))
+
+    async def generate_stream(self, account_id: str, prompt: str, timeout_ms: int, *,
+                              model: str = "", conversation_id: str = "",
+                              thinking_level: str = "") -> AsyncIterator[dict[str, Any]]:
+        """Consume the worker's SSE stream (start / delta / ping / final)."""
+        path = f"/accounts/{quote(str(account_id), safe='')}/generate_stream"
+        payload = {
+            "prompt": prompt, "timeout_ms": timeout_ms, "model": model,
+            "conversation_id": conversation_id, "thinking_level": thinking_level,
+        }
+        timeout = httpx.Timeout(
+            connect=30.0,
+            read=max(300.0, timeout_ms / 1000 + 60.0),
+            write=30.0,
+            pool=30.0,
+        )
+        async with httpx.AsyncClient(timeout=timeout, trust_env=False) as client:
+            async with client.stream(
+                "POST", self.base_url + path, json=payload, headers=self._headers(),
+            ) as response:
+                if not response.is_success:
+                    body = (await response.aread()).decode("utf-8", "replace")
+                    raise BrowserWorkerError(
+                        f"browser-worker HTTP {response.status_code}: {body[:500]}"
+                    )
+                async for line in response.aiter_lines():
+                    if not line or not line.startswith("data:"):
+                        continue
+                    raw = line[5:].strip()
+                    if not raw:
+                        continue
+                    try:
+                        event = json.loads(raw)
+                    except ValueError:
+                        continue
+                    if not isinstance(event, dict):
+                        continue
+                    if event.get("type") == "error":
+                        raise BrowserWorkerError(
+                            str(event.get("error") or "browser stream error")
+                        )
+                    yield event
 
     async def close_account(self, account_id: str) -> None:
         path = f"/accounts/{quote(str(account_id), safe='')}/close"
