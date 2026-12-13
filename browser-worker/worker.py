@@ -870,9 +870,14 @@ class BrowserWorker:
                 continue
             try:
                 await button.click(timeout=1500)
-                option = page.get_by_text(model, exact=False).last
+                option = page.get_by_role(
+                    "menuitemradio", name=re.compile(re.escape(model), re.I)
+                ).last
+                if await option.count() == 0:
+                    option = page.get_by_text(model, exact=False).last
                 if await option.count():
                     await option.click(timeout=2000)
+                    await page.keyboard.press("Escape")
                     return True
             except PlaywrightError:
                 continue
@@ -919,6 +924,7 @@ class BrowserWorker:
                 await page.keyboard.press("Escape")
                 return False
             await option.click(timeout=2500)
+            await page.keyboard.press("Escape")
             return True
         except PlaywrightError:
             try:
@@ -951,17 +957,48 @@ class BrowserWorker:
             account._capture_event.clear()
             model_selected = await self._select_model(page, request.model)
             thinking_selected = await self._select_thinking_level(page, request.thinking_level)
+            try:
+                await page.keyboard.press("Escape")
+            except PlaywrightError:
+                pass
+            await asyncio.sleep(0.15)
             composer = page.locator("textarea").first
+            for _ in range(40):
+                if await composer.count():
+                    break
+                await asyncio.sleep(0.1)
             if await composer.count() == 0:
                 composer = page.locator("[contenteditable='true']").first
+                for _ in range(40):
+                    if await composer.count():
+                        break
+                    await asyncio.sleep(0.1)
             if await composer.count() == 0:
                 raise RuntimeError("Gemini composer not found")
             await composer.fill(request.prompt)
             send = page.locator("button[aria-label*='Send'], button[aria-label*='发送']").first
+            for _ in range(40):
+                if await send.count():
+                    break
+                await asyncio.sleep(0.1)
             if await send.count() == 0:
                 send = page.locator("button:has-text('Send'), button:has-text('发送')").first
+                for _ in range(40):
+                    if await send.count():
+                        break
+                    await asyncio.sleep(0.1)
             if await send.count() == 0:
-                raise RuntimeError("Gemini send button not found")
+                try:
+                    await page.keyboard.press("Escape")
+                except PlaywrightError:
+                    pass
+                await asyncio.sleep(0.3)
+                send = page.locator(
+                    "button[aria-label*='Send'], button[aria-label*='发送'], "
+                    "button:has-text('Send'), button:has-text('发送')"
+                ).first
+                if await send.count() == 0:
+                    raise RuntimeError("Gemini send button not found")
             await send.click()
             deadline = time.monotonic() + request.timeout_ms / 1000
             # A page can emit several processSession requests for bootstrap,
