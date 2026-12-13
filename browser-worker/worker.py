@@ -769,6 +769,32 @@ class BrowserWorker:
             except PlaywrightError:
                 return False
 
+    @staticmethod
+    def _google_login_error(body: str) -> str:
+        """Return a known Google sign-in error marker found in *body*."""
+        text = str(body or "").replace("\u2019", "'").replace("\u2018", "'").casefold()
+        for marker in (
+            "Couldn't find your Google Account",
+            "Enter a valid email",
+            "Wrong password",
+            "This browser or app may not be secure",
+            "Try again later",
+            "尝试次数过多",
+            "找不到您的 Google 账号",
+            "密码错误",
+            "输入有效的电子邮件",
+        ):
+            if marker.casefold() in text:
+                return marker
+        return ""
+
+    @staticmethod
+    async def _page_body_text(page: Page) -> str:
+        try:
+            return await page.inner_text("body", timeout=1500)
+        except PlaywrightError:
+            return ""
+
     async def _automate_google_login(self, session: LoginSession) -> None:
         """Drive Google's sign-in form with email / password / TOTP.
 
@@ -784,7 +810,10 @@ class BrowserWorker:
         email = (session.email or "").strip()
         password = session.password or ""
         totp_secret = (session.totp_secret or "").strip()
+        submitted_email = False
+        email_submitted_at = 0.0
         submitted_password = False
+        password_submitted_at = 0.0
         submitted_totp = False
         totp_attempts = 0
         totp_last_submit = 0.0
@@ -835,14 +864,32 @@ class BrowserWorker:
                     if not value.strip():
                         session.progress = "email"
                         await email_box.fill(email, timeout=8000)
-                    next_clicked = await self._click_first(page, (
-                        "#identifierNext button", "#identifierNext",
-                        'button:has-text("Next")', 'div[role="button"]:has-text("Next")',
-                        'button:has-text("下一步")', 'div[role="button"]:has-text("下一步")',
-                    ))
-                    if next_clicked:
-                        session.progress = "email_submitted"
-                        await asyncio.sleep(1.2)
+                        value = email
+                    if submitted_email:
+                        # Google keeps the email input in the DOM after it
+                        # rejects the address. Re-clicking Next forever hides
+                        # the real error, so inspect the page instead.
+                        if time.time() - email_submitted_at > 4:
+                            marker = self._google_login_error(
+                                await self._page_body_text(page)
+                            )
+                            if marker:
+                                raise RuntimeError(f"Google sign-in rejected: {marker}")
+                        if time.time() - email_submitted_at > 20:
+                            raise RuntimeError(
+                                "Google did not advance past the email step"
+                            )
+                    elif value.strip():
+                        next_clicked = await self._click_first(page, (
+                            "#identifierNext button", "#identifierNext",
+                            'button:has-text("Next")', 'div[role="button"]:has-text("Next")',
+                            'button:has-text("下一步")', 'div[role="button"]:has-text("下一步")',
+                        ))
+                        if next_clicked:
+                            submitted_email = True
+                            email_submitted_at = time.time()
+                            session.progress = "email_submitted"
+                            await asyncio.sleep(1.2)
                     continue
 
                 password_box = await self._visible(page, (
@@ -854,14 +901,26 @@ class BrowserWorker:
                         session.progress = "password"
                         await password_box.fill(password, timeout=8000)
                         submitted_password = True
-                    clicked = await self._click_first(page, (
-                        "#passwordNext button", "#passwordNext",
-                        'button:has-text("Next")', 'div[role="button"]:has-text("Next")',
-                        'button:has-text("下一步")', 'div[role="button"]:has-text("下一步")',
-                    ))
-                    if clicked:
-                        session.progress = "password_submitted"
-                        await asyncio.sleep(1.5)
+                        password_submitted_at = time.time()
+                        clicked = await self._click_first(page, (
+                            "#passwordNext button", "#passwordNext",
+                            'button:has-text("Next")', 'div[role="button"]:has-text("Next")',
+                            'button:has-text("下一步")', 'div[role="button"]:has-text("下一步")',
+                        ))
+                        if clicked:
+                            password_submitted_at = time.time()
+                            session.progress = "password_submitted"
+                            await asyncio.sleep(1.5)
+                    elif time.time() - password_submitted_at > 4:
+                        marker = self._google_login_error(
+                            await self._page_body_text(page)
+                        )
+                        if marker:
+                            raise RuntimeError(f"Google sign-in rejected: {marker}")
+                        if time.time() - password_submitted_at > 15:
+                            raise RuntimeError(
+                                "Google did not advance past the password step"
+                            )
                     continue
 
                 totp_box = await self._visible(page, (
@@ -948,21 +1007,9 @@ class BrowserWorker:
                     continue
 
                 # Surface Google's own error text instead of timing out.
-                try:
-                    body = await page.inner_text("body", timeout=1500)
-                except PlaywrightError:
-                    body = ""
-                for marker in (
-                    "Couldn't find your Google Account",
-                    "Wrong password",
-                    "This browser or app may not be secure",
-                    "Try again later",
-                    "尝试次数过多",
-                    "找不到您的 Google 账号",
-                    "密码错误",
-                ):
-                    if marker.casefold() in body.casefold():
-                        raise RuntimeError(f"Google sign-in rejected: {marker}")
+                marker = self._google_login_error(await self._page_body_text(page))
+                if marker:
+                    raise RuntimeError(f"Google sign-in rejected: {marker}")
                 await asyncio.sleep(0.8)
             raise RuntimeError("timed out while signing in to Google")
         except asyncio.CancelledError:
