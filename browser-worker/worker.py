@@ -1347,6 +1347,19 @@ class BrowserWorker:
         wanted = str(text or "").strip().casefold()
         if not wanted:
             return False
+        # Prefer a real Playwright click: Angular's menu item handlers are not
+        # always triggered by a synthetic DOM .click(), which left the model on
+        # Auto on a fresh chat. The menu is settled by the caller, so a
+        # coordinate click no longer lands on the neighbouring item.
+        try:
+            item = page.locator(f"[role='{role}']").filter(
+                has_text=re.compile(re.escape(str(text).strip()), re.I)
+            ).last
+            if await item.count():
+                await item.click(timeout=3000)
+                return True
+        except PlaywrightError:
+            pass
         try:
             clicked = await page.evaluate("""({role, wanted}) => {
               const items = [...document.querySelectorAll(`[role='${role}']`)];

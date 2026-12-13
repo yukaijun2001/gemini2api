@@ -243,6 +243,9 @@ class _FakeItems:
     def last(self):
         return self
 
+    def filter(self, **kwargs):
+        return _FakeItems([])
+
     async def count(self):
         return len(self.items)
 
@@ -256,6 +259,9 @@ class _FakeMenuPage:
 
     def locator(self, selector):
         return _FakeItems(self.items)
+
+    def filter(self, **kwargs):
+        return _FakeItems([])
 
     async def evaluate(self, script, arg):
         wanted = str(arg.get("wanted", "")).casefold()
