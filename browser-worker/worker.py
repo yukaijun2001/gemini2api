@@ -910,7 +910,7 @@ class BrowserWorker:
                             marker = self._google_login_error(body)
                             if marker:
                                 raise RuntimeError(f"Google sign-in rejected: {marker}")
-                            if waited > 8 and email_attempts < 2:
+                            if waited > 10 and email_attempts < 2:
                                 # The first click may have landed before the
                                 # button finished enabling. Try once more.
                                 await self._click_first(page, (
@@ -921,7 +921,7 @@ class BrowserWorker:
                                 email_attempts += 1
                                 email_submitted_at = time.time()
                                 continue
-                        if time.time() - email_submitted_at > 20:
+                        if time.time() - email_submitted_at > 45:
                             body = await self._page_body_text(page)
                             logger.warning(
                                 "login stuck on the email step session=%s url=%s body=%r",
@@ -980,7 +980,13 @@ class BrowserWorker:
                         )
                         if marker:
                             raise RuntimeError(f"Google sign-in rejected: {marker}")
-                        if time.time() - password_submitted_at > 15:
+                        if time.time() - password_submitted_at > 30:
+                            body = await self._page_body_text(page)
+                            logger.warning(
+                                "login stuck on the password step session=%s url=%s body=%r",
+                                session.session_id, str(page.url).split("?")[0],
+                                body[:400].replace(password, "***"),
+                            )
                             raise RuntimeError(
                                 "Google did not advance past the password step"
                             )
