@@ -392,6 +392,21 @@ class BrowserWorker:
                 account.identity_verified = False
             if options and account.page is not None:
                 await self._verify_page_identity(account, options.expected_email)
+                if (not account.identity_verified
+                        and account.state == "identity_unavailable"
+                        and options.expected_email
+                        and account.page is not None):
+                    # A redirect or a transient app-load error can hide the
+                    # identity blob. Reload the app once instead of failing the
+                    # account open with a hard 409.
+                    try:
+                        await account.page.goto(
+                            self._gemini_url(account.auth_user),
+                            wait_until="domcontentloaded", timeout=60000,
+                        )
+                        await self._verify_page_identity(account, options.expected_email)
+                    except PlaywrightError:
+                        pass
         return account
 
     @staticmethod
@@ -788,14 +803,18 @@ class BrowserWorker:
             account.page_email = ""
             account.state = "identity_unavailable"
             raise RuntimeError("Gemini browser page identity could not be read") from exc
-        if not identity or identity.casefold() != expected_email.strip().casefold():
+        if not identity:
+            # A redirect / transient error page can hide WIZ_global_data for a
+            # moment. Do not close the context: the caller retries a reload.
+            account.page_email = ""
+            account.identity_verified = False
+            account.state = "identity_unavailable"
+            return
+        if identity.casefold() != expected_email.strip().casefold():
             account.page_email = str(identity or "")
             account.identity_verified = False
             account.state = "identity_mismatch"
             await self._close_context(account)
-            account.page_email = str(identity or "")
-            account.identity_verified = False
-            account.state = "identity_mismatch"
             return
         account.page_email = identity
         account.identity_verified = True
