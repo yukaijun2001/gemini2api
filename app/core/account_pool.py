@@ -2050,6 +2050,15 @@ class AccountPool:
             if not text:
                 last_error = BrowserWorkerError("browser page returned an empty model response")
                 continue
+            model_selected = bool(browser_result.get("model_selected"))
+            if (not model_selected
+                    and str(model or "").strip().casefold() not in ("", "auto", "gemini-auto")):
+                # Answering with the previous model would silently violate the
+                # caller's choice; fail closed instead of returning Neon for Carbon.
+                raise BrowserWorkerError(
+                    f"browser page could not select model {model} "
+                    f"(active={browser_result.get('model_active') or 'unknown'})"
+                )
             return {
                 "text": text,
                 "conversation_id": browser_result.get("conversation_id") or conversation_id,
@@ -2057,7 +2066,8 @@ class AccountPool:
                 "thoughts": "",
                 "browser_worker": True,
                 "model_requested": model,
-                "model_selected": bool(browser_result.get("model_selected")),
+                "model_selected": model_selected,
+                "model_active": browser_result.get("model_active"),
                 "thinking_level": level,
                 "thinking_level_selected": bool(browser_result.get("thinking_level_selected")),
             }

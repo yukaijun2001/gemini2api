@@ -208,3 +208,57 @@ def test_capture_must_contain_the_actual_prompt(worker_module):
     assert module.BrowserWorker._capture_matches_prompt(captured, prompt) is False
     captured.body = "count=0"
     assert module.BrowserWorker._capture_matches_prompt(captured, prompt) is False
+
+
+def test_model_display_names_map_to_the_gemini_picker(worker_module):
+    module, _ = worker_module
+    display = module.BrowserWorker._model_display
+    assert display("gemini-4-carbon") == "4 Carbon"
+    assert display("gemini-4-neon") == "4 Neon"
+    assert display("gemini-4-hydrogen") == "4 Hydrogen"
+    assert display("gemini-auto") == "Auto"
+    assert display("carbon") == "4 Carbon"
+
+
+class _FakeItem:
+    def __init__(self, text):
+        self.text = text
+        self.clicked = False
+
+    async def get_attribute(self, name):
+        return None
+
+    async def inner_text(self):
+        return self.text
+
+    async def click(self, timeout=0):
+        self.clicked = True
+
+
+class _FakeItems:
+    def __init__(self, items):
+        self.items = items
+
+    async def count(self):
+        return len(self.items)
+
+    def nth(self, index):
+        return self.items[index]
+
+
+class _FakeMenuPage:
+    def __init__(self, items):
+        self.items = items
+
+    def locator(self, selector):
+        return _FakeItems(self.items)
+
+
+def test_click_menu_item_matches_text_without_an_accessible_name(worker_module):
+    module, _ = worker_module
+    items = [_FakeItem("4 Hydrogen"), _FakeItem("4 Neon"), _FakeItem("4 Carbon")]
+    page = _FakeMenuPage(items)
+    assert asyncio.run(module.BrowserWorker._click_menu_item(page, "4 Carbon")) is True
+    assert items[2].clicked is True
+    assert items[0].clicked is False
+    assert asyncio.run(module.BrowserWorker._click_menu_item(page, "Low")) is False

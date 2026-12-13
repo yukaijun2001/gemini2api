@@ -64,6 +64,14 @@ MODEL_TEXT_SELECTORS = (
     "[class*='response-container']",
 )
 
+# Public gateway model id -> the label Gemini's mode picker actually renders.
+MODEL_DISPLAY_NAMES = {
+    "gemini-auto": "Auto",
+    "gemini-4-neon": "4 Neon",
+    "gemini-4-hydrogen": "4 Hydrogen",
+    "gemini-4-carbon": "4 Carbon",
+}
+
 
 class OpenRequest(BaseModel):
     psid: str = ""
@@ -1211,80 +1219,147 @@ class BrowserWorker:
         account.current_conversation_key = cid or key
         account.last_activity = time.monotonic()
 
-    async def _select_model(self, page: Page, model: str) -> bool:
-        """Best-effort model picker across Gemini UI revisions.
+    @staticmethod
+    def _model_display(model: str) -> str:
+        """Map a gateway model id to the mode picker's visible label.
 
-        The network request remains authoritative: if a release changes its
-        selectors, the worker reports ``model_selected=false`` rather than
-        silently claiming that the requested model was used.
+        Gemini renders ``gemini-4-carbon`` as ``4 Carbon`` (and the Carbon /
+        Neon / Hydrogen items often expose no accessible name). Matching the
+        raw id against the menu therefore always failed and silently left the
+        previous model selected.
         """
-        wanted = (model or "").strip().casefold()
-        if not wanted:
-            return False
-        buttons = page.locator("button")
-        for index in range(await buttons.count()):
-            button = buttons.nth(index)
-            label = ((await button.get_attribute("aria-label")) or "") + " " + (await button.inner_text())
-            if "model" not in label.casefold() and wanted not in label.casefold():
-                continue
-            try:
-                await button.click(timeout=1500)
-                option = page.get_by_role(
-                    "menuitemradio", name=re.compile(re.escape(model), re.I)
-                ).last
-                if await option.count() == 0:
-                    option = page.get_by_text(model, exact=False).last
-                if await option.count():
-                    await option.click(timeout=2000)
-                    await page.keyboard.press("Escape")
-                    return True
-            except PlaywrightError:
-                continue
-        return False
+        raw = str(model or "").strip()
+        key = raw.casefold()
+        if key in MODEL_DISPLAY_NAMES:
+            return MODEL_DISPLAY_NAMES[key]
+        aliases = {
+            "auto": "Auto", "carbon": "4 Carbon", "neon": "4 Neon",
+            "hydrogen": "4 Hydrogen", "flash": "4 Hydrogen", "pro": "4 Carbon",
+        }
+        if key in aliases:
+            return aliases[key]
+        for token, display in (
+            ("carbon", "4 Carbon"), ("neon", "4 Neon"),
+            ("hydrogen", "4 Hydrogen"), ("auto", "Auto"),
+        ):
+            if token in key:
+                return display
+        return raw
 
     @staticmethod
-    async def _select_thinking_level(page: Page, level: str) -> bool:
-        """Best-effort selection of Gemini's Thinking level menu."""
+    def _mode_picker(page: Page):
+        """The composer's model/thinking picker button."""
+        return page.locator(
+            "button[aria-label*='Open mode picker'], button[aria-label*='mode picker'], "
+            "button[aria-label*='模型选择'], button[aria-label*='Model picker']"
+        ).first
+
+    @staticmethod
+    async def _click_menu_item(page: Page, text: str, role: str = "menuitemradio") -> bool:
+        """Click a menu item by visible text or aria-label.
+
+        The 4 Neon / Low items have no accessible name, so ``get_by_role(name=)``
+        cannot see them; match the rendered text instead.
+        """
+        wanted = str(text or "").strip().casefold()
+        if not wanted:
+            return False
+        items = page.locator(f"[role='{role}']")
+        try:
+            count = await items.count()
+        except PlaywrightError:
+            return False
+        for index in range(count):
+            item = items.nth(index)
+            try:
+                label = ((await item.get_attribute("aria-label")) or "") + " " + (await item.inner_text())
+            except PlaywrightError:
+                continue
+            if wanted in label.casefold():
+                try:
+                    await item.click(timeout=3000)
+                except PlaywrightError:
+                    continue
+                return True
+        return False
+
+    async def _select_model(self, page: Page, model: str) -> bool:
+        """Select the requested model, or report failure (never silently keep it)."""
+        wanted = self._model_display(model)
+        if not wanted:
+            return False
+        opener = self._mode_picker(page)
+        try:
+            if await opener.count() == 0:
+                logger.warning("model picker not found (wanted %s)", wanted)
+                return False
+            label = (await opener.get_attribute("aria-label")) or ""
+        except PlaywrightError:
+            return False
+        short = wanted.replace("4 ", "").strip()
+        if short and short.casefold() in label.casefold():
+            return True
+        try:
+            await opener.click(timeout=3000)
+            try:
+                await page.wait_for_selector("[role='menu']", state="visible", timeout=3000)
+            except PlaywrightError:
+                pass
+            selected = await self._click_menu_item(page, wanted, "menuitemradio")
+            await asyncio.sleep(0.2)
+            try:
+                await page.keyboard.press("Escape")
+            except PlaywrightError:
+                pass
+            if not selected:
+                logger.warning("model option not found (wanted %s, menu label %r)", wanted, label)
+                return False
+            for _ in range(12):
+                try:
+                    label = (await self._mode_picker(page).get_attribute("aria-label")) or ""
+                except PlaywrightError:
+                    label = ""
+                if not short or short.casefold() in label.casefold():
+                    return True
+                await asyncio.sleep(0.2)
+            logger.warning("model selection mismatch: wanted %s, picker says %r", wanted, label)
+            return False
+        except PlaywrightError:
+            return False
+
+    async def _select_thinking_level(self, page: Page, level: str) -> bool:
+        """Select Gemini's Thinking level, matching the visible Low/Medium/High text."""
         wanted = (level or "").strip().casefold()
         if wanted not in ("low", "medium", "high"):
             return False
-        labels = {
-            "low": ("Low", "低"),
-            "medium": ("Medium", "中"),
-            "high": ("High", "高"),
-        }[wanted]
-        opener = page.locator(
-            "button[aria-label^='Open mode picker'], button[aria-label*='mode picker'], "
-            "button[aria-label*='模型选择']"
-        ).first
-        if await opener.count() == 0:
-            return False
+        label = {"low": "Low", "medium": "Medium", "high": "High"}[wanted]
+        opener = self._mode_picker(page)
         try:
-            await opener.click(timeout=2500)
-            thinking_item = page.get_by_role(
-                "menuitem", name=re.compile(r"Thinking level|思考", re.I)
-            ).last
-            if await thinking_item.count() == 0:
-                thinking_item = page.get_by_text(
-                    re.compile(r"Thinking level|思考"), exact=False
-                ).last
-            if await thinking_item.count() == 0:
-                await page.keyboard.press("Escape")
+            if await opener.count() == 0:
                 return False
-            await thinking_item.click(timeout=2500)
-            option = page.get_by_role(
-                "menuitemradio", name=re.compile(rf"^\s*{re.escape(labels[0])}\b", re.I)
-            ).last
-            if await option.count() == 0 and len(labels) > 1:
-                option = page.get_by_role(
-                    "menuitemradio", name=re.compile(rf"^\s*{re.escape(labels[1])}\b", re.I)
-                ).last
-            if await option.count() == 0:
-                await page.keyboard.press("Escape")
+            await opener.click(timeout=3000)
+            try:
+                await page.wait_for_selector("[role='menu']", state="visible", timeout=3000)
+            except PlaywrightError:
+                pass
+            if not await self._click_menu_item(page, "Thinking level", "menuitem"):
+                try:
+                    await page.keyboard.press("Escape")
+                except PlaywrightError:
+                    pass
                 return False
-            await option.click(timeout=2500)
-            await page.keyboard.press("Escape")
-            return True
+            try:
+                await page.wait_for_selector("[role='menu']", state="visible", timeout=3000)
+            except PlaywrightError:
+                pass
+            selected = await self._click_menu_item(page, label, "menuitemradio")
+            try:
+                await page.keyboard.press("Escape")
+            except PlaywrightError:
+                pass
+            if not selected:
+                logger.warning("thinking level option not found (wanted %s)", label)
+            return selected
         except PlaywrightError:
             try:
                 await page.keyboard.press("Escape")
@@ -1366,6 +1441,20 @@ class BrowserWorker:
             account._capture_event.clear()
             model_selected = await self._select_model(page, request.model)
             thinking_selected = await self._select_thinking_level(page, request.thinking_level)
+            model_active = ""
+            try:
+                opener = self._mode_picker(page)
+                if await opener.count():
+                    model_active = (await opener.get_attribute("aria-label")) or ""
+            except PlaywrightError:
+                pass
+            if (not model_selected
+                    and str(request.model or "").strip().casefold()
+                    not in ("", "auto", "gemini-auto")):
+                raise RuntimeError(
+                    f"Gemini model selection failed (wanted {request.model}, "
+                    f"active {model_active or 'unknown'})"
+                )
             try:
                 await page.keyboard.press("Escape")
             except PlaywrightError:
@@ -1569,6 +1658,7 @@ class BrowserWorker:
             result["text"] = text
             result["model_requested"] = request.model
             result["model_selected"] = model_selected
+            result["model_active"] = model_active
             result["thinking_level_selected"] = thinking_selected
             result["conversation_id"] = browser_conversation_id or conversation_key
             result["conversation_url"] = page.url
