@@ -555,6 +555,10 @@ class AccountPool:
 
         active = self.active_count
         logger.info(f"Account pool ready: {active}/{self.total_count} active")
+        if self._browser_worker is not None:
+            task = asyncio.create_task(self._warm_browser_slots())
+            self._bg_tasks.add(task)
+            task.add_done_callback(self._bg_tasks.discard)
 
     def _load_from_file(self, path: Path):
         # 整文件损坏（半截 JSON/断电）时容错：记录日志后当作空池，绝不让单个坏文件
@@ -1994,6 +1998,49 @@ class AccountPool:
         """
         _record_managed_chat(account.id, sent, observed)
 
+    async def _browser_worker_open(self, account: Account) -> dict:
+        """Open/verify one account's persistent Chromium slot."""
+        worker = getattr(self, "_browser_worker", None)
+        if worker is None:
+            raise BrowserWorkerError("browser-worker is not configured")
+        browser_cookies = {}
+        jar = getattr(account.client, "_cookie_jar", None)
+        if jar is not None:
+            try:
+                browser_cookies = jar.get_all()
+            except Exception:
+                logger.debug("Could not read cookie jar for browser worker", exc_info=True)
+        expected_email = str(getattr(account.client, "email", "") or account.label).strip()
+        result = await worker.open_account(
+            account.id, psid=account.psid, psidts=account.psidts,
+            proxy=account.proxy, cookies=browser_cookies,
+            auth_user=int(getattr(account.client, "_auth_user", account.auth_user) or 0),
+            expected_email=expected_email,
+        )
+        actual = str(result.get("page_email") or "").strip()
+        if not result.get("identity_verified") or actual.casefold() != expected_email.casefold():
+            account.browser_session_state = "verification_failed"
+            account.browser_session_email = actual
+            raise BrowserWorkerError("browser-worker page identity is not verified")
+        account.browser_session_email = actual
+        account.browser_session_state = "verified"
+        return result
+
+    async def _warm_browser_slots(self) -> None:
+        """Open each active account's Chromium page at boot.
+
+        The first request after a restart otherwise pays the cold start and can
+        hit a half-hydrated page that fails before the account warms up.
+        """
+        for account in list(self._accounts):
+            if account.status != AccountStatus.ACTIVE or account.client is None:
+                continue
+            try:
+                await self._browser_worker_open(account)
+                logger.info("Browser slot warmed for account %s", account.id)
+            except Exception as exc:
+                logger.warning("Browser slot warm-up failed for %s: %s", account.id, exc)
+
     async def _browser_worker_generate(self, account: Account, prompt: str, model: str,
                                        conversation_id: str, extended_thinking,
                                        browser_timeout_ms: int | None = None) -> dict | None:
@@ -2011,31 +2058,10 @@ class AccountPool:
             # browser worker quietly sign into authuser=0 and generate with a
             # different account.
             raise BrowserWorkerError("selected Gemini account identity is not verified")
-        browser_cookies = {}
-        jar = getattr(account.client, "_cookie_jar", None)
-        if jar is not None:
-            try:
-                browser_cookies = jar.get_all()
-            except Exception:
-                logger.debug("Could not read cookie jar for browser worker", exc_info=True)
-        expected_email = str(getattr(account.client, "email", "") or account.label).strip()
         level = _thinking_level_name(extended_thinking)
 
         async def _open_page() -> dict:
-            result = await worker.open_account(
-                account.id, psid=account.psid, psidts=account.psidts,
-                proxy=account.proxy, cookies=browser_cookies,
-                auth_user=int(getattr(account.client, "_auth_user", account.auth_user) or 0),
-                expected_email=expected_email,
-            )
-            actual = str(result.get("page_email") or "").strip()
-            if not result.get("identity_verified") or actual.casefold() != expected_email.casefold():
-                account.browser_session_state = "verification_failed"
-                account.browser_session_email = actual
-                raise BrowserWorkerError("browser-worker page identity is not verified")
-            account.browser_session_email = actual
-            account.browser_session_state = "verified"
-            return result
+            return await self._browser_worker_open(account)
 
         async def _generate_once() -> dict:
             return await worker.generate(
