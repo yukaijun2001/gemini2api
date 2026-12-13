@@ -1596,7 +1596,9 @@ function clearPlayground() {
     }
     const message = document.getElementById('pg-message');
     if (message) message.value = '';
-    _pgConversationId = '';
+    // A fresh id forces the worker to open a brand-new Gemini chat instead of
+    // reusing the previous conversation page.
+    _pgConversationId = `pg-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
     _pgMessages = [];
     _pgImages = [];
     _renderPgImagePreview();

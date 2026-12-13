@@ -133,6 +133,11 @@ class AccountBrowser:
     loaded_psid: str = field(default="", repr=False)
     loaded_psidts: str = field(default="", repr=False)
     loaded_cookie_fingerprint: str = field(default="", repr=False)
+    # Per-conversation Gemini URLs, keyed by the actual conversation id (or
+    # the client's conversation key for the first turn). This is what keeps
+    # different users/conversations from sharing one Gemini chat page.
+    conversation_urls: dict[str, str] = field(default_factory=dict, repr=False)
+    current_conversation_key: str = ""
     _capture_event: asyncio.Event = field(default_factory=asyncio.Event, repr=False)
 
     def snapshot(self) -> dict[str, Any]:
@@ -852,6 +857,67 @@ class BrowserWorker:
             account.last_activity = time.monotonic()
             return account.snapshot()
 
+    @staticmethod
+    def _conversation_cid(value: str) -> str:
+        """Extract a Gemini conversation id from metadata / URL / plain id."""
+        raw = str(value or "").strip()
+        if not raw:
+            return ""
+        if raw.startswith("c_browser_"):
+            raw = raw[len("c_browser_"):]
+        try:
+            parsed = json.loads(raw)
+            if isinstance(parsed, list) and parsed:
+                raw = str(parsed[0] or "").strip()
+            elif isinstance(parsed, str):
+                raw = parsed.strip()
+        except (TypeError, ValueError):
+            pass
+        if raw.startswith("c_browser_"):
+            raw = raw[len("c_browser_"):]
+        match = re.search(r"/app/([A-Za-z0-9_-]+)", raw)
+        if match:
+            return match.group(1)
+        # A plain Gemini conversation id is a long opaque token. Do not treat
+        # client-owned keys such as ``pg-...`` as conversation URLs.
+        if re.fullmatch(r"[0-9a-fA-F]{12,}", raw):
+            return raw
+        return ""
+
+    def _conversation_url(self, account: AccountBrowser, cid: str) -> str:
+        base = self._gemini_url(account.auth_user)
+        parts = urlsplit(base)
+        path = parts.path.rstrip("/")
+        return f"{parts.scheme}://{parts.netloc}{path}/{cid}"
+
+    async def _prepare_conversation(self, account: AccountBrowser, key: str) -> None:
+        """Switch the persistent page to the requested conversation or a new chat.
+
+        - non-empty key: resume the saved URL / cid when available;
+        - empty key: always open a fresh Gemini chat (stateless request).
+        """
+        page = account.page
+        if page is None:
+            raise RuntimeError("browser page is not available")
+        key = str(key or "").strip()
+        target = account.conversation_urls.get(key) if key else ""
+        if not target and key:
+            cid = self._conversation_cid(key)
+            if cid:
+                target = self._conversation_url(account, cid)
+        new_chat = not target
+        if not target:
+            target = self._gemini_url(account.auth_user)
+        current = page.url.split("#", 1)[0]
+        wanted = target.split("#", 1)[0]
+        # Always reload for a stateless/new-chat request, even when the URL is
+        # already /app: Gemini may keep the old conversation DOM at /app.
+        if new_chat or current != wanted:
+            await page.goto(target, wait_until="domcontentloaded", timeout=60000)
+            await self._verify_page_identity(account, account.expected_email)
+        account.current_conversation_key = key
+        account.last_activity = time.monotonic()
+
     async def _select_model(self, page: Page, model: str) -> bool:
         """Best-effort model picker across Gemini UI revisions.
 
@@ -953,6 +1019,10 @@ class BrowserWorker:
             await self._verify_page_identity(account, account.expected_email)
             if not account.identity_verified or page is not account.page:
                 raise RuntimeError("Gemini browser account identity verification failed")
+            await self._prepare_conversation(account, request.conversation_id)
+            page = account.page
+            if page is None:
+                raise RuntimeError("browser page is not available")
             before = account.sequence
             account._capture_event.clear()
             model_selected = await self._select_model(page, request.model)
@@ -1056,12 +1126,22 @@ class BrowserWorker:
                         stable_since = None
                 await asyncio.sleep(0.2)
             account.last_activity = time.monotonic()
+            page_cid = self._conversation_cid(page.url)
+            conversation_key = str(request.conversation_id or "").strip()
+            browser_conversation_id = ""
+            if page_cid:
+                browser_conversation_id = f"c_browser_{page_cid}"
+                account.conversation_urls[page_cid] = page.url
+                account.conversation_urls[browser_conversation_id] = page.url
+                if conversation_key:
+                    account.conversation_urls[conversation_key] = page.url
             result = captures[-1].public()
             result["text"] = text
             result["model_requested"] = request.model
             result["model_selected"] = model_selected
             result["thinking_level_selected"] = thinking_selected
-            result["conversation_id"] = request.conversation_id
+            result["conversation_id"] = browser_conversation_id or conversation_key
+            result["conversation_url"] = page.url
             result["thinking_level"] = request.thinking_level
             return result
 

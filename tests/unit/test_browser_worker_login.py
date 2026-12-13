@@ -155,3 +155,14 @@ def test_cancel_deletes_the_unused_profile(worker_module):
     assert cancelled is True
     assert not profile.exists()
     assert module.worker.get_login_session(created["session_id"]) is None
+
+
+def test_conversation_cid_extraction(worker_module):
+    module, _ = worker_module
+    worker_cls = module.BrowserWorker
+    assert worker_cls._conversation_cid("c_browser_4ec55b38c2a38559") == "4ec55b38c2a38559"
+    assert worker_cls._conversation_cid("4ec55b38c2a38559") == "4ec55b38c2a38559"
+    assert worker_cls._conversation_cid(
+        '["c_browser_4ec55b38c2a38559", null, null]'
+    ) == "4ec55b38c2a38559"
+    assert worker_cls._conversation_cid("pg-user-session-123456") == ""
