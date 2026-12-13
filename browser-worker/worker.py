@@ -812,6 +812,7 @@ class BrowserWorker:
         totp_secret = (session.totp_secret or "").strip()
         submitted_email = False
         email_submitted_at = 0.0
+        email_attempts = 0
         submitted_password = False
         password_submitted_at = 0.0
         submitted_totp = False
@@ -869,27 +870,51 @@ class BrowserWorker:
                         # Google keeps the email input in the DOM after it
                         # rejects the address. Re-clicking Next forever hides
                         # the real error, so inspect the page instead.
-                        if time.time() - email_submitted_at > 4:
-                            marker = self._google_login_error(
-                                await self._page_body_text(page)
-                            )
+                        waited = time.time() - email_submitted_at
+                        if waited > 4:
+                            body = await self._page_body_text(page)
+                            marker = self._google_login_error(body)
                             if marker:
                                 raise RuntimeError(f"Google sign-in rejected: {marker}")
+                            if waited > 8 and email_attempts < 2:
+                                # The first click may have landed before the
+                                # button finished enabling. Try once more.
+                                await self._click_first(page, (
+                                    "#identifierNext button", "#identifierNext",
+                                    'button:has-text("Next")', 'div[role="button"]:has-text("Next")',
+                                    'button:has-text("下一步")', 'div[role="button"]:has-text("下一步")',
+                                ))
+                                email_attempts += 1
+                                email_submitted_at = time.time()
+                                continue
                         if time.time() - email_submitted_at > 20:
+                            body = await self._page_body_text(page)
+                            logger.warning(
+                                "login stuck on the email step session=%s url=%s body=%r",
+                                session.session_id, str(page.url).split("?")[0],
+                                body[:400].replace(email, "***"),
+                            )
                             raise RuntimeError(
                                 "Google did not advance past the email step"
                             )
                     elif value.strip():
-                        next_clicked = await self._click_first(page, (
+                        # Enter submits the identifier form even when the
+                        # Next wrapper is not yet clickable; clicking right
+                        # after is harmless if the page already navigated.
+                        try:
+                            await email_box.press("Enter", timeout=3000)
+                        except PlaywrightError:
+                            pass
+                        await self._click_first(page, (
                             "#identifierNext button", "#identifierNext",
                             'button:has-text("Next")', 'div[role="button"]:has-text("Next")',
                             'button:has-text("下一步")', 'div[role="button"]:has-text("下一步")',
                         ))
-                        if next_clicked:
-                            submitted_email = True
-                            email_submitted_at = time.time()
-                            session.progress = "email_submitted"
-                            await asyncio.sleep(1.2)
+                        submitted_email = True
+                        email_attempts = 1
+                        email_submitted_at = time.time()
+                        session.progress = "email_submitted"
+                        await asyncio.sleep(1.2)
                     continue
 
                 password_box = await self._visible(page, (
@@ -902,6 +927,10 @@ class BrowserWorker:
                         await password_box.fill(password, timeout=8000)
                         submitted_password = True
                         password_submitted_at = time.time()
+                        try:
+                            await password_box.press("Enter", timeout=3000)
+                        except PlaywrightError:
+                            pass
                         clicked = await self._click_first(page, (
                             "#passwordNext button", "#passwordNext",
                             'button:has-text("Next")', 'div[role="button"]:has-text("Next")',
