@@ -222,14 +222,13 @@ def _is_5xx(exc: Exception) -> bool:
 
 
 def _browser_proxy_supported(proxy: str) -> bool:
-    """Proxied accounts use the HTTP client for now.
+    """Playwright Chromium cannot authenticate to SOCKS5 proxies.
 
-    Playwright cannot authenticate to SOCKS5, and switching an existing
-    browser profile to a new egress IP leaves the Gemini page signed out.
-    The HTTP client supports both HTTP and SOCKS5 proxy auth and reuses the
-    account cookie jar, so it is the reliable path behind a proxy.
+    HTTP(S) proxies with auth work fine. Authenticated SOCKS5 accounts fall
+    back to the HTTP client (curl_cffi supports them).
     """
-    return not bool(str(proxy or "").strip())
+    raw = str(proxy or "").strip().lower()
+    return not (raw.startswith("socks5://") and "@" in raw)
 
 
 def _is_retryable(exc: Exception) -> bool:
