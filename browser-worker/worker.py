@@ -1755,12 +1755,23 @@ class BrowserWorker:
             # budget, and the gateway can still retry with the full history.
             deadline = time.monotonic() + min(request.timeout_ms / 1000, 60.0)
             answer_started = time.monotonic()
+            resume_cid = self._conversation_cid(str(request.conversation_id or ""))
             missing_logged = False
             empty_logged = False
             current_count = before_count
             candidate = ""
             while time.monotonic() < deadline:
                 current_count, candidate = await self._model_snapshot(page, text_selectors)
+                if (not resume_cid and not text and not candidate
+                        and time.monotonic() - answer_started >= 8
+                        and not self._conversation_cid(page.url)):
+                    # A healthy new chat gets an /app/<cid> URL immediately
+                    # after sending. Still sitting on /app with no text means
+                    # the page never started the conversation; fail fast so the
+                    # gateway can switch accounts instead of waiting 60s.
+                    raise RuntimeError(
+                        "Gemini did not start a conversation (URL still /app)"
+                    )
                 # Ignore the previous answer while the new response has not
                 # appeared yet; otherwise a resumed conversation immediately
                 # "stabilizes" on the old message and returns it again.
