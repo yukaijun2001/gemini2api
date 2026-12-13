@@ -1880,11 +1880,24 @@ async def account_mode(account_id: str) -> dict[str, Any]:
                 aria: n.getAttribute('aria-label') || '',
                 checked: n.getAttribute('aria-checked'),
               }))""")
+            thinking = ""
+            try:
+                if await worker._click_menu_item(page, "Thinking level", "menuitem"):
+                    await asyncio.sleep(0.35)
+                    thinking = await page.evaluate("""() => {
+                      const items = [...document.querySelectorAll("[role='menuitemradio']")];
+                      const checked = items.find((n) =>
+                        n.getAttribute('aria-checked') === 'true' &&
+                        /^(Low|Medium|High)\\b/i.test((n.innerText || '').trim()));
+                      return checked ? (checked.innerText || '').trim() : '';
+                    }""")
+            except PlaywrightError:
+                pass
             try:
                 await page.keyboard.press("Escape")
             except PlaywrightError:
                 pass
-            return {"label": label, "items": items}
+            return {"label": label, "items": items, "thinking": thinking}
         except PlaywrightError as exc:
             raise HTTPException(status_code=502, detail=str(exc)) from exc
 
