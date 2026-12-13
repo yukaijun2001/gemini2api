@@ -960,7 +960,7 @@ function renderBatchLogin(job) {
     };
     const rows = (job.items || []).map(item => {
         const state = item.state || 'queued';
-        const label = labels[state] || item.stage || state;
+        const label = labels[item.stage] || labels[state] || item.stage || state;
         const tier = item.tier ? `<span class="batch-login-tier">${escapeHtml(item.tier)}</span>` : '';
         const detail = item.error
             ? `<span class="batch-login-error">${escapeHtml(item.error)}</span>`
