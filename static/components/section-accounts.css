@@ -85,6 +85,29 @@
     overflow-wrap: anywhere;
 }
 
+.batch-login-open {
+    padding: 0.12rem 0.55rem;
+    border: 1px solid var(--primary-color, #4c8bf5);
+    border-radius: 999px;
+    color: var(--primary-color, #4c8bf5);
+    font-size: 0.78rem;
+    text-decoration: none;
+    white-space: nowrap;
+}
+
+.batch-login-open:hover {
+    background: rgba(76, 139, 245, 0.12);
+}
+
+.batch-login-hint {
+    margin: 0 0 0.55rem;
+    padding: 0.45rem 0.6rem;
+    border-radius: 8px;
+    background: rgba(255, 193, 7, 0.14);
+    color: #b7791f;
+    font-size: 0.82rem;
+}
+
 .batch-login-done {
     border-left: 3px solid #4caf50;
 }

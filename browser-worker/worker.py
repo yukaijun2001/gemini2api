@@ -789,6 +789,21 @@ class BrowserWorker:
         return ""
 
     @staticmethod
+    def _google_captcha(body: str) -> bool:
+        """Google's bot challenge is not solvable headlessly; hand it to noVNC."""
+        text = str(body or "").casefold()
+        return any(marker.casefold() in text for marker in (
+            "Type the text you hear or see",
+            "Please enter the characters you see in the image above",
+            "Enter the characters you see",
+            "reCAPTCHA",
+            "CAPTCHA",
+            "请输入图片中的字符",
+            "请输入您听到或看到的文字",
+            "人机验证",
+        ))
+
+    @staticmethod
     async def _page_body_text(page: Page) -> str:
         try:
             return await page.inner_text("body", timeout=1500)
@@ -818,6 +833,7 @@ class BrowserWorker:
         submitted_totp = False
         totp_attempts = 0
         totp_last_submit = 0.0
+        last_body_check = 0.0
         try:
             while time.time() < deadline:
                 if self._login_sessions.get(session.session_id) is not session:
@@ -850,6 +866,24 @@ class BrowserWorker:
                     await asyncio.sleep(0.8)
                     continue
                 session.state = "signing_in"
+
+                # Google can inject an image/audio CAPTCHA before validating
+                # the email. Detect it early and keep the browser open for a
+                # human via noVNC instead of spinning until the timeout.
+                if time.time() - last_body_check > 2.5:
+                    last_body_check = time.time()
+                    body = await self._page_body_text(page)
+                    if self._google_captcha(body):
+                        session.state = "awaiting_login"
+                        session.progress = "captcha"
+                        logger.info(
+                            "login requires a human CAPTCHA session=%s url=%s",
+                            session.session_id, url.split("?")[0],
+                        )
+                        return
+                    marker = self._google_login_error(body)
+                    if marker:
+                        raise RuntimeError(f"Google sign-in rejected: {marker}")
 
                 email_box = await self._visible(page, (
                     'input[type="email"]',

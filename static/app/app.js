@@ -951,6 +951,7 @@ function renderBatchLogin(job) {
         email: t('accounts.batchSigningIn'),
         password: t('accounts.batchSigningIn'),
         totp: t('accounts.batchSigningIn'),
+        captcha: t('accounts.batchCaptcha'),
         importing: t('accounts.batchImporting'),
         done: t('accounts.batchDone'),
         duplicate: t('accounts.batchDuplicate'),
@@ -964,14 +965,21 @@ function renderBatchLogin(job) {
         const detail = item.error
             ? `<span class="batch-login-error">${escapeHtml(item.error)}</span>`
             : '';
+        const viewer = item.viewer_url && state !== 'done'
+            ? `<a class="batch-login-open" href="${escapeAttr(item.viewer_url)}" target="_blank" rel="noopener">${escapeHtml(t('accounts.batchOpenWindow'))}</a>`
+            : '';
         return `<li class="batch-login-item batch-login-${escapeAttr(state)}">
             <span class="batch-login-email">${escapeHtml(item.email || '')}</span>
-            ${tier}<span class="batch-login-state">${escapeHtml(label)}</span>${detail}
+            ${tier}${viewer}<span class="batch-login-state">${escapeHtml(label)}</span>${detail}
         </li>`;
     }).join('');
+    const captcha = (job.items || []).some(item => item.stage === 'captcha');
+    const hint = captcha
+        ? `<div class="batch-login-hint">${escapeHtml(t('accounts.batchCaptchaHint'))}</div>`
+        : '';
     status.innerHTML = `<div class="batch-login-summary">${escapeHtml(
         t('accounts.batchProgress')
-    )} ${job.done || 0}/${job.total || 0}</div><ul class="batch-login-list">${rows}</ul>`;
+    )} ${job.done || 0}/${job.total || 0}</div>${hint}<ul class="batch-login-list">${rows}</ul>`;
 }
 
 async function pollBatchLogin(jobId) {

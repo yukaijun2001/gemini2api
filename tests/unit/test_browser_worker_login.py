@@ -235,6 +235,21 @@ def test_totp_code_matches_rfc6238_and_2fa_vip_algorithm(worker_module):
         module.totp_code("not-base32!")
 
 
+def test_google_captcha_and_error_markers_are_detected(worker_module):
+    module, _ = worker_module
+    captcha = (
+        "Sign in\nEmail or phone\nType the text you hear or see\n"
+        "Please enter the characters you see in the image above"
+    )
+    assert module.BrowserWorker._google_captcha(captcha) is True
+    assert module.BrowserWorker._google_captcha("Just a normal sign-in page") is False
+    assert module.BrowserWorker._google_login_error(
+        "Couldn’t find your Google Account"
+    ) == "Couldn't find your Google Account"
+    assert module.BrowserWorker._google_login_error("Wrong password") == "Wrong password"
+    assert module.BrowserWorker._google_login_error("nothing here") == ""
+
+
 def test_credential_login_session_does_not_expose_secrets_in_snapshot(worker_module):
     module, _ = worker_module
     request = module.LoginSessionRequest(

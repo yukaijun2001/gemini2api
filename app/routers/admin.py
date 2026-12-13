@@ -657,6 +657,7 @@ def _batch_snapshot(job: dict) -> dict:
                 "tier": item.get("tier", ""),
                 "models": item.get("models", []),
                 "error": item.get("error", ""),
+                "viewer_url": item.get("viewer_url", ""),
             }
             for item in job["items"]
         ],
@@ -684,7 +685,8 @@ async def _batch_import_one(worker, entry: dict, proxy: str, item: dict) -> None
         expires_at=float(created.get("expires_at") or 0),
         session_id=session_id,
     )
-    deadline = time.time() + 360
+    item["viewer_url"] = _login_viewer_url(session_id)
+    deadline = time.time() + 600
     try:
         while True:
             if time.time() >= deadline:
@@ -713,6 +715,7 @@ async def _batch_import_one(worker, entry: dict, proxy: str, item: dict) -> None
             "models": summary.get("models", []),
             "account_id": summary.get("id", account_id),
         })
+        item.pop("viewer_url", None)
     finally:
         login_sessions.pop(session_id)
         # Complete removes the worker session; cancel is a no-op then. On any
@@ -745,6 +748,7 @@ async def _run_batch_login(job: dict, entries: list[dict], proxy: str) -> None:
                 "email": exc.email or entry["email"],
                 "error": str(exc),
             })
+            item.pop("viewer_url", None)
         except Exception as exc:
             message = str(exc)
             # Never echo the password / TOTP secret back to the panel.
@@ -752,6 +756,7 @@ async def _run_batch_login(job: dict, entries: list[dict], proxy: str) -> None:
                 if secret:
                     message = message.replace(secret, "***")
             item.update({"state": "failed", "stage": "failed", "error": message})
+            item.pop("viewer_url", None)
         finally:
             job["done"] += 1
     job["state"] = "done"
