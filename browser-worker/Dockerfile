@@ -8,8 +8,9 @@ RUN apt-get update \
 
 WORKDIR /app
 COPY requirements.txt .
-# The Playwright noble image ships Ubuntu's externally-managed Python; pip
-# refuses to install into it unless we opt in explicitly.
+# The Playwright noble image installs its own pip and currently removes the
+# EXTERNALLY-MANAGED marker. Keep the explicit opt-in so a future base-image
+# refresh cannot turn this layer into a build failure.
 RUN pip install --no-cache-dir --break-system-packages -r requirements.txt
 COPY worker.py .
 COPY entrypoint.sh /usr/local/bin/browser-worker-entrypoint.sh
