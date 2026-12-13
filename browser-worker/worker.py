@@ -903,7 +903,13 @@ class BrowserWorker:
             "timezone_id": options.timezone_id or "UTC",
             "viewport": account.fingerprint.get("viewport", {"width": 1365, "height": 768}),
             "device_scale_factor": account.fingerprint.get("device_scale_factor", 1),
-            "args": ["--no-sandbox", "--disable-dev-shm-usage"],
+            "args": [
+                "--no-sandbox",
+                "--disable-dev-shm-usage",
+                # Some hosts black-hole UDP/443; Chromium then sticks on QUIC
+                # and Gemini shows "Couldn't connect". Force TCP.
+                "--disable-quic",
+            ],
         }
         user_agent = account.fingerprint.get("user_agent")
         if user_agent:

@@ -2072,7 +2072,12 @@ class AccountPool:
 
         await _open_page()
         last_error: BrowserWorkerError | None = None
-        for attempt in range(2):
+        # With more than one active account, let the pool fail over instead of
+        # retrying the same degraded page; a single-account pool keeps one
+        # in-place retry for transient empty renders.
+        active_accounts = sum(1 for a in self._accounts if a.status == AccountStatus.ACTIVE)
+        max_attempts = 2 if active_accounts <= 1 else 1
+        for attempt in range(max_attempts):
             # The first attempt reuses the verified page; a rendered-empty or
             # dropped response gets one clean retry after reopening the slot.
             if attempt:
