@@ -1027,6 +1027,19 @@ class BrowserWorker:
                 pass
             return False
 
+    @staticmethod
+    async def _model_snapshot(page: Page, selectors) -> tuple[int, str]:
+        """Return the highest model-message count and its latest text."""
+        best_count = 0
+        best_text = ""
+        for selector in selectors:
+            locator = page.locator(selector)
+            count = await locator.count()
+            if count > best_count:
+                best_count = count
+                best_text = (await locator.nth(count - 1).inner_text()).strip()
+        return best_count, best_text
+
     async def generate(self, account: AccountBrowser, request: GenerateRequest) -> dict[str, Any]:
         """Submit through the real Gemini page and return the captured request.
 
@@ -1122,6 +1135,14 @@ class BrowserWorker:
                 ).first
                 if await send.count() == 0:
                     raise RuntimeError("Gemini send button not found")
+            text_selectors = (
+                "[data-message-author-role='model']",
+                "message-content",
+                ".model-response-text",
+                "[class*='model-response']",
+                "[class*='response-container']",
+            )
+            before_count, before_text = await self._model_snapshot(page, text_selectors)
             if await send.is_enabled():
                 await send.click()
             else:
@@ -1166,24 +1187,18 @@ class BrowserWorker:
             # selector list spans current and older Gemini DOMs.
             text = ""
             stable_since: float | None = None
-            selectors = (
-                "[data-message-author-role='model']",
-                "message-content",
-                ".model-response-text",
-                "[class*='model-response']",
-                "[class*='response-container']",
-            )
             deadline = time.monotonic() + request.timeout_ms / 1000
             while time.monotonic() < deadline:
-                candidate = ""
-                for selector in selectors:
-                    locator = page.locator(selector)
-                    count = await locator.count()
-                    if count:
-                        value = (await locator.nth(count - 1).inner_text()).strip()
-                        if value:
-                            candidate = value
-                            break
+                current_count, candidate = await self._model_snapshot(page, text_selectors)
+                # Ignore the previous answer while the new response has not
+                # appeared yet; otherwise a resumed conversation immediately
+                # "stabilizes" on the old message and returns it again.
+                changed = current_count > before_count or (
+                    candidate and candidate != before_text
+                )
+                if not changed:
+                    await asyncio.sleep(0.2)
+                    continue
                 if candidate:
                     if candidate == text:
                         if stable_since is None:
