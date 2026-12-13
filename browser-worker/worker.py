@@ -932,18 +932,19 @@ class BrowserWorker:
                                 "Google did not advance past the email step"
                             )
                     elif value.strip():
-                        # Enter submits the identifier form even when the
-                        # Next wrapper is not yet clickable; clicking right
-                        # after is harmless if the page already navigated.
-                        try:
-                            await email_box.press("Enter", timeout=3000)
-                        except PlaywrightError:
-                            pass
-                        await self._click_first(page, (
+                        # The real control is a <button id="identifierNext">.
+                        # Do NOT also press Enter: a double submit can leave
+                        # Google on the identifier page forever.
+                        clicked = await self._click_first(page, (
                             "#identifierNext button", "#identifierNext",
                             'button:has-text("Next")', 'div[role="button"]:has-text("Next")',
                             'button:has-text("下一步")', 'div[role="button"]:has-text("下一步")',
                         ))
+                        if not clicked:
+                            try:
+                                await email_box.press("Enter", timeout=3000)
+                            except PlaywrightError:
+                                pass
                         submitted_email = True
                         email_attempts = 1
                         email_submitted_at = time.time()
@@ -961,15 +962,16 @@ class BrowserWorker:
                         await password_box.fill(password, timeout=8000)
                         submitted_password = True
                         password_submitted_at = time.time()
-                        try:
-                            await password_box.press("Enter", timeout=3000)
-                        except PlaywrightError:
-                            pass
                         clicked = await self._click_first(page, (
                             "#passwordNext button", "#passwordNext",
                             'button:has-text("Next")', 'div[role="button"]:has-text("Next")',
                             'button:has-text("下一步")', 'div[role="button"]:has-text("下一步")',
                         ))
+                        if not clicked:
+                            try:
+                                await password_box.press("Enter", timeout=3000)
+                            except PlaywrightError:
+                                pass
                         if clicked:
                             password_submitted_at = time.time()
                             session.progress = "password_submitted"
