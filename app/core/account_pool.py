@@ -221,6 +221,16 @@ def _is_5xx(exc: Exception) -> bool:
     return isinstance(exc, HTTPStatusError) and 500 <= exc.status_code < 600
 
 
+def _browser_proxy_supported(proxy: str) -> bool:
+    """Playwright's Chromium cannot authenticate to SOCKS5 proxies.
+
+    Such accounts still work through the HTTP client (curl_cffi supports
+    authenticated SOCKS5); use that path instead of failing the browser open.
+    """
+    raw = str(proxy or "").strip().lower()
+    return not (raw.startswith("socks5://") and "@" in raw)
+
+
 def _is_retryable(exc: Exception) -> bool:
     """可换账号 failover 重试的错误集合（Issue#1-A）：
     - 5xx（含 Google 503 限流）：冷却该账号后换号
@@ -2054,6 +2064,8 @@ class AccountPool:
         worker = getattr(self, "_browser_worker", None)
         if worker is None:
             return None
+        if not _browser_proxy_supported(account.proxy):
+            return None
         if account.auth_user_confirmed and not account.client.is_healthy:
             # A selected-tab identity mismatch is fail-closed; never let the
             # browser worker quietly sign into authuser=0 and generate with a
@@ -2165,7 +2177,8 @@ class AccountPool:
             try:
                 result = None
                 if (getattr(self, "_browser_worker", None) is not None
-                        and not attachments and not gem_id):
+                        and not attachments and not gem_id
+                        and _browser_proxy_supported(account.proxy)):
                     result = await self._browser_worker_generate(
                         account, prompt, model, conversation_id, extended_thinking,
                         browser_timeout_ms,
@@ -2266,7 +2279,8 @@ class AccountPool:
             final_evt = None
             try:
                 if (getattr(self, "_browser_worker", None) is not None
-                        and not attachments and not gem_id):
+                        and not attachments and not gem_id
+                        and _browser_proxy_supported(account.proxy)):
                     # The browser worker owns one persistent Chromium context
                     # per account. Stream the rendered DOM deltas through the
                     # worker's SSE endpoint instead of waiting for the full text.
