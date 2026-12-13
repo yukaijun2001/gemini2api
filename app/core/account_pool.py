@@ -231,6 +231,14 @@ def _browser_proxy_supported(proxy: str) -> bool:
     return not (raw.startswith("socks5://") and "@" in raw)
 
 
+def _is_identity_failure(exc: Exception) -> bool:
+    """A signed-out / wrong-account browser page needs a re-login, not a 30s cooldown."""
+    if not isinstance(exc, BrowserWorkerError):
+        return False
+    text = str(exc).lower()
+    return "identity" in text or "signed out" in text or "sign in" in text
+
+
 def _is_retryable(exc: Exception) -> bool:
     """可换账号 failover 重试的错误集合（Issue#1-A）：
     - 5xx（含 Google 503 限流）：冷却该账号后换号
@@ -2222,13 +2230,21 @@ class AccountPool:
                     # 可重试：5xx 冷却该账号、401/403 标 expired，换下一个账号重试
                     last_err = e
                     tried.add(account.id)
+                    identity_failure = _is_identity_failure(e)
+                    if identity_failure:
+                        account.status = AccountStatus.EXPIRED
+                        logger.warning(
+                            "Account %s requires re-login: %s", account.id, e,
+                        )
                     await self.release(
                         account, success=False,
-                        cooldown=_is_5xx(e) or isinstance(e, BrowserWorkerError),
+                        cooldown=(not identity_failure
+                                  and (_is_5xx(e) or isinstance(e, BrowserWorkerError))),
                         error=_error_summary(e),
                     )
                     released = True
-                    if isinstance(e, HTTPStatusError) and e.status_code in (401, 403):
+                    if identity_failure or (
+                            isinstance(e, HTTPStatusError) and e.status_code in (401, 403)):
                         account.status = AccountStatus.EXPIRED
                     logger.warning(f"Account {account.id} got {e}; failing over (tried={len(tried)})")
                     continue
@@ -2380,13 +2396,21 @@ class AccountPool:
                 if _is_retryable(e) and not emitted_any:
                     last_err = e
                     tried.add(account.id)
+                    identity_failure = _is_identity_failure(e)
+                    if identity_failure:
+                        account.status = AccountStatus.EXPIRED
+                        logger.warning(
+                            "Account %s requires re-login: %s", account.id, e,
+                        )
                     await self.release(
                         account, success=False,
-                        cooldown=_is_5xx(e) or isinstance(e, BrowserWorkerError),
+                        cooldown=(not identity_failure
+                                  and (_is_5xx(e) or isinstance(e, BrowserWorkerError))),
                         error=_error_summary(e),
                     )
                     released = True
-                    if isinstance(e, HTTPStatusError) and e.status_code in (401, 403):
+                    if identity_failure or (
+                            isinstance(e, HTTPStatusError) and e.status_code in (401, 403)):
                         account.status = AccountStatus.EXPIRED
                     logger.warning(f"Account {account.id} got {e} before first chunk; stream failing over (tried={len(tried)})")
                     failover = True
