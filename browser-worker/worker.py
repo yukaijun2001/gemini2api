@@ -1111,7 +1111,7 @@ async def discard_account(account_id: str) -> dict[str, bool]:
 async def create_login_session(request: LoginSessionRequest) -> dict[str, Any]:
     try:
         return await worker.create_login_session(request)
-    except RuntimeError as exc:
+    except Exception as exc:
         raise HTTPException(status_code=502, detail=str(exc)) from exc
 
 
