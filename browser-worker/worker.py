@@ -775,12 +775,15 @@ class BrowserWorker:
         text = str(body or "").replace("\u2019", "'").replace("\u2018", "'").casefold()
         for marker in (
             "Couldn't find your Google Account",
+            "Couldn't find this account",
             "Enter a valid email",
             "Wrong password",
             "This browser or app may not be secure",
             "Try again later",
             "尝试次数过多",
             "找不到您的 Google 账号",
+            "找不到此账号",
+            "找不到这个账号",
             "密码错误",
             "输入有效的电子邮件",
         ):

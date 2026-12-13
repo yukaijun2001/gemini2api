@@ -246,6 +246,9 @@ def test_google_captcha_and_error_markers_are_detected(worker_module):
     assert module.BrowserWorker._google_login_error(
         "Couldn’t find your Google Account"
     ) == "Couldn't find your Google Account"
+    assert module.BrowserWorker._google_login_error(
+        "Couldn’t find this account\nIf you've signed in to YouTube..."
+    ) == "Couldn't find this account"
     assert module.BrowserWorker._google_login_error("Wrong password") == "Wrong password"
     assert module.BrowserWorker._google_login_error("nothing here") == ""
 
