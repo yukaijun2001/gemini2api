@@ -2054,7 +2054,18 @@ class AccountPool:
             try:
                 browser_result = await _generate_once()
             except BrowserWorkerError as exc:
-                if "no rendered" not in str(exc) and "empty" not in str(exc):
+                message = str(exc)
+                if "did not start" in message and attempt == 0:
+                    # A cold Chromium page can stay on /app with skeleton
+                    # cards. Reload it once and retry the same account before
+                    # bouncing the request through the whole pool.
+                    try:
+                        await worker.navigate(account.id)
+                    except BrowserWorkerError:
+                        pass
+                    last_error = exc
+                    continue
+                if "no rendered" not in message and "empty" not in message:
                     raise
                 last_error = exc
                 continue
