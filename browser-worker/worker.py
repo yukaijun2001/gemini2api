@@ -1073,20 +1073,40 @@ class BrowserWorker:
             body = await page.inner_text("body", timeout=3000)
         except PlaywrightError:
             return False
-        if not any(marker in body for marker in ("Couldn't connect", "无法连接", "重新加载")):
+        markers = (
+            "Couldn't connect", "Couldn’t connect", "无法连接", "连接失败", "重新加载",
+        )
+        if not any(marker in body for marker in markers):
             return False
         button = page.locator(
-            "button:has-text('Reload'), button:has-text('重新加载'), "
-            "button[aria-label*='Reload']"
+            "button:has-text('Reload'), a:has-text('Reload'), "
+            "[role='button']:has-text('Reload'), button:has-text('重新加载'), "
+            "a:has-text('重新加载'), [role='button']:has-text('重新加载'), "
+            "button[aria-label*='Reload'], button[aria-label*='重新加载']"
         ).first
+        clicked = False
         try:
-            if not await button.count():
-                return False
-            await button.click(timeout=3000)
+            if await button.count():
+                await button.click(timeout=3000)
+                clicked = True
+        except PlaywrightError:
+            pass
+        if clicked:
+            await asyncio.sleep(0.8)
+            try:
+                body = await page.inner_text("body", timeout=2000)
+            except PlaywrightError:
+                body = ""
+            if not any(marker in body for marker in markers):
+                logger.info("reloaded Gemini after a connection banner")
+                return True
+        # The banner link did not clear it; force a fresh document.
+        try:
+            await page.reload(wait_until="domcontentloaded", timeout=60000)
         except PlaywrightError:
             return False
         logger.info("reloaded Gemini after a connection banner")
-        await asyncio.sleep(1.0)
+        await asyncio.sleep(0.5)
         return True
 
     async def _open_new_chat(self, account: AccountBrowser) -> None:
@@ -1763,7 +1783,7 @@ class BrowserWorker:
             while time.monotonic() < deadline:
                 current_count, candidate = await self._model_snapshot(page, text_selectors)
                 if (not resume_cid and not text and not candidate
-                        and time.monotonic() - answer_started >= 8
+                        and time.monotonic() - answer_started >= 15
                         and not self._conversation_cid(page.url)):
                     # A healthy new chat gets an /app/<cid> URL immediately
                     # after sending. Still sitting on /app with no text means
