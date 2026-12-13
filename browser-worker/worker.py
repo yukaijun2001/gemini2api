@@ -55,9 +55,9 @@ MAX_CONVERSATION_CACHE = max(32, int(os.getenv("BROWSER_WORKER_MAX_CONVERSATIONS
 # Selectors for a rendered assistant message, spanning current and older Gemini
 # DOM revisions. They are matched inside one page.evaluate call.
 MODEL_TEXT_SELECTORS = (
-    "[data-message-author-role='model']",
     "message-content",
     ".model-response-text",
+    "[data-message-author-role='model']",
     "[class*='model-response']",
     "[class*='response-container']",
 )
@@ -1155,8 +1155,10 @@ class BrowserWorker:
                 const rect = node.getBoundingClientRect();
                 return rect.width > 0 || rect.height > 0;
               };
-              let bestCount = 0;
-              let bestText = "";
+              // Use the FIRST selector that has any visible node. Selectors are
+              // ordered from the precise assistant message element to broad
+              // containers; taking the max count instead would let a noisy
+              // container (whose last node has no text) win and hide the answer.
               for (const selector of selectors) {
                 let nodes;
                 try {
@@ -1164,13 +1166,14 @@ class BrowserWorker:
                 } catch {
                   continue;
                 }
-                if (nodes.length > bestCount) {
-                  bestCount = nodes.length;
-                  const node = nodes[nodes.length - 1];
-                  bestText = (node.innerText || node.textContent || "").trim();
+                if (!nodes.length) {
+                  continue;
                 }
+                const node = nodes[nodes.length - 1];
+                const text = (node.innerText || "").trim() || (node.textContent || "").trim();
+                return { count: nodes.length, text };
               }
-              return { count: bestCount, text: bestText };
+              return { count: 0, text: "" };
             }""", list(selectors))
         except PlaywrightError as exc:
             if strict:
@@ -1324,6 +1327,9 @@ class BrowserWorker:
             deadline = time.monotonic() + request.timeout_ms / 1000
             answer_started = time.monotonic()
             missing_logged = False
+            empty_logged = False
+            current_count = before_count
+            candidate = ""
             while time.monotonic() < deadline:
                 current_count, candidate = await self._model_snapshot(page, text_selectors)
                 # Ignore the previous answer while the new response has not
@@ -1343,6 +1349,14 @@ class BrowserWorker:
                         )
                     await asyncio.sleep(0.2)
                     continue
+                if not candidate and not empty_logged and time.monotonic() - answer_started >= 10:
+                    empty_logged = True
+                    logger.warning(
+                        "new turn detected but no rendered text account=%s before_count=%s "
+                        "current_count=%s before_text_len=%s url=%s",
+                        account.account_id, before_count, current_count,
+                        len(before_text or ""), page.url.split("?")[0],
+                    )
                 if candidate:
                     if candidate == text:
                         if stable_since is None:
@@ -1353,6 +1367,13 @@ class BrowserWorker:
                         text = candidate
                         stable_since = None
                 await asyncio.sleep(0.2)
+            if not text:
+                logger.warning(
+                    "empty rendered answer account=%s before_count=%s current_count=%s "
+                    "before_text_len=%s candidate_len=%s url=%s",
+                    account.account_id, before_count, current_count,
+                    len(before_text or ""), len(candidate or ""), page.url.split("?")[0],
+                )
             account.last_activity = time.monotonic()
             page_cid = self._conversation_cid(page.url)
             conversation_key = str(request.conversation_id or "").strip()
@@ -1457,6 +1478,44 @@ async def health() -> dict[str, Any]:
 @app.get("/accounts", dependencies=[Depends(require_key)])
 async def list_accounts() -> list[dict[str, Any]]:
     return [account.snapshot() for account in worker._accounts.values()]
+
+
+@app.get("/accounts/{account_id}/snapshot", dependencies=[Depends(require_key)])
+async def account_snapshot(account_id: str) -> dict[str, Any]:
+    """Read-only DOM diagnostic for one open account (no prompt content)."""
+    account = worker._accounts.get(str(account_id))
+    if account is None or account.page is None:
+        raise HTTPException(status_code=404, detail="account page is not open")
+    page = account.page
+    try:
+        return await page.evaluate("""(selectors) => {
+          const visible = (node) => {
+            if (!node || !node.isConnected) return false;
+            const style = window.getComputedStyle(node);
+            if (style.display === 'none' || style.visibility === 'hidden') return false;
+            const rect = node.getBoundingClientRect();
+            return rect.width > 0 || rect.height > 0;
+          };
+          const selectors_info = selectors.map((selector) => {
+            let nodes = [];
+            try {
+              nodes = [...document.querySelectorAll(selector)].filter(visible);
+            } catch (e) {
+              return { selector, count: -1, lastTextLength: 0 };
+            }
+            const node = nodes.length ? nodes[nodes.length - 1] : null;
+            const text = node ? ((node.innerText || '').trim() || (node.textContent || '').trim()) : '';
+            return { selector, count: nodes.length, lastTextLength: text.length };
+          });
+          return {
+            url: location.href,
+            title: document.title,
+            selectors: selectors_info,
+            hasComposer: !!document.querySelector("[contenteditable='true']:not([style*='display: none'])"),
+          };
+        }""", list(MODEL_TEXT_SELECTORS))
+    except PlaywrightError as exc:
+        raise HTTPException(status_code=502, detail=str(exc)) from exc
 
 
 @app.post("/accounts/{account_id}/open", dependencies=[Depends(require_key)])
