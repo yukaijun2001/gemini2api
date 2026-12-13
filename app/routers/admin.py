@@ -690,7 +690,10 @@ async def _batch_import_one(worker, entry: dict, proxy: str, item: dict) -> None
     try:
         while True:
             if time.time() >= deadline:
-                raise RuntimeError("timed out waiting for the Google sign-in")
+                raise RuntimeError(
+                    "timed out waiting for the Google sign-in; complete the "
+                    "CAPTCHA/manual login window if one was opened"
+                )
             status = await worker.get_login_session(session_id)
             state = str(status.get("state") or "")
             progress = str(status.get("progress") or "")

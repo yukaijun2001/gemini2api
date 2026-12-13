@@ -291,6 +291,8 @@
 > [!IMPORTANT]
 > 面板「账号管理」→「批量导入账号」接受每行 `邮箱----密码----2FA密钥`。2FA 列填 Google Authenticator 的 base32 密钥（例如 `JBSWY3DPEHPK3PXP`），可留空（账号未开两步验证时）；登录时若 Google 要求验证器验证码，worker 会按 RFC 6238 本地生成 6 位码，与 `2fa.vip` 的计算结果一致。服务器为每个账号开独立浏览器槽位，登录成功后自动探测邮箱、订阅等级和可用模型。登录浏览器和后续生成都使用表单里填写的代理出口。
 >
+> 数据中心 IP 可能触发 Google 人机验证。批量进度里出现「需要人机验证」时，点该账号的「打开登录窗口」在 noVNC 里完成验证和登录即可，导入会自动继续；也可以给这次批量填写住宅/移动代理出口。
+>
 > 需要人工处理验证码/设备确认时，可点「手动登录」在 noVNC 窗口里完成一次登录。
 >
 > 仍然保留「更新 Cookie」作为救火入口：需要手动粘贴整段 Cookie 时，开发者工具 → **Network** → 任选一个发往 `gemini.google.com` 的请求 → Request Headers 里的 `Cookie`，整段复制。完整 Cookie 只保存在该账号的 `data/cookies/<hash>.json`，`.env` / `accounts.json` 照旧只存 `__Secure-1PSID` / `__Secure-1PSIDTS`。
