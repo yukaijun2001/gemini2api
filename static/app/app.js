@@ -14,6 +14,8 @@ import { initI18n, t } from './i18n.js';
 import { initLanguageSwitcher } from './language-switcher.js';
 
 let isAppInitialized = false;
+// Account cards' source data, used by the per-account test modal.
+let accountsCache = [];
 
 const elements = {
     navItems: null,
@@ -555,6 +557,7 @@ async function loadAccounts() {
             ...account,
             email: account.email || (String(account.label || '').includes('@') ? account.label : ''),
         }));
+        accountsCache = accounts;
 
         // 熔断横幅读的就是这个端点的 model_breakers（/admin/status 与 /admin/accounts 共用同一份）
         const breakerBanner = document.getElementById('modelBreakerBanner');
@@ -629,6 +632,9 @@ async function loadAccounts() {
                     <span class="value text-muted">${_accountLastErrorText(account)}</span>
                 </div>` : ''}
                 <div class="account-actions">
+                    <button class="btn btn-sm btn-primary acc-test-btn" data-account-id="${idEsc}">
+                        <i class="fas fa-vial"></i> ${t('accounts.test')}
+                    </button>
                     <button class="btn btn-sm btn-outline acc-check-btn" data-account-id="${idEsc}">
                         <i class="fas fa-heartbeat"></i> ${t('accounts.check')}
                     </button>
@@ -657,6 +663,9 @@ async function loadAccounts() {
         // 通过 dataset 取回原始（已解码）值绑定事件，避免用户数据出现在 inline JS 字符串里
         container.querySelectorAll('.acc-check-btn').forEach(btn => {
             btn.addEventListener('click', () => checkAccount(btn.dataset.accountId));
+        });
+        container.querySelectorAll('.acc-test-btn').forEach(btn => {
+            btn.addEventListener('click', () => openTestAccountModal(btn.dataset.accountId));
         });
         container.querySelectorAll('.acc-probe-models-btn').forEach(btn => {
             btn.addEventListener('click', () => probeAccountModels(btn));
@@ -700,6 +709,139 @@ async function checkAccount(accountId) {
     } catch (error) {
         showToast(`${t('accounts.checkFailed')}: ${error.message}`, 'error');
     }
+}
+
+function openTestAccountModal(accountId) {
+    const account = accountsCache.find(a => String(a.id) === String(accountId));
+    if (!account) {
+        showToast(t('accounts.test.failed') + ': account not found', 'error');
+        return;
+    }
+    const email = String(account.email || account.label || account.id || '');
+    const models = Array.isArray(account.models) && account.models.length
+        ? account.models : ['gemini-auto'];
+    const names = (account.model_probe && account.model_probe.model_names) || {};
+    const options = models.map(model => {
+        const friendly = names[model] ? ` · ${names[model]}` : '';
+        return `<option value="${escapeAttr(model)}">${escapeHtml(model + friendly)}</option>`;
+    }).join('');
+    const defaultModel = models.includes('gemini-auto') ? 'gemini-auto' : models[0];
+
+    const overlay = document.createElement('div');
+    overlay.className = 'modal-overlay active';
+    overlay.style.bottom = '0';
+    overlay.innerHTML = `
+        <div role="dialog" aria-modal="true" aria-label="${escapeAttr(t('accounts.test.title'))}"
+             style="background:var(--bg-primary);border-radius:16px;width:92%;max-width:760px;max-height:92vh;display:flex;flex-direction:column;box-shadow:0 24px 80px rgba(0,0,0,.35);animation:modalIn .2s ease;overflow:hidden">
+            <div style="display:flex;align-items:center;justify-content:space-between;padding:1.15rem 1.5rem;border-bottom:1px solid var(--border-color)">
+                <h3 style="margin:0;font-size:1.1rem;font-weight:700;color:var(--text-primary)">${escapeHtml(t('accounts.test.title'))}</h3>
+                <button type="button" class="test-close-x" aria-label="${escapeAttr(t('accounts.test.close'))}"
+                        style="width:34px;height:34px;border-radius:50%;border:none;background:var(--bg-tertiary);color:var(--text-secondary);cursor:pointer">
+                    <i class="fas fa-times"></i>
+                </button>
+            </div>
+            <div style="padding:1.25rem 1.5rem;overflow-y:auto">
+                <div style="display:flex;align-items:center;gap:.9rem;padding:.9rem 1rem;background:var(--bg-tertiary);border:1px solid var(--border-color);border-radius:14px;margin-bottom:1.1rem">
+                    <div style="width:48px;height:48px;border-radius:12px;background:linear-gradient(135deg,#2dd4bf,#0f9f8f);display:flex;align-items:center;justify-content:center;color:#fff;flex-shrink:0">
+                        <i class="fas fa-play" style="font-size:1rem"></i>
+                    </div>
+                    <div style="min-width:0;flex:1">
+                        <div style="font-weight:700;color:var(--text-primary);white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${escapeHtml(email)}</div>
+                        <div style="display:flex;gap:.4rem;margin-top:.32rem;flex-wrap:wrap">
+                            <span style="font-size:.68rem;padding:.1rem .4rem;border-radius:6px;background:var(--bg-primary);color:var(--text-secondary);border:1px solid var(--border-color)">GEMINI</span>
+                            <span style="font-size:.68rem;padding:.1rem .4rem;border-radius:6px;background:var(--bg-primary);color:var(--text-secondary);border:1px solid var(--border-color)">${escapeHtml(t('accounts.test.account'))}</span>
+                        </div>
+                    </div>
+                    <div style="display:flex;gap:.4rem;align-items:center;flex-shrink:0">${_accountTierBadge(account.tier)}${getStatusBadge(account.status)}</div>
+                </div>
+
+                <label for="acc-test-model" style="display:block;margin:0 0 .45rem;font-size:.82rem;font-weight:600;color:var(--text-primary)">${escapeHtml(t('accounts.test.model'))}</label>
+                <select id="acc-test-model" class="form-control" style="margin-bottom:1.05rem">${options}</select>
+
+                <label for="acc-test-mode" style="display:block;margin:0 0 .45rem;font-size:.82rem;font-weight:600;color:var(--text-primary)">${escapeHtml(t('accounts.test.mode'))}</label>
+                <select id="acc-test-mode" class="form-control" style="margin-bottom:1.05rem">
+                    <option value="normal">${escapeHtml(t('accounts.test.mode.normal'))}</option>
+                </select>
+
+                <div id="acc-test-log" role="log" aria-live="polite"
+                     style="background:#0f172a;border-radius:12px;padding:.9rem 1rem;height:210px;overflow:auto;font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:.78rem;line-height:1.75;color:#94a3b8">
+                    <div style="color:#64748b"><i class="fas fa-play" style="margin-right:.45rem"></i>${escapeHtml(t('accounts.test.ready'))}</div>
+                </div>
+            </div>
+            <div style="display:flex;align-items:center;justify-content:space-between;gap:.75rem;padding:1rem 1.5rem;border-top:1px solid var(--border-color);flex-wrap:wrap">
+                <div style="display:flex;align-items:center;gap:1.1rem;color:var(--text-secondary);font-size:.78rem;flex-wrap:wrap">
+                    <span><i class="fas fa-th" style="margin-right:.35rem"></i>${escapeHtml(t('accounts.test.modelsLabel'))}</span>
+                    <span><i class="fas fa-comment-dots" style="margin-right:.35rem"></i>${escapeHtml(t('accounts.test.prompt'))}: "hi"</span>
+                </div>
+                <div style="display:flex;gap:.6rem">
+                    <button type="button" class="btn btn-outline test-close-btn">${escapeHtml(t('accounts.test.close'))}</button>
+                    <button type="button" class="btn btn-primary test-start-btn"><i class="fas fa-play"></i> ${escapeHtml(t('accounts.test.start'))}</button>
+                </div>
+            </div>
+        </div>`;
+
+    const close = () => {
+        overlay.style.opacity = '0';
+        setTimeout(() => overlay.remove(), 200);
+    };
+    overlay.querySelector('.test-close-x').onclick = close;
+    overlay.querySelector('.test-close-btn').onclick = close;
+    overlay.addEventListener('click', (event) => { if (event.target === overlay) close(); });
+
+    const modelSelect = overlay.querySelector('#acc-test-model');
+    modelSelect.value = defaultModel;
+    const logEl = overlay.querySelector('#acc-test-log');
+    const appendLog = (text, color = '#94a3b8') => {
+        const line = document.createElement('div');
+        line.style.color = color;
+        line.style.whiteSpace = 'pre-wrap';
+        line.textContent = `[${new Date().toLocaleTimeString()}] ${text}`;
+        logEl.appendChild(line);
+        logEl.scrollTop = logEl.scrollHeight;
+    };
+
+    const startBtn = overlay.querySelector('.test-start-btn');
+    startBtn.onclick = async () => {
+        const model = modelSelect.value;
+        startBtn.disabled = true;
+        startBtn.innerHTML = `<i class="fas fa-spinner fa-spin"></i> ${escapeHtml(t('accounts.test.running'))}`;
+        logEl.innerHTML = '';
+        appendLog(`账号: ${email}`, '#e2e8f0');
+        appendLog(`模型: ${model}`);
+        appendLog('发送请求...');
+        try {
+            const result = await apiCall('POST', `/admin/accounts/${encodeURIComponent(accountId)}/test`, {
+                model,
+                prompt: 'hi',
+            });
+            const ms = result.elapsed_ms || 0;
+            appendLog(`响应: ${result.ok ? 'OK' : 'FAILED'} (${ms}ms)`, result.ok ? '#34d399' : '#f87171');
+            if (result.model_selected !== null && result.model_selected !== undefined) {
+                const active = result.model_active ? ` · ${result.model_active}` : '';
+                appendLog(`模型选择: selected=${result.model_selected}${active}`,
+                    result.model_selected ? '#34d399' : '#f59e0b');
+            }
+            if (result.thinking_level) {
+                const confirmed = result.thinking_level_selected === false ? '未确认' : '已确认';
+                appendLog(`思考档位: ${result.thinking_level} (${confirmed})`,
+                    result.thinking_level_selected === false ? '#f59e0b' : '#34d399');
+            }
+            appendLog('返回内容:', '#e2e8f0');
+            appendLog(result.text || '(空)', '#cbd5e1');
+            appendLog(result.ok ? t('accounts.test.success') : t('accounts.test.failed'),
+                result.ok ? '#34d399' : '#f87171');
+        } catch (error) {
+            appendLog(`${t('accounts.test.failed')}: ${error.message}`, '#f87171');
+        } finally {
+            startBtn.disabled = false;
+            startBtn.innerHTML = `<i class="fas fa-play"></i> ${escapeHtml(t('accounts.test.start'))}`;
+            loadAccounts();
+            loadDashboard();
+        }
+    };
+
+    document.body.appendChild(overlay);
+    modelSelect.focus();
 }
 
 async function removeAccount(accountId) {

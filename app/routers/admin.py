@@ -770,6 +770,60 @@ async def probe_account_models(account_id: str):
     )
 
 
+class TestAccountRequest(BaseModel):
+    model: str = Field(default="gemini-auto", max_length=120)
+    prompt: str = Field(default="hi", min_length=1, max_length=4000)
+    thinking_level: str = Field(default="", max_length=16)
+
+
+@router.post("/accounts/{account_id}/test")
+async def test_account_connection(account_id: str, req: TestAccountRequest):
+    """Run one real generation pinned to this account (browser-worker path).
+
+    The panel's "检测" only checks cookies/tokens; this endpoint answers the
+    practical question "can this account actually generate right now?" with the
+    model it selected and the thinking level it applied.
+    """
+    account = next((a for a in account_pool.accounts if a.id == account_id), None)
+    if account is None:
+        return JSONResponse(
+            status_code=404,
+            content={"ok": False, "error": "Account not found", "type": "not_found"},
+        )
+    level = req.thinking_level.strip().lower()
+    extended = level if level in ("low", "medium", "high") else False
+    started = time.time()
+    try:
+        result = await account_pool.generate(
+            req.prompt, req.model, account_id=account_id, extended_thinking=extended,
+        )
+    except Exception as e:
+        values = [v for a in account_pool.accounts for v in (a.psid, a.psidts)]
+        detail = _without_cookie_values(str(e), values)
+        return JSONResponse(
+            status_code=502,
+            content={
+                "ok": False,
+                "error": detail,
+                "elapsed_ms": int((time.time() - started) * 1000),
+                "account_id": account_id,
+            },
+        )
+    text = str(result.get("text") or "")
+    return {
+        "ok": bool(text),
+        "text": text,
+        "model": req.model,
+        "model_selected": result.get("model_selected"),
+        "model_active": result.get("model_active") or "",
+        "thinking_level": result.get("thinking_level") or level,
+        "thinking_level_selected": result.get("thinking_level_selected"),
+        "elapsed_ms": int((time.time() - started) * 1000),
+        "conversation_id": result.get("conversation_id") or "",
+        "account_id": account_id,
+    }
+
+
 class UpdateCookiesRequest(BaseModel):
     psid: str
     psidts: str = ""
