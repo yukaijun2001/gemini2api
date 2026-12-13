@@ -24,9 +24,10 @@
     line-height: 1.65;
 }
 
-.login-session-modal-content {
+.modal .modal-content.login-session-modal-content {
     width: min(96vw, 1120px);
     max-width: none;
+    max-height: 94vh;
     padding-bottom: 0;
 }
 
