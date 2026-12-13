@@ -166,3 +166,26 @@ def test_conversation_cid_extraction(worker_module):
         '["c_browser_4ec55b38c2a38559", null, null]'
     ) == "4ec55b38c2a38559"
     assert worker_cls._conversation_cid("pg-user-session-123456") == ""
+    # Gemini also ships ids with a ``c_`` prefix and nested browser markers.
+    assert worker_cls._conversation_cid("c_browser_c_abc123def456") == "c_abc123def456"
+    assert worker_cls._conversation_cid("c_abc123def456") == "c_abc123def456"
+    assert worker_cls._conversation_cid(
+        "https://gemini.google.com/u/2/app/4ec55b38c2a38559?hl=en"
+    ) == "4ec55b38c2a38559"
+    assert worker_cls._conversation_cid("short") == ""
+
+
+def test_conversation_cache_is_bounded_and_reuses_the_exact_url(worker_module):
+    module, _ = worker_module
+    account = module.AccountBrowser(account_id="account-9", profile_dir=Path("/tmp/x"))
+    limit = module.MAX_CONVERSATION_CACHE
+    for index in range(limit + 5):
+        cid = f"{index:016x}"
+        module.BrowserWorker._remember_conversation(
+            account, f"c_browser_{cid}", cid,
+            f"https://gemini.google.com/app/{cid}?hl=en",
+        )
+    assert len(account.conversation_urls) <= limit
+    newest = f"{limit + 4:016x}"
+    assert account.conversation_urls[newest].endswith(f"/app/{newest}?hl=en")
+    assert account.conversation_urls[f"c_browser_{newest}"].endswith(f"/app/{newest}?hl=en")

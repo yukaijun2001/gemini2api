@@ -48,6 +48,19 @@ MAX_CONTEXTS = max(1, int(os.getenv("BROWSER_WORKER_MAX_CONTEXTS", "4")))
 IDLE_TIMEOUT = max(60, int(os.getenv("BROWSER_WORKER_IDLE_TIMEOUT", "900")))
 LOGIN_TIMEOUT = max(120, int(os.getenv("BROWSER_WORKER_LOGIN_TIMEOUT", "900")))
 NOVNC_DIR = Path(os.getenv("NOVNC_DIR", "/usr/share/novnc"))
+# Per-account conversation -> page URL cache. Bounded: accounts can see hundreds
+# of conversations over their lifetime and the worker must not grow forever.
+MAX_CONVERSATION_CACHE = max(32, int(os.getenv("BROWSER_WORKER_MAX_CONVERSATIONS", "512")))
+
+# Selectors for a rendered assistant message, spanning current and older Gemini
+# DOM revisions. They are matched inside one page.evaluate call.
+MODEL_TEXT_SELECTORS = (
+    "[data-message-author-role='model']",
+    "message-content",
+    ".model-response-text",
+    "[class*='model-response']",
+    "[class*='response-container']",
+)
 
 
 class OpenRequest(BaseModel):
@@ -878,9 +891,15 @@ class BrowserWorker:
         match = re.search(r"/app/([A-Za-z0-9_-]+)", raw)
         if match:
             return match.group(1)
-        # A plain Gemini conversation id is a long opaque token. Do not treat
-        # client-owned keys such as ``pg-...`` as conversation URLs.
-        if re.fullmatch(r"[0-9a-fA-F]{12,}", raw):
+        # Gemini page ids are usually 16 hex chars, but some builds use a
+        # ``c_`` prefixed opaque token. Accept both. Client-owned keys such as
+        # ``pg-...`` (the gateway's stateless chat keys) must never be treated
+        # as a conversation URL.
+        if re.fullmatch(r"c_[0-9A-Za-z_-]{1,128}", raw):
+            return raw
+        if raw.startswith("pg-"):
+            return ""
+        if re.fullmatch(r"[0-9A-Za-z_-]{12,128}", raw):
             return raw
         return ""
 
@@ -889,6 +908,113 @@ class BrowserWorker:
         parts = urlsplit(base)
         path = parts.path.rstrip("/")
         return f"{parts.scheme}://{parts.netloc}{path}/{cid}"
+
+    @staticmethod
+    def _remember_conversation(account: AccountBrowser, key: str, cid: str, url: str) -> None:
+        """Remember ``conversation id -> page URL`` for this account only.
+
+        The map is bounded (oldest entries are evicted) so a long-lived worker
+        cannot accumulate every conversation a user has ever opened. The URL is
+        also derivable from ``c_browser_<cid>`` after a worker restart.
+        """
+        if not url:
+            return
+        mapping = account.conversation_urls
+        for item in (cid, f"c_browser_{cid}" if cid else "", key):
+            if not item:
+                continue
+            mapping.pop(item, None)
+            mapping[item] = url
+        while len(mapping) > MAX_CONVERSATION_CACHE:
+            mapping.pop(next(iter(mapping)), None)
+
+    @staticmethod
+    async def _wait_composer(page: Page, timeout_ms: int = 30000) -> None:
+        try:
+            await page.wait_for_selector(
+                "[contenteditable='true']:visible, textarea:visible",
+                state="visible", timeout=timeout_ms,
+            )
+        except PlaywrightError as exc:
+            raise RuntimeError("Gemini composer did not become visible") from exc
+
+    async def _open_new_chat(self, account: AccountBrowser) -> None:
+        """Open an empty Gemini chat, verified to carry no previous messages.
+
+        This is the isolation boundary for requests without a conversation id:
+        if the SPA refuses to leave the previous chat (or restores it after a
+        reload), we fail closed instead of typing a user's prompt into another
+        conversation that happens to be mounted in the page.
+        """
+        page = account.page
+        if page is None:
+            raise RuntimeError("browser page is not available")
+        base = self._gemini_url(account.auth_user)
+        errors: list[str] = []
+        for attempt in range(3):
+            try:
+                link = page.locator(
+                    "a[aria-label='New chat'], a[aria-label='新对话'], "
+                    "button[aria-label='New chat'], button[aria-label='新对话'], "
+                    "button[aria-label*='New chat'], button[aria-label*='新对话']"
+                ).first
+                if await link.count():
+                    await link.click(timeout=4000)
+                else:
+                    await page.goto(base, wait_until="domcontentloaded", timeout=60000)
+                await self._wait_composer(page)
+            except (PlaywrightError, RuntimeError) as exc:
+                errors.append(f"attempt {attempt + 1}: {exc}")
+                try:
+                    await page.goto(base, wait_until="domcontentloaded", timeout=60000)
+                    await self._wait_composer(page)
+                except (PlaywrightError, RuntimeError) as reload_error:
+                    errors.append(f"attempt {attempt + 1} reload: {reload_error}")
+                    continue
+            # Gemini keeps the old messages mounted for a moment while the SPA
+            # swaps chats; poll until the fresh chat has no visible answer.
+            count = -1
+            deadline = time.monotonic() + 6.0
+            while True:
+                count, _ = await self._model_snapshot(
+                    page, MODEL_TEXT_SELECTORS, strict=True,
+                )
+                if count == 0:
+                    return
+                if time.monotonic() >= deadline:
+                    break
+                await asyncio.sleep(0.25)
+            errors.append(f"attempt {attempt + 1}: {count} assistant messages still visible")
+        raise RuntimeError(
+            "could not open a fresh Gemini conversation without previous messages "
+            f"({'; '.join(errors[-3:])})"
+        )
+
+    async def _open_conversation(self, account: AccountBrowser, cid: str, target: str) -> None:
+        """Navigate to exactly one conversation and prove the URL landed there."""
+        page = account.page
+        if page is None:
+            raise RuntimeError("browser page is not available")
+        wanted = target.split("#", 1)[0].rstrip("/")
+        for attempt in range(2):
+            try:
+                if page.url.split("#", 1)[0].rstrip("/") != wanted:
+                    await page.goto(target, wait_until="domcontentloaded", timeout=60000)
+                await self._wait_composer(page)
+            except (PlaywrightError, RuntimeError) as exc:
+                if attempt == 1:
+                    raise RuntimeError(f"could not open Gemini conversation {cid}") from exc
+                continue
+            await asyncio.sleep(0.3)
+            if not cid or self._conversation_cid(page.url) == cid:
+                return
+            # A deleted/expired conversation redirects to /app. Retry once; if
+            # it still does not land on the requested chat, fail closed. The
+            # gateway then resends the full history as a new conversation.
+            if attempt == 1:
+                raise RuntimeError(
+                    f"Gemini conversation {cid} did not open (landed on {page.url})"
+                )
 
     async def _prepare_conversation(self, account: AccountBrowser, key: str) -> None:
         """Switch the persistent page to the requested conversation or a new chat.
@@ -900,50 +1026,34 @@ class BrowserWorker:
         if page is None:
             raise RuntimeError("browser page is not available")
         key = str(key or "").strip()
-        target = account.conversation_urls.get(key) if key else ""
-        if not target and key:
-            cid = self._conversation_cid(key)
-            if cid:
-                target = self._conversation_url(account, cid)
-        new_chat = not target
-        if not target:
-            target = self._gemini_url(account.auth_user)
-        current = page.url.split("#", 1)[0]
-        wanted = target.split("#", 1)[0]
-        # Always reload for a stateless/new-chat request, even when the URL is
-        # already /app: Gemini may keep the old conversation DOM at /app.
-        if new_chat:
-            # Prefer the SPA "New chat" action: a full reload of Gemini can be
-            # slow and, in some builds, restores the previous conversation.
-            new_chat_link = page.locator(
-                "a[aria-label='New chat'], a[aria-label='新对话'], "
-                "button[aria-label='New chat'], button[aria-label='新对话']"
-            ).first
-            if await new_chat_link.count():
-                await new_chat_link.click(timeout=4000)
-            else:
-                await page.goto(target, wait_until="domcontentloaded", timeout=60000)
-            try:
-                await page.wait_for_selector(
-                    "[contenteditable='true']:visible, textarea:visible",
-                    state="visible", timeout=30000,
-                )
-            except PlaywrightError:
-                pass
-            await asyncio.sleep(0.3)
-            await self._verify_page_identity(account, account.expected_email)
-        elif current != wanted:
-            await page.goto(target, wait_until="domcontentloaded", timeout=60000)
-            try:
-                await page.wait_for_selector(
-                    "[contenteditable='true']:visible, textarea:visible",
-                    state="visible", timeout=30000,
-                )
-            except PlaywrightError:
-                pass
-            await asyncio.sleep(0.3)
-            await self._verify_page_identity(account, account.expected_email)
-        account.current_conversation_key = key
+        cid = self._conversation_cid(key)
+        target = ""
+        if cid:
+            target = (
+                account.conversation_urls.get(cid)
+                or account.conversation_urls.get(f"c_browser_{cid}")
+                or self._conversation_url(account, cid)
+            )
+        elif key:
+            target = account.conversation_urls.get(key, "")
+        if target:
+            logger.info(
+                "switch conversation account=%s key=%r cid=%s target=%s",
+                account.account_id, key[:160], cid, target.split("?")[0],
+            )
+            await self._open_conversation(account, cid or self._conversation_cid(target), target)
+        else:
+            logger.info(
+                "switch conversation account=%s key=%r mode=new-chat",
+                account.account_id, key[:160],
+            )
+            await self._open_new_chat(account)
+        if account.page is None:
+            raise RuntimeError("Gemini browser page closed while switching conversations")
+        await self._verify_page_identity(account, account.expected_email)
+        if not account.identity_verified:
+            raise RuntimeError("Gemini browser account identity changed while switching conversations")
+        account.current_conversation_key = cid or key
         account.last_activity = time.monotonic()
 
     async def _select_model(self, page: Page, model: str) -> bool:
@@ -1028,17 +1138,47 @@ class BrowserWorker:
             return False
 
     @staticmethod
-    async def _model_snapshot(page: Page, selectors) -> tuple[int, str]:
-        """Return the highest model-message count and its latest text."""
-        best_count = 0
-        best_text = ""
-        for selector in selectors:
-            locator = page.locator(selector)
-            count = await locator.count()
-            if count > best_count:
-                best_count = count
-                best_text = (await locator.nth(count - 1).inner_text()).strip()
-        return best_count, best_text
+    async def _model_snapshot(page: Page, selectors, *, strict: bool = False) -> tuple[int, str]:
+        """Return the highest visible model-message count and its latest text.
+
+        Hidden nodes must not count: Gemini keeps the previous conversation's
+        DOM mounted for a moment while switching chats, and a stale hidden
+        answer would otherwise be mistaken for the current turn's response.
+        One ``page.evaluate`` keeps CDP traffic flat while polling.
+        """
+        try:
+            value = await page.evaluate("""(selectors) => {
+              const visible = (node) => {
+                if (!node || !node.isConnected) return false;
+                const style = window.getComputedStyle(node);
+                if (style.display === 'none' || style.visibility === 'hidden') return false;
+                const rect = node.getBoundingClientRect();
+                return rect.width > 0 || rect.height > 0;
+              };
+              let bestCount = 0;
+              let bestText = "";
+              for (const selector of selectors) {
+                let nodes;
+                try {
+                  nodes = [...document.querySelectorAll(selector)].filter(visible);
+                } catch {
+                  continue;
+                }
+                if (nodes.length > bestCount) {
+                  bestCount = nodes.length;
+                  const node = nodes[nodes.length - 1];
+                  bestText = (node.innerText || node.textContent || "").trim();
+                }
+              }
+              return { count: bestCount, text: bestText };
+            }""", list(selectors))
+        except PlaywrightError as exc:
+            if strict:
+                # Isolation checks must fail closed: a DOM we cannot read is
+                # not proof that the page is a fresh/expected conversation.
+                raise RuntimeError("could not read the Gemini conversation DOM") from exc
+            return 0, ""
+        return int(value.get("count") or 0), str(value.get("text") or "")
 
     async def generate(self, account: AccountBrowser, request: GenerateRequest) -> dict[str, Any]:
         """Submit through the real Gemini page and return the captured request.
@@ -1062,8 +1202,8 @@ class BrowserWorker:
                 raise RuntimeError("Gemini browser account identity verification failed")
             await self._prepare_conversation(account, request.conversation_id)
             page = account.page
-            if page is None:
-                raise RuntimeError("browser page is not available")
+            if page is None or not account.identity_verified:
+                raise RuntimeError("Gemini browser page closed while switching conversations")
             before = account.sequence
             account._capture_event.clear()
             model_selected = await self._select_model(page, request.model)
@@ -1135,13 +1275,7 @@ class BrowserWorker:
                 ).first
                 if await send.count() == 0:
                     raise RuntimeError("Gemini send button not found")
-            text_selectors = (
-                "[data-message-author-role='model']",
-                "message-content",
-                ".model-response-text",
-                "[class*='model-response']",
-                "[class*='response-container']",
-            )
+            text_selectors = MODEL_TEXT_SELECTORS
             before_count, before_text = await self._model_snapshot(page, text_selectors)
             if await send.is_enabled():
                 await send.click()
@@ -1188,6 +1322,8 @@ class BrowserWorker:
             text = ""
             stable_since: float | None = None
             deadline = time.monotonic() + request.timeout_ms / 1000
+            answer_started = time.monotonic()
+            missing_logged = False
             while time.monotonic() < deadline:
                 current_count, candidate = await self._model_snapshot(page, text_selectors)
                 # Ignore the previous answer while the new response has not
@@ -1197,6 +1333,14 @@ class BrowserWorker:
                     candidate and candidate != before_text
                 )
                 if not changed:
+                    if not missing_logged and time.monotonic() - answer_started >= 10:
+                        missing_logged = True
+                        logger.warning(
+                            "no new answer yet account=%s before_count=%s before_text_len=%s "
+                            "current_count=%s current_text_len=%s url=%s",
+                            account.account_id, before_count, len(before_text or ""),
+                            current_count, len(candidate or ""), page.url.split("?")[0],
+                        )
                     await asyncio.sleep(0.2)
                     continue
                 if candidate:
@@ -1215,10 +1359,9 @@ class BrowserWorker:
             browser_conversation_id = ""
             if page_cid:
                 browser_conversation_id = f"c_browser_{page_cid}"
-                account.conversation_urls[page_cid] = page.url
-                account.conversation_urls[browser_conversation_id] = page.url
-                if conversation_key:
-                    account.conversation_urls[conversation_key] = page.url
+            self._remember_conversation(
+                account, conversation_key, page_cid, page.url,
+            )
             result = captures[-1].public()
             result["text"] = text
             result["model_requested"] = request.model
