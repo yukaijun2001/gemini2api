@@ -7,6 +7,12 @@ RUN apt-get update \
         gosu xvfb x11vnc novnc \
     && rm -rf /var/lib/apt/lists/*
 
+# Ubuntu's noVNC package builds the WebSocket URL as host + "/" + path,
+# turning our absolute path into "//admin/...". Patch it to keep single
+# slashes; newer noVNC releases already do this.
+COPY patch_novnc.py /tmp/patch_novnc.py
+RUN python3 /tmp/patch_novnc.py
+
 WORKDIR /app
 COPY requirements.txt .
 # The Playwright noble image installs its own pip and currently removes the
