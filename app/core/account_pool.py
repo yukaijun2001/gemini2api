@@ -2208,7 +2208,11 @@ class AccountPool:
                     # 可重试：5xx 冷却该账号、401/403 标 expired，换下一个账号重试
                     last_err = e
                     tried.add(account.id)
-                    await self.release(account, success=False, cooldown=_is_5xx(e), error=_error_summary(e))
+                    await self.release(
+                        account, success=False,
+                        cooldown=_is_5xx(e) or isinstance(e, BrowserWorkerError),
+                        error=_error_summary(e),
+                    )
                     released = True
                     if isinstance(e, HTTPStatusError) and e.status_code in (401, 403):
                         account.status = AccountStatus.EXPIRED
@@ -2357,7 +2361,11 @@ class AccountPool:
                 if _is_retryable(e) and not emitted_any:
                     last_err = e
                     tried.add(account.id)
-                    await self.release(account, success=False, cooldown=_is_5xx(e), error=_error_summary(e))
+                    await self.release(
+                        account, success=False,
+                        cooldown=_is_5xx(e) or isinstance(e, BrowserWorkerError),
+                        error=_error_summary(e),
+                    )
                     released = True
                     if isinstance(e, HTTPStatusError) and e.status_code in (401, 403):
                         account.status = AccountStatus.EXPIRED
