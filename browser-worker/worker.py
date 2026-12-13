@@ -1611,6 +1611,33 @@ class BrowserWorker:
                 await send.click()
             else:
                 await composer.press("Enter")
+            # A submitted prompt clears the composer. On a freshly loaded page
+            # the send click can be swallowed (disabled button / lost focus);
+            # detect that immediately instead of waiting 60s for an answer.
+            async def _composer_text() -> str:
+                try:
+                    value = (await composer.inner_text()).strip()
+                except PlaywrightError:
+                    value = ""
+                if request.prompt.strip() not in value:
+                    try:
+                        value = (await composer.input_value()).strip()
+                    except PlaywrightError:
+                        pass
+                return value
+
+            await asyncio.sleep(0.8)
+            if request.prompt.strip() in await _composer_text():
+                try:
+                    await composer.click(timeout=2000)
+                    await page.keyboard.press("Enter")
+                except PlaywrightError:
+                    pass
+                await asyncio.sleep(0.8)
+            if request.prompt.strip() in await _composer_text():
+                raise RuntimeError(
+                    "Gemini did not submit the prompt (composer still contains it)"
+                )
             deadline = time.monotonic() + min(20.0, request.timeout_ms / 1000)
             capture_started = time.monotonic()
             nudged = False
@@ -1897,6 +1924,18 @@ async def account_snapshot(account_id: str) -> dict[str, Any]:
                 text: (n.textContent || '').trim().slice(0, 80),
               })),
             storageKeys: Object.keys(localStorage).filter((k) => /temp|ghost|incognito/i.test(k)),
+            composerText: (() => {
+              const el = document.querySelector("[contenteditable='true'], textarea");
+              return el ? ((el.innerText || el.value || '') + '').trim().slice(0, 200) : '';
+            })(),
+            sendButtons: [...document.querySelectorAll('button')]
+              .filter((b) => /send|发送/i.test((b.getAttribute('aria-label') || '') + ' ' + (b.innerText || '')))
+              .map((b) => ({
+                aria: b.getAttribute('aria-label') || '',
+                text: (b.innerText || '').trim().slice(0, 30),
+                disabled: !!b.disabled,
+                visible: !!(b.getBoundingClientRect().width || b.getBoundingClientRect().height),
+              })),
           };
         }""", list(MODEL_TEXT_SELECTORS))
     except PlaywrightError as exc:
