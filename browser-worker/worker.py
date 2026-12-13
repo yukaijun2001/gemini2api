@@ -404,8 +404,10 @@ class BrowserWorker:
                     if attempt == 2 or account.page is None:
                         break
                     try:
-                        await account.page.goto(
-                            self._gemini_url(account.auth_user),
+                        # ``goto`` to the same URL can be a no-op in the SPA;
+                        # reload forces a fresh document so WIZ_global_data is
+                        # re-emitted after a failed conversation load.
+                        await account.page.reload(
                             wait_until="domcontentloaded", timeout=60000,
                         )
                     except PlaywrightError:
@@ -970,6 +972,14 @@ class BrowserWorker:
             raise RuntimeError("Gemini composer did not become visible") from exc
 
     @staticmethod
+    async def _reload_quietly(page: Page) -> None:
+        """Restore a healthy Gemini document after a failed conversation load."""
+        try:
+            await page.reload(wait_until="domcontentloaded", timeout=60000)
+        except PlaywrightError:
+            pass
+
+    @staticmethod
     def _capture_matches_prompt(item: CapturedRequest, prompt: str) -> bool:
         """True when a processSession request actually carries this prompt.
 
@@ -1122,6 +1132,7 @@ class BrowserWorker:
                 await self._wait_composer(page)
             except (PlaywrightError, RuntimeError) as exc:
                 if attempt == 1:
+                    await self._reload_quietly(page)
                     raise RuntimeError(f"could not open Gemini conversation {cid}") from exc
                 continue
             deadline = time.monotonic() + 25.0
@@ -1138,6 +1149,7 @@ class BrowserWorker:
                     return
                 await asyncio.sleep(0.3)
             if attempt == 1:
+                await self._reload_quietly(page)
                 raise RuntimeError(
                     f"Gemini conversation {cid} did not render its history "
                     f"(messages={rendered}, last_text_len={last_len}, url={page.url})"
