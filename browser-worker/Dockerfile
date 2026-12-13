@@ -10,9 +10,12 @@ RUN apt-get update \
 WORKDIR /app
 COPY requirements.txt .
 # The Playwright noble image installs its own pip and currently removes the
-# EXTERNALLY-MANAGED marker. Keep the explicit opt-in so a future base-image
-# refresh cannot turn this layer into a build failure.
-RUN pip install --no-cache-dir --break-system-packages -r requirements.txt
+# EXTERNALLY-MANAGED marker. `--ignore-installed` is required because the base
+# image also ships Debian's typing_extensions without a pip RECORD file; pip
+# would otherwise fail while trying to uninstall it. Fresh copies land in
+# /usr/local and shadow the Debian ones.
+RUN pip install --no-cache-dir --break-system-packages --ignore-installed \
+    -r requirements.txt
 COPY worker.py .
 COPY entrypoint.sh /usr/local/bin/browser-worker-entrypoint.sh
 RUN chmod +x /usr/local/bin/browser-worker-entrypoint.sh \
