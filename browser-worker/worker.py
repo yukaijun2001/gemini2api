@@ -1251,8 +1251,27 @@ class BrowserWorker:
         """The composer's model/thinking picker button."""
         return page.locator(
             "button[aria-label*='Open mode picker'], button[aria-label*='mode picker'], "
-            "button[aria-label*='模型选择'], button[aria-label*='Model picker']"
+            "button[aria-label*='currently'], button[aria-label*='模型选择'], "
+            "button[aria-label*='模式选择'], button[aria-label*='Model picker']"
         ).first
+
+    async def _wait_mode_picker(self, page: Page, timeout: float = 10.0):
+        """Wait for the composer's mode picker after a fresh app load.
+
+        The composer becomes visible before the picker is hydrated; selecting a
+        model immediately after opening a new chat used to hit "picker not
+        found" and fail the whole test.
+        """
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline:
+            opener = self._mode_picker(page)
+            try:
+                if await opener.count():
+                    return opener
+            except PlaywrightError:
+                pass
+            await asyncio.sleep(0.4)
+        return None
 
     async def _open_mode_picker(self, page: Page):
         """Open the picker from a known-closed state.
@@ -1266,10 +1285,10 @@ class BrowserWorker:
         except PlaywrightError:
             pass
         await asyncio.sleep(0.25)
-        opener = self._mode_picker(page)
+        opener = await self._wait_mode_picker(page)
+        if opener is None:
+            return None
         try:
-            if await opener.count() == 0:
-                return None
             await opener.click(timeout=3000)
             await page.wait_for_selector(
                 "[role='menuitemradio']", state="visible", timeout=3000,
@@ -1333,11 +1352,11 @@ class BrowserWorker:
         wanted = self._model_display(model)
         if not wanted:
             return False
-        opener = self._mode_picker(page)
+        opener = await self._wait_mode_picker(page)
+        if opener is None:
+            logger.warning("model picker not found (wanted %s)", wanted)
+            return False
         try:
-            if await opener.count() == 0:
-                logger.warning("model picker not found (wanted %s)", wanted)
-                return False
             label = (await opener.get_attribute("aria-label")) or ""
         except PlaywrightError:
             return False

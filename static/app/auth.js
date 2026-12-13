@@ -131,6 +131,7 @@ async function apiCall(method, path, body = null, options = {}) {
         // 如果响应状态码不是 2xx，抛出错误
         if (!response.ok) {
             const errorMessage = (data && typeof data === 'object' && data.error && data.error.message)
+                || (data && typeof data === 'object' && typeof data.error === 'string' && data.error)
                 || (data && typeof data === 'object' && data.detail)
                 || (data && typeof data === 'object' && data.message)
                 || `请求失败 (状态: ${response.status})`;
