@@ -1,20 +1,18 @@
 import logging
-import io
 import os
 import platform
 import sys
 import time
-import zipfile
 from datetime import datetime
-from pathlib import Path
 from typing import Any, Optional
 
 from fastapi import APIRouter, Request
-from fastapi.responses import JSONResponse, Response
+from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 
 from app.config import APP_VERSION, mask_secret
 from app.core import keepalive_modes
+from app.core.browser_worker_client import BrowserWorkerError
 from app.core.account_pool import (
     AccountEmailError,
     AccountIdentityMismatchError,
@@ -25,6 +23,7 @@ from app.core.account_pool import (
     clean_label,
     client_says,
 )
+from app.core.login_sessions import login_sessions
 from app.core.fingerprint.cookie_jar import (
     GOOGLE_DOMAIN,
     CookieImportError,
@@ -38,8 +37,6 @@ from app.utils.proxy import mask_proxy, normalize_proxy
 
 logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/admin", tags=["Admin"])
-
-PLUGIN_DIR = Path(__file__).resolve().parents[2] / "plugin" / "gemini2api-plugin"
 
 _start_time = time.time()
 
@@ -128,9 +125,9 @@ def _accounts_for_full_set(psid: str) -> list:
 
 NO_MATCHING_ACCOUNT = (
     "This cookie set's __Secure-1PSID belongs to no account, and every account already holds its own "
-    "full cookie set: set the account ID in the browser plugin (PUT /admin/accounts/{id}/cookies)"
+    "full cookie set: update the intended account explicitly (PUT /admin/accounts/{id}/cookies)"
     " / 这套 Cookie 的 __Secure-1PSID 不属于池里任何账号，而每个账号都已有自己的整套 Cookie："
-    "请在浏览器插件里填账号 ID（走 PUT /admin/accounts/{id}/cookies）"
+    "请显式指定要更新的账号（走 PUT /admin/accounts/{id}/cookies）"
 )
 
 
@@ -382,6 +379,195 @@ async def health_history():
 @router.get("/accounts")
 async def list_accounts():
     return _masked_status()
+
+
+class LoginSessionCreateRequest(BaseModel):
+    proxy: Optional[str] = None
+
+
+def _login_viewer_url(session_id: str) -> str:
+    base = f"/admin/accounts/login-session/{session_id}/vnc"
+    return (f"{base}/vnc.html?autoconnect=true&resize=scale"
+            f"&path={base}/ws")
+
+
+def _require_browser_worker():
+    worker = getattr(account_pool, "_browser_worker", None)
+    if worker is None:
+        raise BrowserWorkerError(
+            "browser-worker is disabled; enable BROWSER_WORKER_ENABLED for interactive login"
+        )
+    return worker
+
+
+@router.post("/accounts/login-session")
+async def create_account_login_session(req: Optional[LoginSessionCreateRequest] = None):
+    try:
+        proxy = normalize_proxy(req.proxy if req is not None else None)
+    except ValueError as e:
+        return _invalid_request(f"Invalid proxy: {e}")
+    try:
+        worker = _require_browser_worker()
+        account_id = account_pool.reserve_account_id()
+        result = await worker.create_login_session(account_id, proxy=proxy)
+    except BrowserWorkerError as e:
+        return JSONResponse(
+            status_code=503,
+            content={"error": {"message": str(e), "type": "browser_worker_unavailable"}},
+        )
+    except Exception as e:
+        logger.warning("Could not create a login session: %s", e)
+        return JSONResponse(
+            status_code=503,
+            content={"error": {"message": str(e), "type": "login_session_failed"}},
+        )
+    session_id = str(result.get("session_id") or "")
+    if not session_id:
+        return JSONResponse(
+            status_code=502,
+            content={"error": {"message": "browser worker returned no session id",
+                               "type": "login_session_failed"}},
+        )
+    session = login_sessions.create(
+        account_id=result.get("account_id") or account_id,
+        proxy=proxy,
+        expires_at=float(result.get("expires_at") or 0),
+        session_id=session_id,
+    )
+    return {
+        "status": "ok",
+        "session_id": session.session_id,
+        "account_id": session.account_id,
+        "viewer_url": _login_viewer_url(session.session_id),
+        "expires_at": session.expires_at,
+    }
+
+
+@router.get("/accounts/login-session/{session_id}")
+async def get_account_login_session(session_id: str):
+    session = login_sessions.get(session_id)
+    if session is None:
+        return {"state": "expired", "email": "", "error": "login session not found"}
+    try:
+        result = await _require_browser_worker().get_login_session(session_id)
+    except BrowserWorkerError as e:
+        login_sessions.pop(session_id)
+        return {"state": "expired", "email": "", "error": str(e)}
+    session.state = str(result.get("state") or session.state)
+    session.email = str(result.get("email") or "")
+    result["session_id"] = session.session_id
+    result["account_id"] = session.account_id
+    return result
+
+
+@router.post("/accounts/login-session/{session_id}/complete")
+async def complete_account_login_session(session_id: str):
+    session = login_sessions.get(session_id)
+    if session is None:
+        return JSONResponse(
+            status_code=404,
+            content={"error": {"message": "Login session not found", "type": "not_found"}},
+        )
+    try:
+        worker = _require_browser_worker()
+    except BrowserWorkerError as e:
+        return JSONResponse(
+            status_code=503,
+            content={"error": {"message": str(e), "type": "browser_worker_unavailable"}},
+        )
+    try:
+        result = await worker.complete_login_session(session_id)
+    except BrowserWorkerError as e:
+        return JSONResponse(
+            status_code=409,
+            content={"error": {"message": str(e), "type": "login_not_completed"}},
+        )
+    try:
+        items = cookies_from_browser(result.get("cookies") or [])
+        psid, psidts = _session_pair_of(items, None, None)
+    except CookieImportError as e:
+        await worker.discard_account(session.account_id)
+        login_sessions.pop(session_id)
+        return _invalid_cookies(e)
+    try:
+        account = await account_pool.add_account(
+            psid=psid,
+            psidts=psidts,
+            label="",
+            cookies=items,
+            proxy=session.proxy,
+            auth_user=int(result.get("auth_user") or 0),
+            expected_email=str(result.get("email") or ""),
+            account_id=session.account_id,
+        )
+    except DuplicateAccountError as e:
+        await worker.discard_account(session.account_id)
+        login_sessions.pop(session_id)
+        content = {
+            "message": str(e), "type": "duplicate_account",
+            "account_id": e.account_id, "adding": e.adding,
+        }
+        if e.email and "@" in e.email:
+            content["email"] = e.email
+            content["label"] = e.email
+        return JSONResponse(status_code=409, content={"error": content})
+    except BrowserSessionVerificationError as e:
+        await worker.discard_account(session.account_id)
+        login_sessions.pop(session_id)
+        return JSONResponse(
+            status_code=503,
+            content={"error": {
+                "message": str(e), "type": "browser_session_verification_failed",
+                "account_id": session.account_id,
+            }},
+        )
+    except Exception as e:
+        await worker.discard_account(session.account_id)
+        login_sessions.pop(session_id)
+        values = [psid, psidts, *(c.value for c in items)]
+        return JSONResponse(
+            status_code=500,
+            content={"error": {"message": _without_cookie_values(str(e), values),
+                               "type": "add_account_error"}},
+        )
+    _log_full_cookie_set(account.id, items)
+    _sync_persisted_config(account, account.psid, account.psidts)
+    _record_keepalive_mode(account, keepalive_modes.MODE_SERVER)
+    try:
+        probe = await account_pool.probe_account_models(account.id)
+    except Exception as exc:
+        logger.warning("Account %s: post-login model probe failed: %s", account.id, exc)
+        probe = None
+    login_sessions.pop(session_id)
+    email = str(getattr(account.client, "email", "") or result.get("email") or "")
+    return {
+        "status": "ok",
+        "account": {
+            "id": account.id,
+            "label": email,
+            "email": email,
+            "status": account.status.value,
+            "tier": (probe or {}).get("tier") or (
+                getattr(account.client, "account_tier", "") if account.client else ""
+            ),
+            "models": ((probe or {}).get("model_probe") or {}).get("models", []),
+            "browser_session": account.browser_session_state,
+            "browser_session_email": account.browser_session_email,
+        },
+    }
+
+
+@router.delete("/accounts/login-session/{session_id}")
+async def cancel_account_login_session(session_id: str):
+    session = login_sessions.get(session_id)
+    if session is None:
+        return {"status": "ok", "cancelled": False}
+    try:
+        await _require_browser_worker().cancel_login_session(session_id)
+    except BrowserWorkerError:
+        logger.debug("worker login session already gone: %s", session_id, exc_info=True)
+    login_sessions.pop(session_id)
+    return {"status": "ok", "cancelled": True}
 
 
 @router.post("/accounts")
@@ -784,33 +970,6 @@ async def perform_update():
         "message": "Run this command from the project directory on your server to update:",
         "command": "./deploy.sh",
     }
-
-
-@router.get("/plugin/download")
-async def download_plugin():
-    """Download the bundled browser extension used by the account-import flow."""
-    if not PLUGIN_DIR.is_dir():
-        return JSONResponse(
-            status_code=404,
-            content={"error": {"message": "Plugin bundle not found", "type": "not_found"}},
-        )
-    buffer = io.BytesIO()
-    with zipfile.ZipFile(buffer, "w", zipfile.ZIP_DEFLATED) as archive:
-        for path in sorted(PLUGIN_DIR.rglob("*")):
-            if not path.is_file() or path.is_symlink():
-                continue
-            relative = path.relative_to(PLUGIN_DIR)
-            if "__pycache__" in relative.parts or path.name == ".DS_Store":
-                continue
-            archive.write(path, relative.as_posix())
-    return Response(
-        content=buffer.getvalue(),
-        media_type="application/zip",
-        headers={
-            "Content-Disposition": 'attachment; filename="gemini2api-plugin.zip"',
-            "Cache-Control": "no-store",
-        },
-    )
 
 
 class CleanupWebChatsRequest(BaseModel):

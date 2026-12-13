@@ -4,7 +4,7 @@
 
 import { initializeComponents } from './component-loader.js';
 import { initThemeSwitcher } from './theme-switcher.js';
-import { initAuth, apiCall, getToken, logout } from './auth.js';
+import { initAuth, apiCall, logout } from './auth.js';
 import { showToast, formatNumber, getStatusBadge, maskString, copyToClipboard, showConfirm, formatDate, formatFileSize } from './utils.js';
 import { initUsageStats, loadUsageStats } from './usage-chart.js';
 import { initLogs } from './logs.js';
@@ -14,30 +14,6 @@ import { initI18n, t } from './i18n.js';
 import { initLanguageSwitcher } from './language-switcher.js';
 
 let isAppInitialized = false;
-let pluginBridgeDetected = false;
-const PLUGIN_RELOAD_PENDING_KEY = 'gemini2api:plugin-reload-pending';
-const PLUGIN_OPEN_PENDING_KEY = 'gemini2api:plugin-open-pending';
-
-function handlePluginMessage(event) {
-    if (event.source !== window || event.origin !== window.location.origin) return;
-    const data = event.data;
-    if (!data || data.source !== 'gemini2api-plugin') return;
-    if (data.type === 'gemini2api:plugin-ready') {
-        pluginBridgeDetected = true;
-        try {
-            if (window.sessionStorage?.getItem(PLUGIN_OPEN_PENDING_KEY) === '1') {
-                window.sessionStorage.removeItem(PLUGIN_OPEN_PENDING_KEY);
-                window.postMessage(
-                    { source: 'gemini2api-panel', type: 'gemini2api:open-plugin' },
-                    window.location.origin
-                );
-            }
-        } catch {
-            // Extension detection still works when session storage is blocked.
-        }
-    }
-}
-window.addEventListener('message', handlePluginMessage);
 
 const elements = {
     navItems: null,
@@ -761,135 +737,24 @@ function closeAddAccountModal() {
     }
 }
 
-function pingPluginBridge() {
-    window.postMessage(
-        { source: 'gemini2api-panel', type: 'gemini2api:ping' },
-        window.location.origin
-    );
-}
+let loginSessionId = null;
+let loginSessionTimer = null;
 
-/**
- * A content script is injected when the page is loaded.  Installing/reloading
- * an unpacked extension does not inject it into an already-open panel, which
- * made the old "Detect again" action report a false negative forever. Keep a
- * one-shot reload marker so Step 3 can refresh the panel, restore this wizard,
- * and open the extension after the bridge is reinjected.
- */
-function restorePluginImportAfterReload() {
-    let pending = false;
-    try {
-        pending = window.sessionStorage?.getItem(PLUGIN_RELOAD_PENDING_KEY) === '1';
-        if (pending) window.sessionStorage.removeItem(PLUGIN_RELOAD_PENDING_KEY);
-    } catch {
-        pending = false;
-    }
-    if (!pending) return;
-
-    const modal = document.getElementById('pluginImportModal');
+function showLoginSession(result) {
+    closeAddAccountModal();
+    loginSessionId = result.session_id;
+    const modal = document.getElementById('loginSessionModal');
+    const frame = document.getElementById('loginSessionFrame');
+    const status = document.getElementById('loginSessionStatus');
+    if (frame) frame.src = result.viewer_url || 'about:blank';
+    if (status) status.textContent = t('accounts.loginWaiting');
     if (modal) modal.classList.add('active');
-    pingPluginBridge();
-    setTimeout(pingPluginBridge, 350);
+    if (loginSessionTimer) clearTimeout(loginSessionTimer);
+    loginSessionTimer = setTimeout(() => pollLoginSession(result.session_id), 1500);
 }
 
-function openPluginImportModal() {
-    const modal = document.getElementById('pluginImportModal');
-    if (!modal) return;
-    modal.classList.add('active');
-    pingPluginBridge();
-}
-
-function closePluginImportModal() {
-    const modal = document.getElementById('pluginImportModal');
-    if (modal) modal.classList.remove('active');
-}
-
-async function downloadPluginBundle() {
-    const button = document.getElementById('downloadPluginBtn');
-    if (!button) return;
-    const original = button.innerHTML;
-    button.disabled = true;
-    try {
-        const token = getToken();
-        const response = await fetch('/admin/plugin/download', {
-            headers: token ? { Authorization: `Bearer ${token}` } : {}
-        });
-        if (!response.ok) throw new Error(`HTTP ${response.status}`);
-        const url = URL.createObjectURL(await response.blob());
-        const link = document.createElement('a');
-        link.href = url;
-        link.download = 'gemini2api-plugin.zip';
-        document.body.appendChild(link);
-        link.click();
-        link.remove();
-        setTimeout(() => URL.revokeObjectURL(url), 1000);
-    } catch (error) {
-        showToast(`${t('accounts.pluginDownloadFailed')}: ${error.message}`, 'error');
-    } finally {
-        button.disabled = false;
-        button.innerHTML = original;
-    }
-}
-
-function openPluginSidePanel() {
-    if (!pluginBridgeDetected) {
-        try {
-            window.sessionStorage?.setItem(PLUGIN_OPEN_PENDING_KEY, '1');
-            window.sessionStorage?.setItem(PLUGIN_RELOAD_PENDING_KEY, '1');
-        } catch {
-            // The user can reload the panel manually if storage is blocked.
-        }
-        if (typeof window.location?.reload === 'function') window.location.reload();
-        return;
-    }
-    window.postMessage(
-        { source: 'gemini2api-panel', type: 'gemini2api:open-plugin' },
-        window.location.origin
-    );
-}
-
-function _extensionsUrl() {
-    const ua = (typeof navigator !== 'undefined' && navigator.userAgent) || '';
-    return /Edg\//.test(ua) ? 'edge://extensions/' : 'chrome://extensions/';
-}
-
-function openPluginDirectoryPicker() {
-    const input = document.getElementById('pluginDirectoryInput');
-    if (!input) return;
-    input.click();
-}
-
-function handlePluginDirectorySelection(input) {
-    const files = Array.from(input?.files || []);
-    if (!files.length) return false; // User cancelled the folder picker.
-
-    const hasManifest = files.some((file) => file.webkitRelativePath?.split('/').length === 2
-        && file.webkitRelativePath.endsWith('/manifest.json'));
-    if (!hasManifest) {
-        showToast(t('accounts.pluginDirectoryInvalid'), 'error');
-        if (input) input.value = '';
-        return false;
-    }
-
-    // A web page cannot install extensions. After validating the selected
-    // directory, open the browser's manager so the user can load that folder.
-    window.open(_extensionsUrl(), '_blank', 'noopener');
-    input.value = '';
-    return true;
-}
-
-async function submitAddAccount() {
-    const header = document.getElementById('add-cookie-header')?.value.trim() || '';
+async function startLoginSession() {
     const proxy = document.getElementById('add-proxy')?.value.trim() || '';
-
-    if (!header) {
-        showToast(t('accounts.fullCookieRequired'), 'warning');
-        return;
-    }
-    if (!_cookieFromHeader(header, '__Secure-1PSID')) {
-        showToast(t('accounts.fullCookieNoPsid'), 'warning');
-        return;
-    }
-
     const button = document.getElementById('confirmAddAccount');
     if (button) {
         button.disabled = true;
@@ -897,22 +762,93 @@ async function submitAddAccount() {
         button.setAttribute?.('aria-busy', 'true');
     }
     try {
-        showToast(t('accounts.adding'), 'info');
-        const payload = { cookie_header: header };
-        if (proxy) payload.proxy = proxy;
-        await apiCall('POST', '/admin/accounts', payload);
-        showToast(t('accounts.added'), 'success');
-        closeAddAccountModal();
-        await loadAccounts();
-        await loadDashboard();
+        showToast(t('accounts.loginStarting'), 'info');
+        const result = await apiCall('POST', '/admin/accounts/login-session', proxy ? { proxy } : {});
+        showLoginSession(result);
     } catch (error) {
-        showToast(`${t('accounts.addFailed')}: ${error.message}`, 'error');
+        showToast(`${t('accounts.loginFailed')}: ${error.message}`, 'error');
     } finally {
         if (button) {
             button.disabled = false;
             button.classList?.remove('is-loading');
             button.removeAttribute?.('aria-busy');
         }
+    }
+}
+
+async function pollLoginSession(sessionId) {
+    if (loginSessionId !== sessionId) return;
+    loginSessionTimer = null;
+    const status = document.getElementById('loginSessionStatus');
+    try {
+        const data = await apiCall('GET', `/admin/accounts/login-session/${encodeURIComponent(sessionId)}`, null, { silent: true });
+        if (loginSessionId !== sessionId) return;
+        if (data.state === 'logged_in') {
+            if (status) status.textContent = t('accounts.loginDetected');
+            await completeLoginSession(sessionId);
+            return;
+        }
+        if (['expired', 'failed', 'cancelled'].includes(data.state)) {
+            const detail = data.error || t('accounts.loginExpired');
+            if (status) status.textContent = detail;
+            showToast(detail, 'error');
+            await abortLoginSession(sessionId);
+            return;
+        }
+        if (status) {
+            status.textContent = data.email
+                ? `${t('accounts.loginWaiting')} — ${data.email}`
+                : t('accounts.loginWaiting');
+        }
+        loginSessionTimer = setTimeout(() => pollLoginSession(sessionId), 2000);
+    } catch (error) {
+        if (status) status.textContent = `${t('accounts.loginFailed')}: ${error.message}`;
+        loginSessionTimer = setTimeout(() => pollLoginSession(sessionId), 3000);
+    }
+}
+
+async function completeLoginSession(sessionId) {
+    const status = document.getElementById('loginSessionStatus');
+    try {
+        const result = await apiCall('POST', `/admin/accounts/login-session/${encodeURIComponent(sessionId)}/complete`);
+        const email = result?.account?.email || '';
+        showToast(email ? `${t('accounts.loginSuccess')}: ${email}` : t('accounts.loginSuccess'), 'success');
+        cleanupLoginSession(true);
+        await loadAccounts();
+        await loadDashboard();
+    } catch (error) {
+        showToast(`${t('accounts.loginFailed')}: ${error.message}`, 'error');
+        if (status) status.textContent = `${t('accounts.loginFailed')}: ${error.message}`;
+        await abortLoginSession(sessionId);
+    }
+}
+
+async function cancelLoginSession() {
+    const sessionId = loginSessionId;
+    await abortLoginSession(sessionId);
+}
+
+async function abortLoginSession(sessionId) {
+    cleanupLoginSession(true);
+    if (!sessionId) return;
+    try {
+        await apiCall('DELETE', `/admin/accounts/login-session/${encodeURIComponent(sessionId)}`, null, { silent: true });
+    } catch {
+        // The worker may already have expired or completed the session.
+    }
+}
+
+function cleanupLoginSession(clearFrame = true) {
+    if (loginSessionTimer) {
+        clearTimeout(loginSessionTimer);
+        loginSessionTimer = null;
+    }
+    loginSessionId = null;
+    const modal = document.getElementById('loginSessionModal');
+    if (modal) modal.classList.remove('active');
+    if (clearFrame) {
+        const frame = document.getElementById('loginSessionFrame');
+        if (frame) frame.src = 'about:blank';
     }
 }
 
@@ -1816,7 +1752,7 @@ function initEventListeners() {
     // Confirm add account
     const confirmBtn = document.getElementById('confirmAddAccount');
     if (confirmBtn) {
-        confirmBtn.addEventListener('click', submitAddAccount);
+        confirmBtn.addEventListener('click', startLoginSession);
     }
 
     // Add account modal close buttons
@@ -1830,20 +1766,17 @@ function initEventListeners() {
         });
     }
 
-    // Browser-extension setup wizard
-    document.getElementById('pluginDownloadHeaderBtn')?.addEventListener('click', openPluginImportModal);
-    const pluginModal = document.getElementById('pluginImportModal');
-    if (pluginModal) {
-        pluginModal.addEventListener('click', (e) => {
-            if (e.target === pluginModal) closePluginImportModal();
+    // Interactive browser login viewer
+    const loginModal = document.getElementById('loginSessionModal');
+    if (loginModal) {
+        loginModal.querySelectorAll('.modal-close').forEach(btn => {
+            btn.addEventListener('click', cancelLoginSession);
+        });
+        loginModal.addEventListener('click', (e) => {
+            if (e.target === loginModal) cancelLoginSession();
         });
     }
-    document.getElementById('downloadPluginBtn')?.addEventListener('click', downloadPluginBundle);
-    document.getElementById('manualImportBtn')?.addEventListener('click', openPluginDirectoryPicker);
-    document.getElementById('pluginDirectoryInput')?.addEventListener('change', (event) => {
-        handlePluginDirectorySelection(event.currentTarget);
-    });
-    document.getElementById('openPluginBtn')?.addEventListener('click', openPluginSidePanel);
+    document.getElementById('cancelLoginSessionBtn')?.addEventListener('click', cancelLoginSession);
 
     // Update cookie modal
     const updateModal = document.getElementById('updateCookieModal');
@@ -2039,8 +1972,6 @@ async function initApp() {
     initLanguageSwitcher();
     initNavigation();
     initEventListeners();
-    setTimeout(pingPluginBridge, 500);
-    restorePluginImportAfterReload();
     initLogs();
     initUsageStats();
     initSettings();

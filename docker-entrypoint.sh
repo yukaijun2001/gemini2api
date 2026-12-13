@@ -20,6 +20,7 @@ if [ "$(id -u)" = "0" ]; then
     find /app/data -mindepth 1 -maxdepth 1 ! -name browser_states \
         -exec chown -R appuser:appuser {} + 2>/dev/null || true
     chown appuser:appuser /app/data 2>/dev/null || true
+    export HOME=/home/appuser
     exec gosu appuser "$@"
 fi
 

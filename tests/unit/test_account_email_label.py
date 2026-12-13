@@ -169,9 +169,9 @@ def test_check_account_backfills_a_default_label(pool):
     assert pool.saved()[0]["label"] == "user@gmail.com"
 
 
-def test_label_placeholder_and_hint_exist_in_all_six_languages():
+def test_login_intro_exists_in_all_six_languages():
     i18n = I18N.read_text(encoding="utf-8")
     html = HTML.read_text(encoding="utf-8")
-    assert 'data-i18n="accounts.labelAutoHint"' in html
-    for key in ("accounts.labelPlaceholder", "accounts.labelAutoHint"):
+    assert 'data-i18n="accounts.loginIntro"' in html
+    for key in ("accounts.loginIntro",):
         assert i18n.count(f"'{key}'") == 6, key

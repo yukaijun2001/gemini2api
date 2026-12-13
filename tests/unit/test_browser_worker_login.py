@@ -1,0 +1,154 @@
+"""Browser-worker interactive login slot (headful Chromium + noVNC plumbing)."""
+import asyncio
+import importlib.util
+import sys
+from pathlib import Path
+
+import pytest
+
+
+ROOT = Path(__file__).resolve().parents[2]
+
+
+def _load_worker_module():
+    spec = importlib.util.spec_from_file_location(
+        "gemini2api_browser_worker_test", ROOT / "browser-worker" / "worker.py"
+    )
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = module
+    spec.loader.exec_module(module)
+    return module
+
+
+class _Proc:
+    def __init__(self):
+        self.returncode = None
+        self.terminated = False
+        self.killed = False
+
+    def terminate(self):
+        self.terminated = True
+        self.returncode = 0
+
+    def kill(self):
+        self.killed = True
+        self.returncode = -9
+
+    async def wait(self):
+        self.returncode = 0 if self.returncode is None else self.returncode
+        return self.returncode
+
+
+class _Page:
+    url = "https://gemini.google.com/app"
+
+    def __init__(self, email="login@example.test"):
+        self.email = email
+
+    def is_closed(self):
+        return False
+
+    async def goto(self, url, **kwargs):
+        self.url = url
+
+    async def evaluate(self, script):
+        return self.email
+
+
+class _Context:
+    def __init__(self, page):
+        self.pages = [page]
+        self.closed = False
+
+    def on(self, event, callback):
+        return None
+
+    async def add_init_script(self, script):
+        return None
+
+    async def new_page(self):
+        return self.pages[0]
+
+    async def cookies(self):
+        return [
+            {"name": "__Secure-1PSID", "value": "PSID", "domain": ".google.com",
+             "path": "/", "expires": -1, "secure": True, "httpOnly": True},
+            {"name": "OSID", "value": "OSID", "domain": "gemini.google.com",
+             "path": "/", "expires": -1, "secure": True, "httpOnly": True},
+        ]
+
+    async def close(self):
+        self.closed = True
+
+
+class _Chromium:
+    def __init__(self):
+        self.context = None
+
+    async def launch_persistent_context(self, path, **kwargs):
+        assert kwargs["headless"] is False
+        assert kwargs["env"]["DISPLAY"].startswith(":")
+        self.context = _Context(_Page())
+        return self.context
+
+
+class _Playwright:
+    def __init__(self):
+        self.chromium = _Chromium()
+
+
+@pytest.fixture
+def worker_module(monkeypatch, tmp_path):
+    module = _load_worker_module()
+    monkeypatch.setattr(module, "DATA_DIR", tmp_path / "browser_states")
+    module.DATA_DIR.mkdir(parents=True, exist_ok=True)
+    monkeypatch.setattr(module, "LOGIN_TIMEOUT", 900)
+    module.worker._pw = _Playwright()
+    procs = []
+
+    async def fake_subprocess(*args, **kwargs):
+        proc = _Proc()
+        procs.append(proc)
+        return proc
+
+    async def no_wait(port, proc, timeout=8.0):
+        return None
+
+    monkeypatch.setattr(module.asyncio, "create_subprocess_exec", fake_subprocess)
+    monkeypatch.setattr(module.BrowserWorker, "_wait_for_port", no_wait)
+    return module, procs
+
+
+def test_create_and_complete_login_session(worker_module):
+    module, procs = worker_module
+    request = module.LoginSessionRequest(
+        account_id="account-7", proxy="127.0.0.1:8080",
+    )
+    created = asyncio.run(module.worker.create_login_session(request))
+    assert created["account_id"] == "account-7"
+    assert created["state"] == "awaiting_login"
+    profile = module.worker._profile_dir("account-7")
+    assert profile.is_dir()
+    assert len(procs) == 2  # Xvfb + x11vnc
+
+    completed = asyncio.run(module.worker.complete_login_session(created["session_id"]))
+    assert completed["email"] == "login@example.test"
+    assert completed["auth_user"] == 0
+    assert any(c["name"] == "__Secure-1PSID" for c in completed["cookies"])
+    assert module.worker.get_login_session(created["session_id"]) is None
+    assert profile.is_dir(), "the profile must survive for later generation"
+    assert all(proc.terminated for proc in procs)
+    assert module.worker._pw.chromium.context.closed is True
+
+
+def test_cancel_deletes_the_unused_profile(worker_module):
+    module, _ = worker_module
+    request = module.LoginSessionRequest(account_id="account-8")
+    created = asyncio.run(module.worker.create_login_session(request))
+    profile = module.worker._profile_dir("account-8")
+    assert profile.is_dir()
+
+    cancelled = asyncio.run(module.worker.cancel_login_session(created["session_id"]))
+    assert cancelled is True
+    assert not profile.exists()
+    assert module.worker.get_login_session(created["session_id"]) is None

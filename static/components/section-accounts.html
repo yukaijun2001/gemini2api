@@ -1,14 +1,11 @@
-<link rel="stylesheet" href="components/section-accounts.css?v=7">
+<link rel="stylesheet" href="components/section-accounts.css?v=8">
 <!-- Accounts Section -->
 <section id="accounts" class="section" aria-labelledby="accounts-title">
     <div class="section-header">
         <h2 id="accounts-title" data-i18n="accounts.title">账号管理</h2>
         <div class="section-header-actions">
-            <button class="btn btn-outline" id="pluginDownloadHeaderBtn">
-                <i class="fas fa-download"></i> <span data-i18n="accounts.pluginDownloadEntry">下载插件</span>
-            </button>
             <button class="btn btn-primary" id="addAccountBtn">
-                <i class="fas fa-plus"></i> <span data-i18n="accounts.add">添加账号</span>
+                <i class="fas fa-right-to-bracket"></i> <span data-i18n="accounts.add">登录添加账号</span>
             </button>
         </div>
     </div>
@@ -66,61 +63,47 @@
     </div>
 </section>
 
-<!-- Add Account Modal -->
+<!-- Add Account (browser login) Modal -->
 <div id="addAccountModal" class="modal" role="dialog" aria-modal="true" aria-labelledby="addAccountTitle">
     <div class="modal-content">
         <div class="modal-header">
-            <h3 id="addAccountTitle" data-i18n="accounts.add">添加账号</h3>
+            <h3 id="addAccountTitle" data-i18n="accounts.loginTitle">登录 Gemini 添加账号</h3>
             <button class="modal-close" aria-label="Close">
                 <i class="fas fa-times"></i>
             </button>
         </div>
         <div class="modal-body">
+            <p class="form-hint login-intro" data-i18n="accounts.loginIntro">点击开始后，服务器会在独立浏览器槽位里打开 Gemini 登录页。请在下方窗口里正常登录，检测到登录成功会自动导入账号。</p>
             <div class="form-group">
-                <label for="add-label" data-i18n="accounts.labelName">标签名称</label>
-                <input type="text" id="add-label" class="form-control" readonly disabled data-i18n-placeholder="accounts.labelPlaceholder" placeholder="导入后自动探测 Gemini 邮箱">
-                <span class="form-hint" data-i18n="accounts.labelAutoHint">账号名称自动读取当前 Gemini 网页端登录邮箱，不能手动设置。</span>
-            </div>
-            <!-- 谷歌 11-20 改版：只有 PSID / PSIDTS 只能以访客身份打开 Gemini，要整段 Cookie（含 OSID） -->
-            <div class="form-group">
-                <label for="add-cookie-header" data-i18n="accounts.fullCookieLabel">整段 Cookie（推荐）</label>
-                <textarea id="add-cookie-header" class="form-control" rows="4" spellcheck="false" autocomplete="off" data-i18n-placeholder="accounts.fullCookiePlaceholder" placeholder="SID=…; HSID=…; OSID=…; __Secure-1PSID=…; __Secure-1PSIDTS=…"></textarea>
-                <span class="form-hint" data-i18n="accounts.fullCookieHint">谷歌现在需要整段 Cookie（含 gemini.google.com 的 OSID），只填 PSID / PSIDTS 两项会被当成未登录访客。在浏览器打开 gemini.google.com → 开发者工具 → 网络 → 任选一个发往 gemini.google.com 的请求，把请求头里整段 Cookie 复制到这里；或用浏览器插件 1.4.0 及以上自动同步。</span>
-            </div>
-            <div class="form-group">
-                <label for="add-proxy" data-i18n="accounts.proxyLabel">代理出口（可选）</label>
+                <label for="add-proxy" data-i18n="accounts.loginProxyLabel">代理出口（可选）</label>
                 <input type="text" id="add-proxy" class="form-control" autocomplete="off" spellcheck="false"
-                       data-i18n-placeholder="accounts.proxyPlaceholder"
+                       data-i18n-placeholder="accounts.loginProxyPlaceholder"
                        placeholder="http://user:pass@host:port / socks5://... / host:port:user:pass">
-                <span class="form-hint" data-i18n="accounts.proxyHint">支持 HTTP / HTTPS / SOCKS4 / SOCKS5 / SOCKS5H；可粘贴 host:port、user:pass@host:port、host:port:user:pass 等常见格式。留空使用服务器默认出口。</span>
+                <span class="form-hint" data-i18n="accounts.loginProxyHint">登录浏览器和后续生成都走这个代理；留空使用服务器默认出口。</span>
             </div>
         </div>
         <div class="modal-footer">
             <button class="btn btn-secondary modal-cancel" data-i18n="confirm.cancel">取消</button>
-            <button class="btn btn-primary" id="confirmAddAccount" data-i18n="accounts.confirmAdd">确认添加</button>
+            <button class="btn btn-primary" id="confirmAddAccount" data-i18n="accounts.startLogin">开始登录</button>
         </div>
     </div>
 </div>
 
-<!-- Plugin Import Modal -->
-<div id="pluginImportModal" class="modal" role="dialog" aria-modal="true" aria-label="插件安装">
-    <div class="modal-content">
-        <div class="modal-body">
-            <div class="plugin-wizard-actions">
-                <button type="button" class="btn btn-outline" id="downloadPluginBtn">
-                    <span class="plugin-step-number">1</span>
-                    <i class="fas fa-download"></i> <span data-i18n="accounts.pluginDownload">下载插件 ZIP</span>
-                </button>
-                <button type="button" class="btn btn-outline" id="manualImportBtn">
-                    <span class="plugin-step-number">2</span>
-                    <i class="fas fa-file-import"></i> <span data-i18n="accounts.pluginManualImport">选择插件目录并导入</span>
-                </button>
-                <input type="file" id="pluginDirectoryInput" webkitdirectory directory multiple hidden>
-                <button type="button" class="btn btn-outline" id="openPluginBtn">
-                    <span class="plugin-step-number">3</span>
-                    <i class="fas fa-puzzle-piece"></i> <span data-i18n="accounts.openPlugin">打开插件</span>
-                </button>
-            </div>
+<!-- Interactive browser login viewer -->
+<div id="loginSessionModal" class="modal" role="dialog" aria-modal="true" aria-labelledby="loginSessionTitle">
+    <div class="modal-content login-session-modal-content">
+        <div class="modal-header">
+            <h3 id="loginSessionTitle" data-i18n="accounts.loginTitle">登录 Gemini 添加账号</h3>
+            <button class="modal-close" id="closeLoginSessionBtn" aria-label="Close">
+                <i class="fas fa-times"></i>
+            </button>
+        </div>
+        <div class="modal-body login-session-body">
+            <div id="loginSessionStatus" class="login-session-status" data-i18n="accounts.loginStarting">正在启动登录浏览器…</div>
+            <iframe id="loginSessionFrame" class="login-session-frame" title="Gemini login"></iframe>
+        </div>
+        <div class="modal-footer">
+            <button class="btn btn-secondary" id="cancelLoginSessionBtn" data-i18n="accounts.loginCancel">取消登录</button>
         </div>
     </div>
 </div>
@@ -139,7 +122,7 @@
             <div class="form-group">
                 <label for="update-cookie-header" data-i18n="accounts.fullCookieLabel">整段 Cookie（推荐）</label>
                 <textarea id="update-cookie-header" class="form-control" rows="4" spellcheck="false" autocomplete="off" data-i18n-placeholder="accounts.fullCookiePlaceholder" placeholder="SID=…; HSID=…; OSID=…; __Secure-1PSID=…; __Secure-1PSIDTS=…"></textarea>
-                <span class="form-hint" data-i18n="accounts.fullCookieHint">谷歌现在需要整段 Cookie（含 gemini.google.com 的 OSID），只填下面两项会被当成未登录访客。在浏览器打开 gemini.google.com → 开发者工具 → 网络 → 任选一个发往 gemini.google.com 的请求，把请求头里整段 Cookie 复制到这里；或用浏览器插件 1.4.0 及以上自动同步。</span>
+                <span class="form-hint" data-i18n="accounts.fullCookieHint">谷歌现在需要整段 Cookie（含 gemini.google.com 的 OSID），只填下面两项会被当成未登录访客。在浏览器打开 gemini.google.com → 开发者工具 → 网络 → 任选一个发往 gemini.google.com 的请求，把请求头里整段 Cookie 复制到这里。</span>
             </div>
             <div class="form-group">
                 <label for="update-psid">__Secure-1PSID</label>

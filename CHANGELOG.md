@@ -4,6 +4,29 @@
 
 ---
 
+## [1.6.70] - 2026-12-13
+
+### Added
+
+- 🖥 **账号导入改为服务器浏览器登录槽位**：面板「登录添加账号」创建独立持久化
+  Chromium 槽位，通过 noVNC 直接显示登录页；用户正常输入 Google 账号 / 密码 / 2FA，
+  服务端检测到 Gemini 页面邮箱后自动导入账号、读取订阅等级与可用模型。导入不再依赖
+  浏览器插件，插件目录、下载接口和面板引导已删除。
+- 🧠 **逻辑槽位 + 按需启动 + 热池**：账号 profile 永久保存在
+  `data/browser_states/<account-id>`，浏览器进程默认最多同时 4 个，空闲 15 分钟回收；
+  下次生成时冷启动同一 profile。内存由并发数决定，不随账号总数线性增长。
+- 🔐 **一次性登录会话**：VNC 查看器用高熵 session id 作为 bearer token，不暴露管理密钥；
+  会话过期、取消或完成后自动关闭 Xvfb / x11vnc / Chromium 并回收未完成的 profile。
+
+### Changed
+
+- 🐳 worker 镜像安装 `Xvfb` / `x11vnc` / `noVNC`，交互登录以 headful Chromium 跑在虚拟屏幕里。
+- 🔁 浏览器登录导入的账号默认记成服务端保活；服务端轮换继续按 `REFRESH_INTERVAL` 运行。
+
+### Removed
+
+- 🧹 删除 `plugin/` 浏览器扩展、`/admin/plugin/download`、面板插件安装弹窗与相关测试/文案。
+
 ## [1.6.69] - 2026-12-13
 
 ### Fixed

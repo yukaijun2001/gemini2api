@@ -3,6 +3,7 @@ import secrets
 from pathlib import PurePosixPath
 
 from fastapi import Request, HTTPException
+from starlette.requests import HTTPConnection
 
 from app.config import settings
 from app.core import access_key_store as access_key_store_module
@@ -143,12 +144,13 @@ def _access_key_error(state: str) -> HTTPException:
     )
 
 
-async def verify_api_key(request: Request):
+async def verify_api_key(request: HTTPConnection):
     """业务 API 全局鉴权。管理类路径(/admin/*)交由 verify_admin_key 校验，此处放行避免双重校验。"""
     path = routed_path(request)
+    method = getattr(request, "method", "GET")
 
     # 公开页面和静态资源只有读请求；写请求（POST 等）一律不走这条放行。
-    if request.method in ("GET", "HEAD") and _is_public_path(path):
+    if method in ("GET", "HEAD") and _is_public_path(path):
         return
 
     # 管理类路由由 verify_admin_key（在 include_router 时挂载）负责，避免与独立 admin_api_key 冲突

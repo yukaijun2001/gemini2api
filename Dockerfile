@@ -15,7 +15,6 @@ WORKDIR /app
 COPY --from=builder /install /usr/local
 COPY app/ ./app/
 COPY static/ ./static/
-COPY plugin/ ./plugin/
 COPY docker-entrypoint.sh /usr/local/bin/docker-entrypoint.sh
 
 # 非 root 运行：缩小容器被攻破后的影响面（VULN 加固）。uid 1000 与常见宿主用户、

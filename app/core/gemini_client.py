@@ -1162,8 +1162,8 @@ _SIGNIN_TITLE_RE = re.compile(
 )
 AUTH_FULL_COOKIE_REQUIRED = (
     "Google now requires the full cookie set (including the OSID cookie of gemini.google.com): "
-    "upgrade the browser plugin to 1.4.0 or paste the whole Cookie header in the panel"
-    " / 谷歌要求完整 Cookie（含 gemini.google.com 的 OSID），请把浏览器插件升级到 1.4.0 或在面板粘贴整段 Cookie"
+    "re-login in the panel or paste the whole Cookie header"
+    " / 谷歌要求完整 Cookie（含 gemini.google.com 的 OSID），请在面板重新登录或粘贴整段 Cookie"
 )
 
 # 页面是正常的 Gemini 页面（HTTP 200、不是登录页），谷歌就是没在里面下发 SNlM0e。

@@ -588,6 +588,19 @@ class AccountPool:
                     max_seq = max(max_seq, int(suffix))
         self._next_id_seq = max(self._next_id_seq, max_seq + 1)
 
+    def reserve_account_id(self) -> str:
+        """Reserve the id that an interactive login slot will use.
+
+        The id is needed before the user logs in because the browser worker
+        stores the persistent profile under that id.  A canceled login wastes
+        the id (the profile is discarded); it is never reused by a different
+        slot while this process is alive.
+        """
+        self._sync_id_seq()
+        account_id = f"account-{self._next_id_seq}"
+        self._next_id_seq += 1
+        return account_id
+
     def _warn_if_env_psid_unused(self, accounts_path: Path) -> None:
         """账号文件一存在，.env 的单账号配置就不再读（面板 / 保活插件更新 cookie 时会建这个文件）。
         .env 里的 GEMINI_PSID 对不上任何已载入的账号时提醒一句，免得改了 .env 却以为生效了。
@@ -1237,7 +1250,7 @@ class AccountPool:
 
     async def add_account(self, psid: str, psidts: str, label: str = "",
                           cookies: list | None = None, proxy: str = "", auth_user: int = 0,
-                          expected_email: str = "") -> Account:
+                          expected_email: str = "", account_id: str | None = None) -> Account:
         """cookies：整套 Cookie（v1.6.55 规格 C1，已由 admin 接口校验、且其中 .google.com 的
         __Secure-1PSID/1PSIDTS 与 psid/psidts 一致），第一次初始化之前装进新账号的罐；不给 = 与 v1.6.54 一致。
 
@@ -1274,9 +1287,21 @@ class AccountPool:
         if pending is not None:
             raise DuplicateAccountError(pending, adding=True)
         # 用单调计数器生成 id，删除中间账号后也绝不撞号（不再用易撞号的 len()）。
+        # 浏览器登录会先 reserve_account_id() 占位，因为登录用的 profile
+        # 目录在 worker 里以 account id 命名，必须先确定下来。
         self._sync_id_seq()
-        account_id = f"account-{self._next_id_seq}"
-        self._next_id_seq += 1
+        if account_id is None:
+            account_id = f"account-{self._next_id_seq}"
+            self._next_id_seq += 1
+        else:
+            account_id = str(account_id).strip()
+            if not account_id:
+                raise ValueError("account_id must not be empty")
+            if any(existing.id == account_id for existing in self._accounts):
+                raise ValueError(f"account_id {account_id} already exists")
+            suffix = account_id[len("account-"):] if account_id.startswith("account-") else ""
+            if suffix.isdigit():
+                self._next_id_seq = max(self._next_id_seq, int(suffix) + 1)
         account = Account(
             id=account_id,
             psid=psid,

@@ -15,6 +15,7 @@ if [ "$(id -u)" = "0" ]; then
         chown -R pwuser:pwuser "$target" 2>/dev/null || true
     fi
     chown pwuser:pwuser "$target" 2>/dev/null || true
+    export HOME=/home/pwuser
     exec gosu pwuser "$@"
 fi
 

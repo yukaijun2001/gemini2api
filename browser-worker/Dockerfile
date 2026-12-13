@@ -3,7 +3,8 @@ FROM mcr.microsoft.com/playwright/python:v1.49.1-noble
 # gosu lets the container start as root only long enough to repair the
 # bind-mounted ./data/browser_states ownership, then drop to pwuser.
 RUN apt-get update \
-    && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends gosu \
+    && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+        gosu xvfb x11vnc novnc \
     && rm -rf /var/lib/apt/lists/*
 
 WORKDIR /app

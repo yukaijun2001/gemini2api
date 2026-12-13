@@ -20,7 +20,6 @@ _NEW_KEYS = {
     "accounts.fullCookieHint",
     "accounts.singleValueHint",
     "accounts.fullCookieNoPsid",
-    "accounts.fullCookieRequired",
     "accounts.needPsid",
 }
 
@@ -64,11 +63,11 @@ def test_every_referenced_accounts_key_exists():
     assert not missing, f"这些语言块缺少已被引用的 i18n 键: {missing}"
 
 
-def test_hint_mentions_osid_and_plugin_version_in_every_language():
+def test_hint_mentions_osid_in_every_language():
     blocks = _keys_by_lang()
     for lang in _LANGS:
         hint = blocks[lang]["accounts.fullCookieHint"]
-        assert "OSID" in hint and "1.4.0" in hint, lang
+        assert "OSID" in hint, lang
 
 
 def test_modal_has_the_full_cookie_textarea_and_psid_is_no_longer_mandatory():
@@ -79,26 +78,31 @@ def test_modal_has_the_full_cookie_textarea_and_psid_is_no_longer_mandatory():
     assert "required" not in psid_input, "粘贴整段 Cookie 时 PSID 输入框可以留空"
 
 
-def test_add_account_modal_only_accepts_the_full_cookie_header():
+def test_add_account_modal_starts_a_browser_login_slot():
     html = _HTML.read_text(encoding="utf-8")
-    add = html[html.index('id="addAccountModal"'):html.index('id="pluginImportModal"')]
-    assert 'id="add-cookie-header"' in add
+    add = html[html.index('id="addAccountModal"'):html.index('id="loginSessionModal"')]
+    assert 'id="add-cookie-header"' not in add
     assert 'id="add-psid"' not in add
     assert 'id="add-psidts"' not in add
     assert 'id="add-proxy"' in add
+    assert 'id="confirmAddAccount"' in add
+    assert 'id="loginSessionModal"' in html
+    assert 'id="loginSessionFrame"' in html
     app = _app_js()
     assert "getElementById('add-psid')" not in app
     assert "getElementById('add-psidts')" not in app
     assert "getElementById('add-proxy')" in app
-    assert "accounts.fullCookieRequired" in app
+    assert "/admin/accounts/login-session" in app
+    assert "startLoginSession" in app
 
 
-def test_submit_add_account_sends_the_optional_proxy():
+def test_start_login_session_sends_the_optional_proxy():
     js = _app_js()
-    body = js[js.index("async function submitAddAccount"):]
+    body = js[js.index("async function startLoginSession"):]
     body = body[:body.index("\n}\n")]
     assert "getElementById('add-proxy')" in body
-    assert "payload.proxy = proxy" in body
+    assert "'/admin/accounts/login-session'" in body
+    assert "proxy ? { proxy } : {}" in body
 
 
 def test_submit_sends_the_pasted_header_as_cookie_header():

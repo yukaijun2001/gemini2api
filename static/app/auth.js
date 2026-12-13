@@ -89,7 +89,7 @@ function logout() {
  * @param {Object} body - 请求体
  * @returns {Promise<any>}
  */
-async function apiCall(method, path, body = null) {
+async function apiCall(method, path, body = null, options = {}) {
     const token = getToken();
     const headers = {
         'Content-Type': 'application/json'
@@ -108,7 +108,7 @@ async function apiCall(method, path, body = null) {
         config.body = JSON.stringify(body);
     }
 
-    startGlobalLoading();
+    if (!options.silent) startGlobalLoading();
     try {
         const response = await fetch(path, config);
 
@@ -142,7 +142,7 @@ async function apiCall(method, path, body = null) {
         console.error('API请求错误:', error);
         throw error;
     } finally {
-        stopGlobalLoading();
+        if (!options.silent) stopGlobalLoading();
     }
 }
 

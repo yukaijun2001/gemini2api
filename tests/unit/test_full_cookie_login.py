@@ -259,7 +259,7 @@ def test_signin_page_is_an_auth_failure_even_with_snlm0e(monkeypatch, tmp_path, 
     assert c._session_token == "", "登录页里的 SNlM0e 是访客 token，绝不采纳"
     assert c.auth_expired is True
     assert c._last_reload_error == gc.AUTH_FULL_COOKIE_REQUIRED
-    assert "1.4.0" in gc.AUTH_FULL_COOKIE_REQUIRED and "OSID" in gc.AUTH_FULL_COOKIE_REQUIRED
+    assert "OSID" in gc.AUTH_FULL_COOKIE_REQUIRED and "Cookie" in gc.AUTH_FULL_COOKIE_REQUIRED
 
 
 def test_a_logged_in_page_with_account_links_is_not_a_signin_page(monkeypatch, tmp_path):

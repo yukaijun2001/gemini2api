@@ -30,6 +30,7 @@ from app.core.log_store import LogStore, create_log_record
 from app.core.request_timing import begin_request_timing
 from app.routers import openai, claude, gemini, research
 from app.routers import responses as responses_router
+from app.routers import account_login_vnc
 from app.routers import admin
 from app.routers import logs as logs_router
 from app.routers import usage_stats as usage_stats_router
@@ -510,6 +511,11 @@ app.add_api_route(
     methods=["POST"],
     dependencies=_admin_deps,
 )
+# noVNC viewer: the global verify_api_key dependency lets /admin/* through to
+# verify_admin_key, and these routes are intentionally not on the admin router
+# because an iframe/WebSocket cannot send the admin Authorization header.
+# Access is gated by the short-lived login-session id in the path.
+app.include_router(account_login_vnc.router)
 app.include_router(admin.router, dependencies=_admin_deps)
 app.include_router(logs_router.router, dependencies=_admin_deps)
 app.include_router(usage_stats_router.router, dependencies=_admin_deps)

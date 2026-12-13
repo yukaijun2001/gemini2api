@@ -65,7 +65,7 @@ def test_new_values_are_real_translations():
 
 def test_keepalive_hint_says_the_server_does_not_rotate():
     hint = _values_by_lang()["zh-CN"]["accounts.keepaliveBrowserHint"]
-    assert "插件" in hint and "轮换" in hint
+    assert "浏览器保活" in hint and "轮换" in hint
 
 
 def test_status_keys_are_identical_in_every_language():

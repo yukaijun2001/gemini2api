@@ -13,7 +13,7 @@ from app.utils.atomic_io import atomic_write_text
 
 logger = logging.getLogger(__name__)
 
-APP_VERSION = "1.6.69"
+APP_VERSION = "1.6.70"
 _DEPLOY_API_KEY_FILE = os.environ.get("GEMINI2API_API_KEY_FILE")
 
 
@@ -114,6 +114,10 @@ class Settings(BaseSettings):
     browser_worker_url: str = "http://browser-worker:8080"
     browser_worker_key: str = ""
     browser_worker_timeout: float = 120.0
+    # Worker-side hot-pool limits; mirrored here so .env.example stays in sync.
+    browser_worker_max_contexts: int = 4
+    browser_worker_idle_timeout: int = 900
+    browser_worker_login_timeout: int = 900
     api_key: str = ""
     # Cookie（PSIDTS）轮换循环的间隔（分钟）。这个循环现在启动就常驻，每一轮是 5 个上游
     # 请求，所以默认值直接决定后台自动化流量的规模；参考实现默认 1440 分钟、下限 10 分钟。

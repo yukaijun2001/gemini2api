@@ -48,6 +48,26 @@ class BrowserWorkerClient:
         result = response.json()
         return result if isinstance(result, dict) else {"value": result}
 
+    async def _get(self, path: str, timeout: float | None = None) -> dict[str, Any]:
+        try:
+            async with httpx.AsyncClient(timeout=timeout or self.timeout) as client:
+                response = await client.get(self.base_url + path, headers=self._headers())
+        except httpx.HTTPError as exc:
+            raise BrowserWorkerError(f"browser-worker transport error: {exc}") from exc
+        self._raise(response)
+        result = response.json()
+        return result if isinstance(result, dict) else {"value": result}
+
+    async def _delete(self, path: str, timeout: float | None = None) -> dict[str, Any]:
+        try:
+            async with httpx.AsyncClient(timeout=timeout or self.timeout) as client:
+                response = await client.delete(self.base_url + path, headers=self._headers())
+        except httpx.HTTPError as exc:
+            raise BrowserWorkerError(f"browser-worker transport error: {exc}") from exc
+        self._raise(response)
+        result = response.json()
+        return result if isinstance(result, dict) else {"value": result}
+
     async def open_account(self, account_id: str, *, psid: str, psidts: str,
                            proxy: str = "", cookies: dict[str, str] | None = None,
                            auth_user: int = 0, expected_email: str = "") -> dict[str, Any]:
@@ -79,3 +99,28 @@ class BrowserWorkerClient:
     async def close_account(self, account_id: str) -> None:
         path = f"/accounts/{quote(str(account_id), safe='')}/close"
         await self._post(path, {})
+
+    async def discard_account(self, account_id: str) -> None:
+        path = f"/accounts/{quote(str(account_id), safe='')}/discard"
+        await self._post(path, {})
+
+    async def create_login_session(self, account_id: str, *, proxy: str = "",
+                                   locale: str = "en-US", timezone_id: str = "UTC") -> dict[str, Any]:
+        return await self._post("/login-sessions", {
+            "account_id": account_id,
+            "proxy": proxy,
+            "locale": locale,
+            "timezone_id": timezone_id,
+        }, timeout=max(self.timeout, 180.0))
+
+    async def get_login_session(self, session_id: str) -> dict[str, Any]:
+        return await self._get(f"/login-sessions/{quote(str(session_id), safe='')}", timeout=15.0)
+
+    async def complete_login_session(self, session_id: str) -> dict[str, Any]:
+        return await self._post(
+            f"/login-sessions/{quote(str(session_id), safe='')}/complete", {},
+            timeout=max(self.timeout, 120.0),
+        )
+
+    async def cancel_login_session(self, session_id: str) -> None:
+        await self._delete(f"/login-sessions/{quote(str(session_id), safe='')}", timeout=30.0)

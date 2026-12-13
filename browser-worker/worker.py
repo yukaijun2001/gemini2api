@@ -13,7 +13,10 @@ import hashlib
 import json
 import logging
 import os
+import re
 import secrets
+import shutil
+import socket
 import time
 from collections import deque
 from contextlib import asynccontextmanager
@@ -22,7 +25,8 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import unquote, urlsplit
 
-from fastapi import Depends, FastAPI, Header, HTTPException, Query
+from fastapi import Depends, FastAPI, Header, HTTPException, Query, WebSocket, WebSocketDisconnect
+from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 from playwright.async_api import (
     BrowserContext,
@@ -38,6 +42,12 @@ DATA_DIR = Path(os.getenv("BROWSER_WORKER_DATA", "/app/data/browser_states"))
 GEMINI_URL = os.getenv("GEMINI_URL", "https://gemini.google.com/app")
 WORKER_KEY = os.getenv("BROWSER_WORKER_KEY", "")
 MAX_CAPTURES = max(1, int(os.getenv("BROWSER_WORKER_MAX_CAPTURES", "16")))
+# Keep only a few live Chromium processes.  Every account still has its logical
+# slot (profile on disk), but idle browsers are closed and relaunched on demand.
+MAX_CONTEXTS = max(1, int(os.getenv("BROWSER_WORKER_MAX_CONTEXTS", "4")))
+IDLE_TIMEOUT = max(60, int(os.getenv("BROWSER_WORKER_IDLE_TIMEOUT", "900")))
+LOGIN_TIMEOUT = max(120, int(os.getenv("BROWSER_WORKER_LOGIN_TIMEOUT", "900")))
+NOVNC_DIR = Path(os.getenv("NOVNC_DIR", "/usr/share/novnc"))
 
 
 class OpenRequest(BaseModel):
@@ -142,11 +152,57 @@ class AccountBrowser:
         }
 
 
+@dataclass
+class LoginSession:
+    """One temporary, headful Chromium slot used only for interactive login.
+
+    The profile directory is the same one the account will use later, so once
+    the user signs in we can close this browser and keep the login state.
+    """
+
+    session_id: str
+    account_id: str
+    profile_dir: Path
+    proxy: str = ""
+    state: str = "starting"
+    email: str = ""
+    auth_user: int = 0
+    error: str = ""
+    display: str = ""
+    rfb_port: int = 0
+    expires_at: float = 0.0
+    xvfb: Any = field(default=None, repr=False)
+    x11vnc: Any = field(default=None, repr=False)
+    context: BrowserContext | None = field(default=None, repr=False)
+    page: Page | None = field(default=None, repr=False)
+    poll_task: Any = field(default=None, repr=False)
+
+    def snapshot(self) -> dict[str, Any]:
+        return {
+            "session_id": self.session_id,
+            "account_id": self.account_id,
+            "state": self.state,
+            "email": self.email,
+            "auth_user": self.auth_user,
+            "error": self.error,
+            "expires_at": self.expires_at,
+        }
+
+
+class LoginSessionRequest(BaseModel):
+    account_id: str = Field(min_length=1, max_length=128)
+    proxy: str = ""
+    locale: str = "en-US"
+    timezone_id: str = "UTC"
+
+
 class BrowserWorker:
     def __init__(self) -> None:
         self._pw = None
         self._accounts: dict[str, AccountBrowser] = {}
+        self._login_sessions: dict[str, LoginSession] = {}
         self._lock = asyncio.Lock()
+        self._login_start_lock = asyncio.Lock()
 
     @staticmethod
     def _safe_id(account_id: str) -> str:
@@ -259,6 +315,8 @@ class BrowserWorker:
                     last_activity=time.monotonic(),
                 )
                 self._accounts[key] = account
+        if account.context is None:
+            await self._make_room(key)
         # Context creation and cookie rotation are serialized separately from
         # generation. AccountPool may have several slots for one account; two
         # concurrent /open calls must never race to launch Chromium or reload
@@ -325,6 +383,367 @@ class BrowserWorker:
         )
         return hashlib.sha256(json.dumps(canonical, separators=(",", ":")).encode()).hexdigest()
 
+    async def _make_room(self, keep_account_id: str) -> None:
+        """Close the least-recently-used idle contexts before opening another.
+
+        The profile on disk is untouched: the next /open relaunches it.  This
+        keeps memory proportional to concurrency instead of account count.
+        """
+        live = [a for a in self._accounts.values()
+                if a.context is not None and a.account_id != keep_account_id]
+        if len(live) < MAX_CONTEXTS:
+            return
+        for candidate in sorted(live, key=lambda a: a.last_activity):
+            remaining = [a for a in self._accounts.values()
+                         if a.context is not None and a.account_id != keep_account_id]
+            if len(remaining) < MAX_CONTEXTS:
+                break
+            if candidate.lock.locked():
+                continue
+            # Do not evict a context that was just opened by a request which
+            # has not acquired its lock yet.
+            if time.monotonic() - candidate.last_activity < 30:
+                continue
+            async with candidate.lock:
+                if candidate.context is not None:
+                    logger.info("evicting idle browser context account=%s (max=%s)",
+                                candidate.account_id, MAX_CONTEXTS)
+                    await self._close_context(candidate)
+
+    async def reap_idle(self) -> int:
+        """Close contexts that have been idle for IDLE_TIMEOUT seconds."""
+        closed = 0
+        now = time.monotonic()
+        for account in list(self._accounts.values()):
+            if account.context is None or account.lock.locked():
+                continue
+            if now - account.last_activity < IDLE_TIMEOUT:
+                continue
+            async with account.lock:
+                if account.context is None:
+                    continue
+                if time.monotonic() - account.last_activity < IDLE_TIMEOUT:
+                    continue
+                logger.info("reaping idle browser context account=%s idle=%ss",
+                            account.account_id, int(time.monotonic() - account.last_activity))
+                await self._close_context(account)
+                closed += 1
+        return closed
+
+    @staticmethod
+    def _pick_display() -> str:
+        for number in range(100, 300):
+            if not Path(f"/tmp/.X{number}-lock").exists():
+                return f":{number}"
+        raise RuntimeError("no free X display is available")
+
+    @staticmethod
+    def _pick_port() -> int:
+        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
+            sock.bind(("127.0.0.1", 0))
+            return int(sock.getsockname()[1])
+
+    @staticmethod
+    async def _wait_for_port(port: int, proc, timeout: float = 8.0) -> None:
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline:
+            if proc is not None and proc.returncode is not None:
+                raise RuntimeError("x11vnc exited before opening its RFB port")
+            try:
+                reader, writer = await asyncio.open_connection("127.0.0.1", port)
+                writer.close()
+                try:
+                    await writer.wait_closed()
+                except Exception:
+                    pass
+                return
+            except OSError:
+                await asyncio.sleep(0.15)
+        raise RuntimeError("x11vnc did not open its RFB port in time")
+
+    @staticmethod
+    async def _terminate(proc) -> None:
+        if proc is None:
+            return
+        if proc.returncode is None:
+            try:
+                proc.terminate()
+            except ProcessLookupError:
+                pass
+            try:
+                await asyncio.wait_for(proc.wait(), timeout=5)
+            except asyncio.TimeoutError:
+                try:
+                    proc.kill()
+                except ProcessLookupError:
+                    pass
+                try:
+                    await proc.wait()
+                except Exception:
+                    pass
+
+    async def _cleanup_login_processes(self, session: LoginSession) -> None:
+        context = session.context
+        session.context = None
+        session.page = None
+        if context is not None:
+            try:
+                await context.close()
+            except Exception:
+                logger.exception("failed closing login browser %s", session.session_id)
+        await self._terminate(session.x11vnc)
+        session.x11vnc = None
+        await self._terminate(session.xvfb)
+        session.xvfb = None
+
+    async def _cleanup_login_session(self, session: LoginSession, *, discard: bool,
+                                     state: str, error: str = "") -> None:
+        task = session.poll_task
+        session.poll_task = None
+        if task is not None and task is not asyncio.current_task():
+            task.cancel()
+            try:
+                await task
+            except asyncio.CancelledError:
+                pass
+            except RuntimeError:
+                # The task may belong to a loop that has already shut down
+                # (worker restart / test isolation); it is already finished.
+                pass
+            except Exception:
+                logger.debug("login watcher cleanup failed for %s", session.session_id, exc_info=True)
+        await self._cleanup_login_processes(session)
+        self._login_sessions.pop(session.session_id, None)
+        session.state = state
+        session.error = error
+        if discard:
+            shutil.rmtree(session.profile_dir, ignore_errors=True)
+
+    async def _start_login_browser(self, session: LoginSession, *, locale: str,
+                                   timezone_id: str) -> None:
+        if self._pw is None:
+            raise RuntimeError("browser worker is not ready")
+        if session.profile_dir.exists():
+            # A canceled/expired login can leave a profile behind.  The account
+            # id is newly reserved, so anything already here is stale.
+            shutil.rmtree(session.profile_dir, ignore_errors=True)
+        session.profile_dir.mkdir(parents=True, exist_ok=True)
+        fingerprint = self._load_fingerprint(session.profile_dir)
+        display = self._pick_display()
+        port = self._pick_port()
+        session.display = display
+        session.rfb_port = port
+        env = {**os.environ, "DISPLAY": display}
+        try:
+            session.xvfb = await asyncio.create_subprocess_exec(
+                "Xvfb", display, "-screen", "0", "1280x900x24", "-ac", "-nolisten", "tcp",
+                stdout=asyncio.subprocess.DEVNULL, stderr=asyncio.subprocess.DEVNULL,
+            )
+            await asyncio.sleep(0.5)
+            if session.xvfb.returncode is not None:
+                raise RuntimeError("Xvfb exited immediately; is the display server installed?")
+            session.x11vnc = await asyncio.create_subprocess_exec(
+                "x11vnc", "-display", display, "-rfbport", str(port), "-localhost",
+                "-nopw", "-forever", "-shared", "-quiet",
+                stdout=asyncio.subprocess.DEVNULL, stderr=asyncio.subprocess.DEVNULL,
+            )
+            await asyncio.sleep(0.5)
+            if session.x11vnc.returncode is not None:
+                raise RuntimeError("x11vnc exited immediately; is the VNC server installed?")
+            await self._wait_for_port(port, session.x11vnc)
+            launch_options: dict[str, Any] = {
+                "headless": False,
+                "locale": locale or "en-US",
+                "timezone_id": timezone_id or "UTC",
+                "viewport": {"width": 1280, "height": 800},
+                "device_scale_factor": 1,
+                "env": env,
+                "ignore_default_args": ["--enable-automation"],
+                "args": [
+                    "--no-sandbox",
+                    "--disable-dev-shm-usage",
+                    "--disable-gpu",
+                    "--disable-blink-features=AutomationControlled",
+                    "--window-size=1280,860",
+                    "--no-first-run",
+                    "--no-default-browser-check",
+                    "--password-store=basic",
+                ],
+            }
+            user_agent = fingerprint.get("user_agent")
+            if user_agent:
+                launch_options["user_agent"] = user_agent
+            proxy_options = self._proxy_options(session.proxy)
+            if proxy_options:
+                launch_options["proxy"] = proxy_options
+            session.context = await self._pw.chromium.launch_persistent_context(
+                str(session.profile_dir), **launch_options
+            )
+            # Keep the normal interactive login page from seeing Playwright's
+            # automation marker. This is best-effort; Google can still require
+            # an extra verification step.
+            await session.context.add_init_script(
+                "Object.defineProperty(navigator, 'webdriver', {get: () => undefined});"
+            )
+            session.page = (session.context.pages[0] if session.context.pages
+                            else await session.context.new_page())
+            await session.page.goto(GEMINI_URL, wait_until="domcontentloaded", timeout=60000)
+            session.state = "awaiting_login"
+        except Exception:
+            await self._cleanup_login_processes(session)
+            raise
+
+    async def _watch_login(self, session: LoginSession) -> None:
+        try:
+            while True:
+                if self._login_sessions.get(session.session_id) is not session:
+                    return
+                if session.state not in ("starting", "awaiting_login"):
+                    return
+                if time.time() >= session.expires_at:
+                    await self._cleanup_login_session(
+                        session, discard=True, state="expired",
+                        error="the login session timed out",
+                    )
+                    return
+                page, email = await self._find_signed_in_page(session)
+                if page is None and session.context is not None:
+                    pages = [p for p in session.context.pages if not p.is_closed()]
+                    page = pages[-1] if pages else session.page
+                if page is None or page.is_closed():
+                    await self._cleanup_login_session(
+                        session, discard=True, state="failed",
+                        error="the login browser was closed",
+                    )
+                    return
+                if email:
+                    session.page = page
+                    session.email = email
+                    session.auth_user = self._page_auth_user(page)
+                    session.state = "logged_in"
+                    logger.info("login session %s authenticated as %s",
+                                session.session_id, email)
+                    return
+                await asyncio.sleep(1.5)
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:
+            logger.exception("login session %s watcher failed", session.session_id)
+            await self._cleanup_login_session(
+                session, discard=True, state="failed", error=str(exc),
+            )
+
+    async def _find_signed_in_page(self, session: LoginSession) -> tuple[Page | None, str]:
+        context = session.context
+        if context is None:
+            return None, ""
+        for page in context.pages:
+            try:
+                if page.is_closed():
+                    continue
+                if "gemini.google.com" not in page.url or "accounts.google.com" in page.url:
+                    continue
+                email = await self._read_page_identity(page)
+                if email:
+                    return page, email
+            except PlaywrightError:
+                continue
+        return None, ""
+
+    async def create_login_session(self, request: LoginSessionRequest) -> dict[str, Any]:
+        if self._pw is None:
+            raise RuntimeError("browser worker is not ready")
+        async with self._login_start_lock:
+            active = [s for s in self._login_sessions.values()
+                      if s.state in ("starting", "awaiting_login", "logged_in")]
+            if len(active) >= 2:
+                raise RuntimeError("too many active login sessions; finish or cancel one first")
+            session_id = secrets.token_urlsafe(24)
+            session = LoginSession(
+                session_id=session_id,
+                account_id=request.account_id,
+                profile_dir=self._profile_dir(request.account_id),
+                proxy=request.proxy.strip(),
+                expires_at=time.time() + LOGIN_TIMEOUT,
+            )
+            self._login_sessions[session_id] = session
+            try:
+                await self._start_login_browser(
+                    session, locale=request.locale, timezone_id=request.timezone_id,
+                )
+            except Exception:
+                await self._cleanup_login_session(
+                    session, discard=True, state="failed",
+                    error="could not start the login browser",
+                )
+                raise
+            session.poll_task = asyncio.create_task(self._watch_login(session))
+            return session.snapshot()
+
+    def get_login_session(self, session_id: str) -> LoginSession | None:
+        return self._login_sessions.get(str(session_id))
+
+    async def _export_login_cookies(self, session: LoginSession) -> list[dict[str, Any]]:
+        if session.context is None:
+            raise RuntimeError("the login browser is no longer open")
+        exported: list[dict[str, Any]] = []
+        for cookie in await session.context.cookies():
+            domain = str(cookie.get("domain") or "")
+            if not domain:
+                continue
+            expiry = float(cookie.get("expires") or 0)
+            item: dict[str, Any] = {
+                "name": cookie.get("name", ""),
+                "value": cookie.get("value", ""),
+                "domain": domain,
+                "hostOnly": not domain.startswith("."),
+                "path": cookie.get("path", "/"),
+                "secure": bool(cookie.get("secure", True)),
+                "httpOnly": bool(cookie.get("httpOnly", True)),
+            }
+            if expiry > 0:
+                item["expirationDate"] = expiry
+            exported.append(item)
+        return exported
+
+    async def complete_login_session(self, session_id: str) -> dict[str, Any]:
+        session = self._login_sessions.get(str(session_id))
+        if session is None:
+            raise KeyError(session_id)
+        if session.state == "awaiting_login":
+            page, email = await self._find_signed_in_page(session)
+            if page is not None and email:
+                session.page = page
+                session.email = email
+                session.auth_user = self._page_auth_user(page)
+                session.state = "logged_in"
+        if session.state != "logged_in" or not session.email:
+            raise RuntimeError("the Gemini account has not finished logging in")
+        cookies = await self._export_login_cookies(session)
+        email = session.email
+        auth_user = session.auth_user
+        proxy = session.proxy
+        await self._cleanup_login_session(session, discard=False, state="completed")
+        return {
+            "email": email,
+            "auth_user": auth_user,
+            "cookies": cookies,
+            "proxy": proxy,
+        }
+
+    async def cancel_login_session(self, session_id: str) -> bool:
+        session = self._login_sessions.get(str(session_id))
+        if session is None:
+            return False
+        await self._cleanup_login_session(
+            session, discard=True, state="cancelled", error="cancelled by the user",
+        )
+        return True
+
+    async def discard_account(self, account_id: str) -> None:
+        await self.close(account_id)
+        shutil.rmtree(self._profile_dir(account_id), ignore_errors=True)
+
     async def _verify_page_identity(self, account: AccountBrowser, expected_email: str) -> None:
         page = account.page
         if page is None:
@@ -338,13 +757,7 @@ class BrowserWorker:
         except PlaywrightError:
             pass
         try:
-            identity = await page.evaluate("""() => {
-          const direct = window.WIZ_global_data?.oPEP7c || window._initData?.oPEP7c || '';
-          if (typeof direct === 'string' && direct.includes('@')) return direct.trim();
-          const text = [...document.scripts].map(s => s.textContent || '').join('\\n');
-          const match = text.match(/(?:\\\\?\"oPEP7c\\\\?\"\\s*:\\s*\\\\?\")(.*?)\\\\?\"/);
-          return match?.[1]?.replaceAll('\\\\u0040', '@').trim() || '';
-            }""")
+            identity = await self._read_page_identity(page)
         except PlaywrightError as exc:
             account.identity_verified = False
             account.page_email = ""
@@ -362,6 +775,31 @@ class BrowserWorker:
         account.page_email = identity
         account.identity_verified = True
         account.state = "ready"
+
+    @staticmethod
+    async def _read_page_identity(page: Page) -> str:
+        """Return the signed-in Gemini email exposed by the web app, or ""."""
+        try:
+            identity = await page.evaluate("""() => {
+          const direct = window.WIZ_global_data?.oPEP7c || window._initData?.oPEP7c || '';
+          if (typeof direct === 'string' && direct.includes('@')) return direct.trim();
+          const text = [...document.scripts].map(s => s.textContent || '').join('\\n');
+          const match = text.match(/(?:\\\\?\"oPEP7c\\\\?\"\\s*:\\s*\\\\?\")(.*?)\\\\?\"/);
+          return match?.[1]?.replaceAll('\\\\u0040', '@').trim() || '';
+            }""")
+        except PlaywrightError:
+            return ""
+        return str(identity or "").strip()
+
+    @staticmethod
+    def _page_auth_user(page: Page) -> int:
+        match = re.search(r"/u/(\d+)(?:/|$)", page.url)
+        if not match:
+            return 0
+        try:
+            return max(0, min(100, int(match.group(1))))
+        except ValueError:
+            return 0
 
     @staticmethod
     def _gemini_url(auth_user: int = 0) -> str:
@@ -556,6 +994,10 @@ class BrowserWorker:
         self._pw = await async_playwright().start()
 
     async def stop(self) -> None:
+        for session in list(self._login_sessions.values()):
+            await self._cleanup_login_session(
+                session, discard=True, state="stopped", error="browser worker stopped",
+            )
         for key in list(self._accounts):
             await self.close(key)
         if self._pw is not None:
@@ -574,8 +1016,25 @@ def require_key(x_worker_key: str | None = Header(default=None)) -> None:
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     await worker.start()
-    yield
-    await worker.stop()
+    reaper = asyncio.create_task(_reaper_loop())
+    try:
+        yield
+    finally:
+        reaper.cancel()
+        try:
+            await reaper
+        except asyncio.CancelledError:
+            pass
+        await worker.stop()
+
+
+async def _reaper_loop() -> None:
+    while True:
+        await asyncio.sleep(60)
+        try:
+            await worker.reap_idle()
+        except Exception:
+            logger.exception("idle browser reaper failed")
 
 
 app = FastAPI(title="Gemini2API browser worker", version="1.0", lifespan=lifespan)
@@ -640,3 +1099,114 @@ async def get_captures(account_id: str, after: int = Query(default=0, ge=0)) -> 
 @app.post("/accounts/{account_id}/close", dependencies=[Depends(require_key)])
 async def close_account(account_id: str) -> dict[str, bool]:
     return {"closed": await worker.close(account_id)}
+
+
+@app.post("/accounts/{account_id}/discard", dependencies=[Depends(require_key)])
+async def discard_account(account_id: str) -> dict[str, bool]:
+    await worker.discard_account(account_id)
+    return {"discarded": True}
+
+
+@app.post("/login-sessions", dependencies=[Depends(require_key)])
+async def create_login_session(request: LoginSessionRequest) -> dict[str, Any]:
+    try:
+        return await worker.create_login_session(request)
+    except RuntimeError as exc:
+        raise HTTPException(status_code=502, detail=str(exc)) from exc
+
+
+@app.get("/login-sessions/{session_id}", dependencies=[Depends(require_key)])
+async def get_login_session(session_id: str) -> dict[str, Any]:
+    session = worker.get_login_session(session_id)
+    if session is None:
+        raise HTTPException(status_code=404, detail="login session not found")
+    return session.snapshot()
+
+
+@app.post("/login-sessions/{session_id}/complete", dependencies=[Depends(require_key)])
+async def complete_login_session(session_id: str) -> dict[str, Any]:
+    try:
+        return await worker.complete_login_session(session_id)
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail="login session not found") from exc
+    except RuntimeError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+
+
+@app.delete("/login-sessions/{session_id}", dependencies=[Depends(require_key)])
+async def cancel_login_session(session_id: str) -> dict[str, bool]:
+    if not await worker.cancel_login_session(session_id):
+        raise HTTPException(status_code=404, detail="login session not found")
+    return {"cancelled": True}
+
+
+@app.websocket("/login-sessions/{session_id}/vnc/ws")
+async def login_vnc_websocket(session_id: str, websocket: WebSocket) -> None:
+    """Relay noVNC's WebSocket frames to the session's local x11vnc RFB port."""
+    session = worker.get_login_session(session_id)
+    if session is None or not session.rfb_port:
+        await websocket.close(code=4404)
+        return
+    requested = [p.strip() for p in
+                 (websocket.headers.get("sec-websocket-protocol") or "").split(",")
+                 if p.strip()]
+    subprotocol = "binary" if "binary" in requested else (requested[0] if requested else None)
+    await websocket.accept(subprotocol=subprotocol)
+    try:
+        reader, writer = await asyncio.open_connection("127.0.0.1", session.rfb_port)
+    except Exception:
+        await websocket.close(code=1011)
+        return
+
+    async def websocket_to_vnc() -> None:
+        try:
+            while True:
+                message = await websocket.receive()
+                if message["type"] == "websocket.disconnect":
+                    break
+                data = message.get("bytes")
+                if data is None and message.get("text") is not None:
+                    data = message["text"].encode("latin-1")
+                if data:
+                    writer.write(data)
+                    await writer.drain()
+        except (WebSocketDisconnect, RuntimeError):
+            pass
+
+    async def vnc_to_websocket() -> None:
+        try:
+            while True:
+                data = await reader.read(65536)
+                if not data:
+                    break
+                await websocket.send_bytes(data)
+        except (WebSocketDisconnect, RuntimeError):
+            pass
+
+    tasks = [asyncio.create_task(websocket_to_vnc()),
+             asyncio.create_task(vnc_to_websocket())]
+    try:
+        done, pending = await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
+        for task in pending:
+            task.cancel()
+        for task in (*done, *pending):
+            try:
+                await task
+            except (asyncio.CancelledError, Exception):
+                pass
+    finally:
+        writer.close()
+        try:
+            await writer.wait_closed()
+        except Exception:
+            pass
+        try:
+            await websocket.close()
+        except Exception:
+            pass
+
+
+if NOVNC_DIR.is_dir():
+    app.mount("/novnc", StaticFiles(directory=str(NOVNC_DIR)), name="novnc")
+else:
+    logger.warning("noVNC assets not found at %s; interactive login viewer is unavailable", NOVNC_DIR)
