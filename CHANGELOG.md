@@ -4,6 +4,21 @@
 
 ---
 
+## [1.6.69] - 2026-12-13
+
+### Fixed
+
+- 🐳 **Docker 部署的账号导入与 browser-worker 会话校验收口**：部署 overlay 强制
+  `BROWSER_WORKER_ENABLED=true`，旧的 `.env` 里残留 `false` 也不会让导入跳过
+  Chromium 身份校验；导入失败会回滚账号并返回 503
+  `browser_session_verification_failed`，不会留下半截账号。
+- 🧠 **启动时不再为每个账号预开 Chromium**：只有导入时立即打开并校验；重启后首次
+  生成请求再懒加载并重新校验，避免多账号部署在启动阶段把内存打满。
+- 🔧 **容器数据目录属主修复更稳**：主容器不再递归 chown `browser_states`（它属于
+  worker 的 `pwuser`，且可能包含数万文件）；worker 只在顶层属主不对时才递归修复，
+  避免重启时 chown 过慢导致健康检查超时。worker 增加 1GB shared memory 与 init。
+- 🚀 **deploy.sh 失败诊断**：健康检查失败时同时输出 browser-worker 最近日志。
+
 ## [1.6.68] - 2026-12-12
 
 ### Fixed

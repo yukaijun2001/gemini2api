@@ -145,6 +145,7 @@ def test_cookie_header_alone_adds_an_account_with_the_full_set_installed_before_
     assert body["account"] == {
         "id": "account-0", "label": "imported@example.com", "email": "imported@example.com",
         "status": "active", "tier": "",
+        "browser_session": "disabled", "browser_session_email": "",
     }
     (first,) = pool.sent_on_first_app
     assert first["OSID"] == SECRETS["OSID"], "第一次 GET /app 就得带上 OSID，否则第一次初始化就被判过期"

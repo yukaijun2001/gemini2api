@@ -124,7 +124,9 @@ async function readGeminiCookies(context = null) {
     getCookie(COOKIE_PSID, resolved),
     getCookie(COOKIE_PSIDTS, resolved),
   ]);
-  return { psid, psidts, context: resolved };
+  const result = { psid, psidts };
+  Object.defineProperty(result, "context", { value: resolved, enumerable: false });
+  return result;
 }
 
 /** cookie 是否属于 gemini.google.com 主机本身（host-only，或极少见的 .gemini.google.com 域 cookie） */
@@ -194,24 +196,50 @@ function cookieValue(cookies, name) {
  */
 async function readGeminiSession(context = null) {
   const resolved = context?.storeId ? context : await resolveGeminiContext(context || {});
-  const [all, psidCookie, psidtsCookie] = await Promise.all([
-    readAllGeminiCookies(resolved),
-    chrome.cookies.get({ url: GEMINI_APP_URL, name: COOKIE_PSID, storeId: resolved.storeId }),
-    chrome.cookies.get({ url: GEMINI_APP_URL, name: COOKIE_PSIDTS, storeId: resolved.storeId }),
-  ]);
-  const psid = psidCookie?.value || null;
-  const psidts = psidtsCookie?.value || null;
+  let all = null;
+  try {
+    all = await readAllGeminiCookies(resolved);
+  } catch (error) {
+    // Legacy two-cookie relay fallback is allowed only inside the exact Store
+    // already resolved from the selected Gemini tab. Never omit storeId.
+    if (error?.message !== GEMINI_CONTEXT_ERRORS.NO_STORE) throw error;
+  }
+  let psid;
+  let psidts;
+  if (all) {
+    psid = cookieValue(all, COOKIE_PSID);
+    psidts = cookieValue(all, COOKIE_PSIDTS);
+  } else {
+    const [psidValue, psidtsValue] = await Promise.all([
+      getCookie(COOKIE_PSID, resolved), getCookie(COOKIE_PSIDTS, resolved),
+    ]);
+    psid = psidValue;
+    psidts = psidtsValue;
+  }
+  const makeResult = (result) => {
+    Object.defineProperties(result, {
+      authUser: { value: resolved.authUser, enumerable: false },
+      context: { value: resolved, enumerable: false },
+    });
+    return result;
+  };
+  if (!psid || !psidts) return makeResult({ psid: psid || null, psidts: psidts || null, cookies: null });
+  if (!all) return makeResult({ psid, psidts, cookies: null });
   // Keep only the exact core cookie chosen by the browser for this URL. Some
   // profiles can contain same-name cookies at multiple paths; server-side
   // validation must not accidentally select a different duplicate.
-  const cookies = (all || []).filter((cookie) =>
-    cookie.name !== COOKIE_PSID && cookie.name !== COOKIE_PSIDTS
-  );
-  if (psidCookie) cookies.push(toSubmitCookie(psidCookie));
-  if (psidtsCookie) cookies.push(toSubmitCookie(psidtsCookie));
+  // Keep the first PSID/PSIDTS occurrence (the one the browser sends for
+  // this URL) and drop later duplicates, preserving the original order.
+  const seenCore = new Set();
+  const cookies = all.filter((cookie) => {
+    if (cookie.name !== COOKIE_PSID && cookie.name !== COOKIE_PSIDTS) return true;
+    if (seenCore.has(cookie.name)) return false;
+    seenCore.add(cookie.name);
+    return true;
+  });
   // Fail closed: never mix a PSID from one API lookup/store with another
   // snapshot, nor silently fall back to the extension's default store.
-  return { psid, psidts, cookies, authUser: resolved.authUser, context: resolved };
+  return makeResult({ psid, psidts, cookies });
 }
 
 async function readGeminiPageIdentity(context) {

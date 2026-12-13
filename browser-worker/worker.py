@@ -48,6 +48,7 @@ class OpenRequest(BaseModel):
     cookies: dict[str, str] = Field(default_factory=dict)
     proxy: str = ""
     auth_user: int = Field(default=0, ge=0, le=100)
+    expected_email: str = ""
     locale: str = "en-US"
     timezone_id: str = "UTC"
     headless: bool = True
@@ -56,10 +57,8 @@ class OpenRequest(BaseModel):
 def _cookie(name: str, value: str) -> dict[str, Any]:
     """Build a Chromium cookie for the Gemini web app.
 
-    The worker deliberately accepts only the two session cookies here.  Other
-    cookies are minted by Google as the page loads and are persisted by the
-    profile.  This keeps the account import payload small and avoids copying
-    unrelated browser state into another account profile.
+    Cookie scopes from the API's Google-only jar are deliberately remapped to
+    the Gemini app's origin. Host-only OSID cookies remain scoped to Gemini.
     """
     # OSID is host-only in Gemini's browser profile.  Other session cookies
     # are valid for Google's subdomains.
@@ -110,6 +109,9 @@ class AccountBrowser:
     profile_dir: Path
     proxy: str = ""
     auth_user: int = 0
+    expected_email: str = ""
+    page_email: str = ""
+    identity_verified: bool = False
     fingerprint: dict[str, Any] = field(default_factory=dict)
     context: BrowserContext | None = field(default=None, repr=False)
     page: Page | None = field(default=None, repr=False)
@@ -120,6 +122,7 @@ class AccountBrowser:
     last_activity: float = 0.0
     loaded_psid: str = field(default="", repr=False)
     loaded_psidts: str = field(default="", repr=False)
+    loaded_cookie_fingerprint: str = field(default="", repr=False)
     _capture_event: asyncio.Event = field(default_factory=asyncio.Event, repr=False)
 
     def snapshot(self) -> dict[str, Any]:
@@ -128,6 +131,9 @@ class AccountBrowser:
             "profile_dir": str(self.profile_dir),
             "proxy": self.proxy,
             "auth_user": self.auth_user,
+            "expected_email": self.expected_email,
+            "page_email": self.page_email,
+            "identity_verified": self.identity_verified,
             "state": self.state,
             "page_url": self.page.url if self.page else "",
             "captures": len(self.captures),
@@ -205,7 +211,16 @@ class BrowserWorker:
             values.setdefault("__Secure-1PSID", options.psid.strip())
         if options.psidts:
             values.setdefault("__Secure-1PSIDTS", options.psidts.strip())
-        return [_cookie(name, str(value).strip()) for name, value in values.items() if str(value).strip()]
+        return [
+            _cookie(name, str(value).strip())
+            for name, value in values.items()
+            if str(value).strip()
+            and not name.startswith("__cfg-")
+            # Chromium rejects __Host- cookies carrying a Domain attribute and
+            # they are only valid for their own origin; the Gemini login does
+            # not need accounts.google.com's __Host-GAPS to render /app.
+            and not name.startswith("__Host-")
+        ]
 
     async def _on_request(self, account: AccountBrowser, request) -> None:
         if "/v1/processSession" not in request.url:
@@ -247,6 +262,9 @@ class BrowserWorker:
         # concurrent /open calls must never race to launch Chromium or reload
         # cookies halfway through another request.
         async with account.lock:
+            if options:
+                account.expected_email = options.expected_email.strip().casefold()
+                account.identity_verified = False
             if options and options.proxy.strip() != account.proxy:
                 # A proxy change requires a fresh context; profile data remains.
                 account.proxy = options.proxy.strip()
@@ -259,32 +277,89 @@ class BrowserWorker:
                 if options:
                     cookies = self._cookies(options)
                     if cookies:
+                        await account.context.clear_cookies()
                         await account.context.add_cookies(cookies)
                         account.loaded_psid = options.psid.strip()
                         account.loaded_psidts = options.psidts.strip()
+                        account.loaded_cookie_fingerprint = self._cookie_fingerprint(cookies)
                     if account.page is not None:
                         await account.page.goto(self._gemini_url(options.auth_user),
-                                                wait_until="domcontentloaded", timeout=90000)
+                                                wait_until="domcontentloaded", timeout=60000)
+                account.auth_user = options.auth_user if options else 0
             elif options and (options.psid.strip() != account.loaded_psid
-                              or options.psidts.strip() != account.loaded_psidts):
+                              or options.psidts.strip() != account.loaded_psidts
+                              or self._cookie_fingerprint(self._cookies(options)) != account.loaded_cookie_fingerprint):
                 # Cookie rotation is a normal part of account keepalive. Update
                 # the existing context instead of creating another browser and
                 # then reload the page so the new login state is observed.
                 cookies = self._cookies(options)
                 if cookies:
+                    await account.context.clear_cookies()
                     await account.context.add_cookies(cookies)
                 account.loaded_psid = options.psid.strip()
                 account.loaded_psidts = options.psidts.strip()
+                account.loaded_cookie_fingerprint = self._cookie_fingerprint(cookies)
                 if account.page is not None:
                     await account.page.goto(self._gemini_url(options.auth_user),
-                                            wait_until="domcontentloaded", timeout=90000)
+                                            wait_until="domcontentloaded", timeout=60000)
                 account.auth_user = options.auth_user
             elif options and options.auth_user != account.auth_user:
                 account.auth_user = options.auth_user
                 if account.page is not None:
                     await account.page.goto(self._gemini_url(options.auth_user),
-                                            wait_until="domcontentloaded", timeout=90000)
+                                            wait_until="domcontentloaded", timeout=60000)
+                account.page_email = ""
+                account.identity_verified = False
+            if options and account.page is not None:
+                await self._verify_page_identity(account, options.expected_email)
         return account
+
+    @staticmethod
+    def _cookie_fingerprint(cookies: list[dict[str, Any]]) -> str:
+        canonical = sorted(
+            (str(c.get("name", "")), str(c.get("value", "")), str(c.get("domain", "")),
+             str(c.get("path", "/")))
+            for c in cookies
+        )
+        return hashlib.sha256(json.dumps(canonical, separators=(",", ":")).encode()).hexdigest()
+
+    async def _verify_page_identity(self, account: AccountBrowser, expected_email: str) -> None:
+        page = account.page
+        if page is None:
+            raise RuntimeError("browser page is not available")
+        try:
+            await page.wait_for_load_state("domcontentloaded", timeout=30000)
+            await page.wait_for_function(
+                "() => !!(window.WIZ_global_data?.oPEP7c || window._initData?.oPEP7c)",
+                timeout=30000,
+            )
+        except PlaywrightError:
+            pass
+        try:
+            identity = await page.evaluate("""() => {
+          const direct = window.WIZ_global_data?.oPEP7c || window._initData?.oPEP7c || '';
+          if (typeof direct === 'string' && direct.includes('@')) return direct.trim();
+          const text = [...document.scripts].map(s => s.textContent || '').join('\\n');
+          const match = text.match(/(?:\\\\?\"oPEP7c\\\\?\"\\s*:\\s*\\\\?\")(.*?)\\\\?\"/);
+          return match?.[1]?.replaceAll('\\\\u0040', '@').trim() || '';
+            }""")
+        except PlaywrightError as exc:
+            account.identity_verified = False
+            account.page_email = ""
+            account.state = "identity_unavailable"
+            raise RuntimeError("Gemini browser page identity could not be read") from exc
+        if not identity or identity.casefold() != expected_email.strip().casefold():
+            account.page_email = str(identity or "")
+            account.identity_verified = False
+            account.state = "identity_mismatch"
+            await self._close_context(account)
+            account.page_email = str(identity or "")
+            account.identity_verified = False
+            account.state = "identity_mismatch"
+            return
+        account.page_email = identity
+        account.identity_verified = True
+        account.state = "ready"
 
     @staticmethod
     def _gemini_url(auth_user: int = 0) -> str:
@@ -322,11 +397,13 @@ class BrowserWorker:
 
     async def navigate(self, account: AccountBrowser) -> dict[str, Any]:
         async with account.lock:
+            if not account.identity_verified or not account.expected_email:
+                raise RuntimeError("Gemini browser account identity has not been verified")
             if account.page is None:
                 raise RuntimeError("browser page is not available")
             account.state = "navigating"
-            await account.page.goto(GEMINI_URL, wait_until="domcontentloaded", timeout=90000)
-            account.state = "ready"
+            await account.page.goto(self._gemini_url(account.auth_user), wait_until="domcontentloaded", timeout=60000)
+            await self._verify_page_identity(account, account.expected_email)
             account.last_activity = time.monotonic()
             return account.snapshot()
 
@@ -366,11 +443,18 @@ class BrowserWorker:
         answer from the same page.
         """
         async with account.lock:
+            if not account.identity_verified or not account.expected_email:
+                raise RuntimeError("Gemini browser account identity has not been verified")
             if account.page is None:
                 raise RuntimeError("browser page is not available")
             before = account.sequence
             account._capture_event.clear()
             page = account.page
+            await self._verify_page_identity(account, account.expected_email)
+            if not account.identity_verified or page is not account.page:
+                raise RuntimeError("Gemini browser account identity verification failed")
+            before = account.sequence
+            account._capture_event.clear()
             model_selected = await self._select_model(page, request.model)
             composer = page.locator("textarea").first
             if await composer.count() == 0:
@@ -509,7 +593,14 @@ async def list_accounts() -> list[dict[str, Any]]:
 async def open_account(account_id: str, request: OpenRequest) -> dict[str, Any]:
     try:
         account = await worker.get_or_open(account_id, request)
+        if request.expected_email and not account.identity_verified:
+            raise HTTPException(
+                status_code=409,
+                detail="browser page account identity did not match the requested email",
+            )
         return account.snapshot()
+    except HTTPException:
+        raise
     except (ValueError, PlaywrightError, RuntimeError) as exc:
         raise HTTPException(status_code=502, detail=str(exc)) from exc
 

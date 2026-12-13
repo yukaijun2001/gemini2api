@@ -76,7 +76,7 @@ def test_reads_cookie_store_and_authuser_from_selected_gemini_tab(tmp_path):
       assert.equal(session.authUser, 2);
       assert.equal(session.context.storeId, 'store-B');
       assert.deepEqual(calls.filter(x=>['getAll','get'].includes(x[0])).map(x=>x[1].storeId),
-        ['store-B','store-B','store-B']);
+        ['store-B']);
       const email = await readGeminiPageIdentity(session.context);
       assert.equal(email, 'ultra@example.test');
       assert.deepEqual(calls.find(x=>x[0]==='script'), ['script',20]);

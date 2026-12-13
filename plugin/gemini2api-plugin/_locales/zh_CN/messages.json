@@ -808,5 +808,8 @@
   },
   "errAccountIdentityMismatch": {
     "message": "网页端当前账号与服务端 Cookie 登录身份不一致，已取消导入"
+  },
+  "errBrowserSessionUnavailable": {
+    "message": "The persistent account browser could not be opened and verified; retry after checking browser-worker."
   }
 }

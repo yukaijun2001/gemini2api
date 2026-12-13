@@ -10,9 +10,9 @@ services:
         required: false
     environment:
       GEMINI2API_API_KEY_FILE: /app/data/.bootstrap-api-key
-      # 部署版默认使用账号级浏览器 worker；它会在每个账号的持久化
-      # Chromium context 中生成网页端 processSession 请求。
-      BROWSER_WORKER_ENABLED: ${BROWSER_WORKER_ENABLED:-true}
+      # 部署版始终启用账号级浏览器 worker：导入账号必须立即打开并校验
+      # 持久化 Chromium 会话，旧的 .env 里存着 false 也不能悄悄关掉它。
+      BROWSER_WORKER_ENABLED: "true"
       BROWSER_WORKER_URL: ${BROWSER_WORKER_URL:-http://browser-worker:8080}
       BROWSER_WORKER_KEY: ${BROWSER_WORKER_KEY:-}
     ports: !override
@@ -38,6 +38,10 @@ services:
       GEMINI_URL: https://gemini.google.com/app
     volumes:
       - ./data/browser_states:/app/data/browser_states
+    # Chromium 的共享内存；即使已带 --disable-dev-shm-usage，留足余量更稳。
+    shm_size: "1gb"
+    init: true
+    stop_grace_period: 30s
     expose:
       - "8080"
     healthcheck:

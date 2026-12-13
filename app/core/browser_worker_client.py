@@ -50,12 +50,17 @@ class BrowserWorkerClient:
 
     async def open_account(self, account_id: str, *, psid: str, psidts: str,
                            proxy: str = "", cookies: dict[str, str] | None = None,
-                           auth_user: int = 0) -> dict[str, Any]:
+                           auth_user: int = 0, expected_email: str = "") -> dict[str, Any]:
         path = f"/accounts/{quote(str(account_id), safe='')}/open"
+        # Opening is the cold path: launch Chromium, apply cookies through a
+        # possibly slow proxy and wait for Gemini to expose the signed-in email.
+        # Give it a floor well above the normal request budget so a first import
+        # on a fresh Docker host is not reported as a 503.
         return await self._post(path, {
             "psid": psid, "psidts": psidts, "proxy": proxy,
             "cookies": cookies or {}, "auth_user": auth_user,
-        })
+            "expected_email": expected_email,
+        }, timeout=max(self.timeout, 180.0))
 
     async def navigate(self, account_id: str) -> dict[str, Any]:
         path = f"/accounts/{quote(str(account_id), safe='')}/navigate"

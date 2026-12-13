@@ -18,6 +18,7 @@ from app.core import keepalive_modes
 from app.core.account_pool import (
     AccountEmailError,
     AccountIdentityMismatchError,
+    BrowserSessionVerificationError,
     DuplicateAccountError,
     InvalidLabelError,
     account_pool,
@@ -425,6 +426,16 @@ async def add_account(req: AddAccountRequest, request: Request):
         return JSONResponse(status_code=409, content={"error": content})
     except AccountEmailError as e:
         return _invalid_request(str(e))
+    except BrowserSessionVerificationError as e:
+        account = next((a for a in account_pool.accounts if a.id == e.account_id), None) if e.account_id else None
+        return JSONResponse(
+            status_code=503,
+            content={"error": {
+                "message": str(e), "type": "browser_session_verification_failed",
+                "account_id": e.account_id or None,
+                "browser_session": account.browser_session_state if account else "verification_failed",
+            }},
+        )
     except AccountIdentityMismatchError as e:
         return JSONResponse(
             status_code=409,
@@ -458,6 +469,8 @@ async def add_account(req: AddAccountRequest, request: Request):
             "email": email,
             "status": account.status.value,
             "tier": getattr(account.client, "account_tier", "") if account.client else "",
+            "browser_session": account.browser_session_state,
+            "browser_session_email": account.browser_session_email,
         },
         "full_cookie_set": full is not None,
     }
@@ -639,6 +652,25 @@ async def update_account_cookies(account_id: str, req: UpdateCookiesRequest, req
                         if req.auth_user is not None:
                             account.auth_user = req.auth_user
                         account.client._strict_auth_user = True
+                    elif req.auth_user is not None:
+                        account.auth_user = req.auth_user
+                    if getattr(account_pool, "_browser_worker", None) is not None:
+                        try:
+                            if req.expected_email:
+                                account.client._expected_email = req.expected_email
+                                account.client._strict_auth_user = True
+                            await account_pool._open_browser_worker_session(account, required=True)
+                        except BrowserSessionVerificationError as exc:
+                            account.auth_user = old_auth_user
+                            account.auth_user_confirmed = old_auth_user_confirmed
+                            account.client._auth_user = old_auth_user
+                            account.client._expected_email = old_expected_email
+                            account.client._strict_auth_user = old_strict_auth_user
+                            return JSONResponse(
+                                status_code=503,
+                                content={"error": {"message": str(exc),
+                                                   "type": "browser_session_verification_failed"}},
+                            )
                     # 回写 accounts.json：否则面板刚救活的账号在下次重启时又拿着添加账号
                     # 那一刻的旧 cookie 起来（启动时的"配置值"就是 accounts.json 里这一份）。
                     persisted = account_pool.persist_account_cookies(account_id, req.psid, req.psidts)

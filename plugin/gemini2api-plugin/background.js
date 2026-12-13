@@ -32,6 +32,7 @@ import {
 
 const ALARM_NAME = "gemini-cookie-poll";
 const LOG_KEY = "actionLog";
+const IMPORT_CONTEXT_KEY = "geminiImportContext";
 const COOLDOWN_KEY = "cooldownMap";
 const LAST_STATUS_KEY = "lastPollStatus";
 // 主动同步状态 { [accountId]: { hash, pushedAt, triedAt } }：hash/pushedAt = 上次推送成功，
@@ -42,6 +43,7 @@ const SYNC_STATE_KEY = "syncState";
 const SYNC_NOTICE_KEY = "syncLastNotice";
 const MAX_LOG = 200;
 let _pollRunning = false;
+let _pendingGeminiTab = null;
 
 let _logChain = Promise.resolve();
 async function log(msg, level = "info") {
@@ -132,12 +134,45 @@ function waitTabComplete(tabId, timeoutMs = 60000) {
   });
 }
 
+async function rememberGeminiTab(tabId) {
+  if (!Number.isInteger(tabId)) return null;
+  try {
+    const tab = await chrome.tabs.get(tabId);
+    if (!isGeminiTab(tab)) return null;
+    _pendingGeminiTab = { id: tab.id, windowId: tab.windowId };
+    if (chrome.storage.session?.set) {
+      await chrome.storage.session.set({ [IMPORT_CONTEXT_KEY]: _pendingGeminiTab });
+    }
+    return _pendingGeminiTab;
+  } catch {
+    return null;
+  }
+}
+
+async function getImportSourceTab(sender, explicit = null) {
+  if (explicit && Number.isInteger(explicit.id)) return explicit;
+  if (sender?.tab && isGeminiTab(sender.tab)) {
+    return { id: sender.tab.id, windowId: sender.tab.windowId };
+  }
+  try {
+    const saved = chrome.storage.session?.get
+      ? (await chrome.storage.session.get(IMPORT_CONTEXT_KEY))[IMPORT_CONTEXT_KEY]
+      : _pendingGeminiTab;
+    const id = saved?.id ?? _pendingGeminiTab?.id;
+    if (Number.isInteger(id)) {
+      const tab = await chrome.tabs.get(id);
+      if (isGeminiTab(tab)) return { id: tab.id, windowId: tab.windowId };
+    }
+  } catch { /* tab may have been closed; context resolver handles ambiguity */ }
+  return null;
+}
+
 async function refreshGeminiTab(context = null) {
   let resolved;
   try {
     resolved = context?.storeId ? context : await resolveGeminiContext(context || {});
-  } catch (e) {
-    return { ok: false, error: geminiContextError(e) };
+  } catch (error) {
+    return { ok: false, error: geminiContextError(error) };
   }
   await chrome.tabs.reload(resolved.tabId, { bypassCache: false });
   try {
@@ -148,10 +183,15 @@ async function refreshGeminiTab(context = null) {
   await new Promise((r) => setTimeout(r, 5000));
   try {
     resolved = await resolveGeminiContext({ tabId: resolved.tabId, windowId: resolved.windowId });
-  } catch (e) {
-    return { ok: false, error: geminiContextError(e) };
+  } catch (error) {
+    return { ok: false, error: geminiContextError(error) };
   }
   return { ok: true, tabId: resolved.tabId, context: resolved };
+}
+
+function isGeminiTab(tab) {
+  try { return new URL(tab?.url || "").hostname.toLowerCase() === "gemini.google.com"; }
+  catch { return false; }
 }
 
 function geminiContextError(error) {
@@ -174,8 +214,8 @@ function cookieSetText(cookies) {
 async function submitAccountCookies(cfg, accountId, localPsid, localPsidts, localCookies,
                                    authUser = null, expectedEmail = "") {
   const now = Date.now();
-  const sub = await submitCookies(cfg, accountId, localPsid, localPsidts, localCookies,
-    authUser, expectedEmail);
+  const sub = await submitCookies(cfg, accountId, localPsid, localPsidts,
+    localCookies, authUser, expectedEmail);
   // 救火、强制刷新都记进同步状态，兜底补推遇到相同指纹便不重复推送。
   await recordPush(accountId, now, sub.ok ? await cookieFingerprint(localPsid, localPsidts, localCookies) : null);
   if (!sub.ok) {
@@ -237,14 +277,14 @@ function syncSkipMessage(pick, psid) {
  * 且距该账号上次推送已满 60 秒 → 推。cookie 变化（防抖后）和每次定时轮询（兜底补推）都走这里；
  * 调用方须持有 exclusive 锁。失败只记日志、不抛，下一轮照常。
  */
-async function syncFromStatus(cfg, accounts, trigger) {
+async function syncFromStatus(cfg, accounts, trigger, sourceContext = null) {
   let session;
   let expectedEmail;
   try {
-    session = await readGeminiSession();
+    session = await readGeminiSession(sourceContext);
     expectedEmail = await readGeminiPageIdentity(session.context);
-  } catch (e) {
-    await logNotice(geminiContextError(e), "warn");
+  } catch (error) {
+    await logNotice(geminiContextError(error), "warn");
     return;
   }
   const { psid, psidts, cookies, authUser } = session;
@@ -333,16 +373,14 @@ async function rescueAccounts(cfg, rescue) {
   //   所以本地 PSID 与要救的账号都对不上（例如那是别的浏览器负责的账号）就不刷新；
   //   读不到本地 PSID 时照旧刷新一次再读（下面会记「刷新后仍读不到」）。
   // - 冷却期内的账号本来就不会提交，全都在冷却就不刷新（部分在冷却时，由 handleExpiredAccount 逐个记）。
-  let context;
-  let currentPsid;
+  let currentSession;
   try {
-    const current = await readGeminiCookies();
-    currentPsid = current.psid;
-    context = current.context;
-  } catch (e) {
-    await log(geminiContextError(e), "warn");
+    currentSession = await readGeminiCookies();
+  } catch (error) {
+    await log(geminiContextError(error), "warn");
     return;
   }
+  const { psid: currentPsid, context } = currentSession;
   let due = rescue;
   if (!cfg.accountId && currentPsid) {
     due = rescue.filter((a) => isSameAccount(currentPsid, a.psid));
@@ -364,21 +402,15 @@ async function rescueAccounts(cfg, rescue) {
   if (!r.ok) { await log(r.error, "error"); return; }
 
   let refreshedSession;
+  let expectedEmail;
   try {
     refreshedSession = await readGeminiSession(r.context);
-  } catch (e) {
-    await log(geminiContextError(e), "error");
-    return;
-  }
-  const { psid: localPsid, psidts: localPsidts, cookies: localCookies } = refreshedSession;
-  const localAuthUser = refreshedSession.authUser;
-  let expectedEmail = "";
-  try {
     expectedEmail = await readGeminiPageIdentity(r.context);
-  } catch (e) {
-    await log(geminiContextError(e), "error");
+  } catch (error) {
+    await log(geminiContextError(error), "error");
     return;
   }
+  const { psid: localPsid, psidts: localPsidts, cookies: localCookies, authUser } = refreshedSession;
   if (!localPsid) {
     await log(t("logNoPsidAfterRefresh"), "error");
     return;
@@ -404,8 +436,7 @@ async function rescueAccounts(cfg, rescue) {
   }
 
   for (const acc of targets) {
-    await handleExpiredAccount(cfg, acc, localPsid, localPsidts, localCookies,
-      localAuthUser, expectedEmail);
+    await handleExpiredAccount(cfg, acc, localPsid, localPsidts, localCookies, authUser, expectedEmail);
   }
 }
 
@@ -473,19 +504,15 @@ async function importFromPanel(proxy = "", sourceTab = null) {
   const st = await fetchStatus(cfg);
   if (!st.ok) return failForceRefresh(st.error);
   let context;
-  try {
-    context = await resolveGeminiContext({
-      tabId: sourceTab?.id,
-      windowId: sourceTab?.windowId,
-    });
-  } catch (e) {
-    return failForceRefresh(geminiContextError(e));
-  }
   let expectedEmail;
   try {
+    context = sourceTab?.storeId ? sourceTab : await resolveGeminiContext({
+      tabId: sourceTab?.id ?? _pendingGeminiTab?.id,
+      windowId: sourceTab?.windowId ?? _pendingGeminiTab?.windowId,
+    });
     expectedEmail = await readGeminiPageIdentity(context);
-  } catch (e) {
-    return failForceRefresh(geminiContextError(e));
+  } catch (error) {
+    return failForceRefresh(geminiContextError(error));
   }
   const { psid, psidts, cookies, authUser } = await readGeminiSession(context);
   if (!psid) return failForceRefresh(t("logNoLocalPsid"));
@@ -494,10 +521,8 @@ async function importFromPanel(proxy = "", sourceTab = null) {
   // 同一份谷歌登录已经导入过：更新 Cookie，而不是再 POST 一次（服务端会回 409）。
   const existing = st.accounts.find((a) => isSameAccount(psid, a.psid));
   if (existing) {
-    const submitted = await submitAccountCookies(cfg, existing.id, psid, psidts,
-      cookies, authUser, expectedEmail);
+    const submitted = await submitAccountCookies(cfg, existing.id, psid, psidts, cookies, authUser, expectedEmail);
     if (!submitted.ok) return submitted;
-    await chrome.storage.local.set({ accountId: existing.id });
     if (proxy) {
       const applied = await updateAccountProxy(cfg, existing.id, proxy);
       if (!applied.ok) return { ok: false, accountId: existing.id, error: applied.error };
@@ -561,7 +586,9 @@ async function forceRefresh(createIfEmpty) {
   const bound = cfg.accountId && st.accounts.find((a) => a.id === cfg.accountId);
   if (!empty && cfg.accountId && !bound) return failForceRefresh(t("logRelayNoAccount", cfg.accountId));
 
-  const tab = await refreshGeminiTab();
+  const source = await getImportSourceTab(null);
+  const sourceContext = await resolveGeminiContext({ tabId: source?.id, windowId: source?.windowId });
+  const tab = await refreshGeminiTab(sourceContext);
   if (!tab.ok) return failForceRefresh(tab.error);
 
   if (empty) {
@@ -571,13 +598,9 @@ async function forceRefresh(createIfEmpty) {
     if (latest.accounts.length) return failForceRefresh(t("errCreateRelayNotEmpty"));
   }
 
-  const { psid, psidts, cookies, authUser } = await readGeminiSession(tab.context);
-  let expectedEmail = "";
-  try {
-    expectedEmail = await readGeminiPageIdentity(tab.context);
-  } catch (e) {
-    return failForceRefresh(geminiContextError(e));
-  }
+  const refreshed = await readGeminiSession(tab.context);
+  const expectedEmail = await readGeminiPageIdentity(tab.context);
+  const { psid, psidts, cookies, authUser } = refreshed;
   if (!psid) return failForceRefresh(t("logNoLocalPsid"));
   if (!await sameRelayBinding(cfg)) return failForceRefresh(t("errForceConfigChanged"));
 
@@ -649,19 +672,17 @@ function openPopupTab() {
 }
 
 /** Prefer the side panel; older Chromium / fingerprint browsers may not expose it. */
-function openPluginUi(tabId) {
+async function openPluginUi(tabId) {
+  if (Number.isInteger(tabId)) await rememberGeminiTab(tabId);
   if (chrome.sidePanel?.open && tabId != null) {
     try {
-      const opened = chrome.sidePanel.open({ tabId });
-      if (opened && typeof opened.catch === "function") {
-        return opened.catch(() => openPopupTab());
-      }
-      return Promise.resolve();
+      await chrome.sidePanel.open({ tabId });
+      return;
     } catch {
-      return openPopupTab();
+      return await openPopupTab();
     }
   }
-  return openPopupTab();
+  return await openPopupTab();
 }
 
 chrome.action.onClicked.addListener((tab) => {
@@ -687,7 +708,8 @@ chrome.storage.onChanged.addListener((changes, area) => {
 
 chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   if (msg && msg.type === "open-side-panel") {
-    openPluginUi(sender.tab?.id).then(
+    const tabId = Number.isInteger(msg.tabId) ? msg.tabId : sender.tab?.id;
+    openPluginUi(tabId).then(
       () => sendResponse({ ok: true }),
       (e) => sendResponse({ ok: false, error: e?.message || String(e) }),
     );
@@ -717,10 +739,13 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   }
   if (msg && msg.type === "create-account") {
     const proxy = typeof msg.proxy === "string" ? msg.proxy.trim() : "";
-    const sourceTab = Number.isInteger(msg.tabId)
+    const explicit = Number.isInteger(msg.tabId)
       ? { id: msg.tabId, windowId: msg.windowId }
-      : (sender?.tab || null);
-    exclusive(() => importFromPanel(proxy, sourceTab)).then(
+      : null;
+    (explicit ? rememberGeminiTab(explicit.id) : getImportSourceTab(sender)).then((source) => {
+      if (source?.id) _pendingGeminiTab = source;
+      return exclusive(() => importFromPanel(proxy, source));
+    }).then(
       sendResponse,
       async () => sendResponse(await failForceRefresh(t("errForceUnexpected"))),
     );

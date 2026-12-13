@@ -172,6 +172,7 @@ async function createAccount(cfg, label, psid, psidts, cookies = null, proxy = "
       redirect: "error",
     });
     if (resp.status === 409) return { ok: false, error: t("errAccountIdentityMismatch") };
+    if (resp.status === 503) return { ok: false, error: t("errBrowserSessionUnavailable") };
     if (!resp.ok) return { ok: false, error: t("errCreateFail", String(resp.status)) };
     const data = await resp.json().catch(() => null);
     const account = data?.account;

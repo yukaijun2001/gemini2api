@@ -798,15 +798,18 @@
     "message": "Gemini ウェブ版のログインメールを検出できませんでした。合成アカウント ID は登録していません。Gemini にログインして再試行してください。"
   },
   "errMultipleGeminiTabs": {
-    "message": "Gemini タブが複数あります。取り込む対象の Gemini タブからプラグインを開いてください。"
+    "message": "Gemini タブが複数あります。対象の Gemini タブからプラグインを開いてください。"
   },
   "errGeminiCookieStore": {
-    "message": "対象タブの Cookie ストアを取得できませんでした。Cookie は読み取り・取り込みされていません。"
+    "message": "対象タブの Cookie Store を取得できません。Cookie は読み取られていません。"
   },
   "errGeminiIdentity": {
-    "message": "Gemini のログインメールを確認できません。Cookie は取り込まれていません。"
+    "message": "Gemini ページのメールを検証できません。Cookie は取り込まれていません。"
   },
   "errAccountIdentityMismatch": {
-    "message": "選択した Gemini タブのアカウントと Cookie のログイン状態が一致しないため、取り込みを中止しました。"
+    "message": "選択したページと Cookie のアカウントが一致しないため、取り込みを中止しました。"
+  },
+  "errBrowserSessionUnavailable": {
+    "message": "アカウント用ブラウザーを開いて検証できません。browser-worker を確認して再試行してください。"
   }
 }

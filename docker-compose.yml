@@ -23,7 +23,9 @@ services:
       interval: 30s
       timeout: 10s
       retries: 3
-      start_period: 30s
+      # Account initialization talks to Gemini at boot; give slow/blocked
+      # networks room before the first health verdict.
+      start_period: 120s
     restart: unless-stopped
 
   # Cookie 自动保活（可选）：用真实 Chromium 定时访问 Gemini，触发前端 JS 续期

@@ -16,7 +16,7 @@
       return;
     }
     if (data.type === "gemini2api:open-plugin") {
-      chrome.runtime.sendMessage({ type: "open-side-panel" }).catch(() => {});
+      chrome.runtime.sendMessage({ type: "open-side-panel", tabId: Number.isInteger(data.tabId) ? data.tabId : undefined, windowId: Number.isInteger(data.windowId) ? data.windowId : undefined }).catch(() => {});
       return;
     }
     if (data.type === "gemini2api:import-now") {

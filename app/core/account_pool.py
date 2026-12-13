@@ -171,6 +171,17 @@ class AccountIdentityMismatchError(ValueError):
         )
 
 
+class BrowserSessionVerificationError(RuntimeError):
+    """Account import failed because its persistent browser identity was not verified."""
+
+    def __init__(self, account_id: str = ""):
+        self.account_id = account_id
+        super().__init__(
+            "The persistent browser session could not be opened and verified. "
+            "The account was not imported; confirm browser-worker is running and retry."
+        )
+
+
 def client_says(client, method: str, *args) -> bool:
     """问 client 一个是 / 否；没有这个方法（旧替身）或出错都按「否」。"""
     fn = getattr(client, method, None)
@@ -330,6 +341,8 @@ class Account:
     # Google accounts may share the same browser cookie jar.
     auth_user: int = 0
     auth_user_confirmed: bool = False
+    browser_session_state: str = "disabled"
+    browser_session_email: str = ""
     # EXPIRED 恢复探测失败后的冷却截止时间戳（loop.time()）；只有绑定账号的请求会读它
     recover_cooldown_until: float = 0.0
     # EXPIRED 恢复探测的单飞标志（照 healing 的样子：锁外跑、只允许一个请求在跑）
@@ -503,7 +516,18 @@ class AccountPool:
             self._add_from_env()
 
         for account in self._accounts:
-            await self._init_account_client(account)
+            try:
+                await self._init_account_client(account)
+            except Exception as exc:
+                # A transient browser-worker failure must never make the whole
+                # gateway crash-loop at boot. Imported accounts were already
+                # verified when added; keep the HTTP client usable and let the
+                # generation path re-verify the browser identity lazily.
+                logger.warning(
+                    "Account %s failed to initialize at startup; keeping it out of selection: %s",
+                    account.id, exc,
+                )
+                account.status = AccountStatus.EXPIRED
 
         active = self.active_count
         logger.info(f"Account pool ready: {active}/{self.total_count} active")
@@ -603,6 +627,14 @@ class AccountPool:
         if client.is_healthy:
             account.status = AccountStatus.ACTIVE
             logger.info(f"Account {account.id} ({account.label}) initialized")
+            # Do not eagerly open one Chromium context per account at boot.  With
+            # several imports that is hundreds of MB each and can OOM the Docker
+            # host before the first request.  Import already verifies the session;
+            # generation lazily opens (and re-verifies) it on first use.
+            if getattr(self, "_browser_worker", None) is not None:
+                account.client._expected_email = account.label
+                account.client._strict_auth_user = bool(account.auth_user_confirmed)
+                account.browser_session_state = "unverified"
         else:
             account.status = AccountStatus.EXPIRED
             logger.warning(f"Account {account.id} ({account.label}) failed to initialize")
@@ -615,6 +647,51 @@ class AccountPool:
                 logger.warning(
                     f"Account {account.id}: could not persist the detected email label: {e}"
                 )
+
+    async def _open_browser_worker_session(self, account: Account, *, required: bool) -> None:
+        """Open the per-account persistent Chromium context and verify its page identity."""
+        worker = getattr(self, "_browser_worker", None)
+        if worker is None:
+            account.browser_session_state = "disabled"
+            return
+        client = account.client
+        if client is None:
+            account.browser_session_state = "not_initialized"
+            return
+        expected_email = str(getattr(client, "email", "") or account.label or "").strip()
+        if not expected_email or "@" not in expected_email:
+            account.browser_session_state = "identity_unavailable"
+            if required:
+                raise BrowserSessionVerificationError(account_id=account.id)
+            return
+        account.browser_session_state = "opening"
+        try:
+            jar = getattr(client, "_cookie_jar", None)
+            cookies = jar.get_all() if jar is not None else {}
+            result = await worker.open_account(
+                account.id,
+                psid=client._psid,
+                psidts=client._psidts,
+                proxy=account.proxy,
+                cookies=cookies,
+                auth_user=int(getattr(client, "_auth_user", account.auth_user) or 0),
+                expected_email=expected_email,
+            )
+            actual_email = str(result.get("page_email") or "").strip()
+            if not result.get("identity_verified") or actual_email.casefold() != expected_email.casefold():
+                raise BrowserWorkerError("browser-worker page identity did not match the account email")
+            account.browser_session_email = actual_email
+            account.browser_session_state = "verified"
+            logger.info("Account %s persistent browser session verified (%s)", account.id, actual_email)
+            return result
+        except Exception as exc:
+            account.browser_session_state = "verification_failed"
+            account.browser_session_email = ""
+            logger.warning("Account %s browser-worker session was not verified: %s", account.id, exc)
+            if required:
+                raise BrowserSessionVerificationError(account_id=account.id) from exc
+            return None
+        return result
 
     def _sync_email_label(self, account: Account) -> bool:
         """强制将账号标签同步为当前 Gemini 登录邮箱（只要邮箱已探测到）。"""
@@ -1255,8 +1332,37 @@ class AccountPool:
                 except Exception as e:
                     logger.warning(f"Account {account_id}: shutting down the duplicate client failed: {e}")
             raise DuplicateAccountError(dup.id)
+        verified_status = AccountStatus.ACTIVE if account.client.is_healthy else AccountStatus.EXPIRED
+        # Hide the not-yet-verified browser session from request selection
+        # while import is still opening its Chromium context.
+        account.status = AccountStatus.REFRESHING
         self._accounts.append(account)
-        self._save_to_file()
+        try:
+            self._save_to_file()
+            if getattr(self, "_browser_worker", None) is not None:
+                await self._open_browser_worker_session(account, required=True)
+            account.status = verified_status
+            self._save_to_file()
+        except Exception:
+            self._accounts = [existing for existing in self._accounts if existing is not account]
+            try:
+                self._save_to_file()
+            except Exception:
+                logger.exception("Account %s: failed to roll back after persistent browser initialization", account.id)
+            if account.client:
+                try:
+                    await account.client.shutdown()
+                except Exception:
+                    logger.debug("Account %s HTTP client shutdown failed after import rollback", account.id,
+                                 exc_info=True)
+            worker = getattr(self, "_browser_worker", None)
+            if worker is not None:
+                try:
+                    await worker.close_account(account.id)
+                except Exception:
+                    logger.debug("Account %s browser worker cleanup failed after import rollback", account.id,
+                                 exc_info=True)
+            raise
         return account
 
     def set_label(self, account_id: str, label) -> Account | None:
@@ -1761,6 +1867,9 @@ class AccountPool:
                 ),
                 "full_cookie_set": _client_has_full_cookie_set(a.client),
                 "proxy": mask_proxy(a.proxy),
+                "browser_session": a.browser_session_state,
+                "browser_session_email": a.browser_session_email,
+                "browser_worker_enabled": getattr(self, "_browser_worker", None) is not None,
                 "model_probe": _account_model_probe(a),
                 # browser = cookie 由浏览器保活插件推送、服务端不轮换；server = 服务端轮换（默认）
                 "keepalive_mode": _keepalive_mode(a),
@@ -1971,11 +2080,20 @@ class AccountPool:
                                 browser_cookies = jar.get_all()
                             except Exception:
                                 logger.debug("Could not read cookie jar for browser worker", exc_info=True)
-                        await self._browser_worker.open_account(
+                        open_result = await self._browser_worker.open_account(
                             account.id, psid=account.psid, psidts=account.psidts,
                             proxy=account.proxy, cookies=browser_cookies,
                             auth_user=int(getattr(account.client, "_auth_user", account.auth_user) or 0),
+                            expected_email=str(getattr(account.client, "email", "") or account.label),
                         )
+                        actual_email = str(open_result.get("page_email") or "").strip()
+                        expected_email = str(getattr(account.client, "email", "") or account.label).strip()
+                        if not open_result.get("identity_verified") or actual_email.casefold() != expected_email.casefold():
+                            account.browser_session_state = "verification_failed"
+                            account.browser_session_email = actual_email
+                            raise BrowserWorkerError("browser-worker page identity is not verified")
+                        account.browser_session_email = actual_email
+                        account.browser_session_state = "verified"
                         browser_result = await self._browser_worker.generate(
                             account.id, prompt, int(max(1.0, settings.browser_worker_timeout) * 1000),
                             model=model, conversation_id=conversation_id,

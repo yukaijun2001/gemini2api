@@ -13,7 +13,13 @@
 set -e
 
 if [ "$(id -u)" = "0" ]; then
-    chown -R appuser:appuser /app/data 2>/dev/null || true
+    mkdir -p /app/data
+    # Never recurse into browser_states: it belongs to the worker's pwuser and
+    # can contain tens of thousands of profile files. Repair only the entries
+    # the API itself reads/writes (cookies, logs, usage stats, settings...).
+    find /app/data -mindepth 1 -maxdepth 1 ! -name browser_states \
+        -exec chown -R appuser:appuser {} + 2>/dev/null || true
+    chown appuser:appuser /app/data 2>/dev/null || true
     exec gosu appuser "$@"
 fi
 
