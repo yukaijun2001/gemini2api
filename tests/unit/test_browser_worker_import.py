@@ -38,6 +38,7 @@ class _BrowserWorker:
             "page_url": "https://gemini.google.com/u/2/app",
         }
         self.error = error
+        self.generated = None
 
     async def open_account(self, account_id, **kwargs):
         self.calls.append((account_id, kwargs))
@@ -47,6 +48,15 @@ class _BrowserWorker:
 
     async def close_account(self, account_id):
         self.closed.append(account_id)
+
+    async def generate(self, account_id, prompt, timeout_ms, **kwargs):
+        self.generated = (account_id, prompt, kwargs)
+        return {
+            "text": "我当前的模型是 Gemini 4 Neon。",
+            "conversation_id": "cid-1",
+            "model_selected": True,
+            "thinking_level_selected": True,
+        }
 
 
 @pytest.fixture
@@ -161,6 +171,23 @@ def test_http_only_local_mode_marks_browser_session_disabled(monkeypatch, tmp_pa
     monkeypatch.setattr(AccountPool, "_init_account_client", init_account)
     account = asyncio.run(pool.add_account("PSID-LEGACY", "TS", cookies=[]))
     assert account.browser_session_state == "disabled"
+
+
+def test_non_stream_generate_uses_the_browser_worker_and_maps_thinking(api_import):
+    pool, worker = api_import
+    account = asyncio.run(pool.add_account(
+        "PSID", "PSIDTS", cookies=[], auth_user=2,
+        expected_email="browser@example.test",
+    ))
+
+    result = asyncio.run(pool.generate(
+        "你的模型id", "gemini-4-neon", extended_thinking=2,
+    ))
+
+    assert result["text"] == "我当前的模型是 Gemini 4 Neon。"
+    assert result["account_id"] == account.id
+    assert worker.generated[0] == account.id
+    assert worker.generated[2]["thinking_level"] == "medium"
 
 
 def test_admin_import_returns_success_only_after_worker_page_identity_is_verified(

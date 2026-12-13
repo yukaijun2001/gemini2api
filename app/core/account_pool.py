@@ -263,6 +263,20 @@ def _with_account_id(result, account: "Account"):
     return result
 
 
+def _thinking_level_name(value) -> str:
+    """Map the upstream integer level (1/2/4) or a legacy bool to its name."""
+    if value is True:
+        return "medium"
+    if value in (1, "1", "low"):
+        return "low"
+    if value in (2, "2", "medium"):
+        return "medium"
+    if value in (4, "4", "high"):
+        return "high"
+    text = str(value or "").strip().lower()
+    return text if text in ("low", "medium", "high") else ""
+
+
 def _pinned_unavailable(account_id: str, gem_id) -> PinnedAccountUnavailable:
     """钉住的账号拿不到时的报错（generate / generate_stream 共用）。
 
@@ -1970,6 +1984,63 @@ class AccountPool:
         """
         _record_managed_chat(account.id, sent, observed)
 
+    async def _browser_worker_generate(self, account: Account, prompt: str, model: str,
+                                       conversation_id: str, extended_thinking) -> dict | None:
+        """Generate through the account's persistent Gemini browser slot.
+
+        Returns a client-shaped result dict, or None when the browser worker is
+        not configured for this request (attachments/gems are handled by the
+        regular HTTP client path by the caller).
+        """
+        worker = getattr(self, "_browser_worker", None)
+        if worker is None:
+            return None
+        if account.auth_user_confirmed and not account.client.is_healthy:
+            # A selected-tab identity mismatch is fail-closed; never let the
+            # browser worker quietly sign into authuser=0 and generate with a
+            # different account.
+            raise BrowserWorkerError("selected Gemini account identity is not verified")
+        browser_cookies = {}
+        jar = getattr(account.client, "_cookie_jar", None)
+        if jar is not None:
+            try:
+                browser_cookies = jar.get_all()
+            except Exception:
+                logger.debug("Could not read cookie jar for browser worker", exc_info=True)
+        open_result = await worker.open_account(
+            account.id, psid=account.psid, psidts=account.psidts,
+            proxy=account.proxy, cookies=browser_cookies,
+            auth_user=int(getattr(account.client, "_auth_user", account.auth_user) or 0),
+            expected_email=str(getattr(account.client, "email", "") or account.label),
+        )
+        actual_email = str(open_result.get("page_email") or "").strip()
+        expected_email = str(getattr(account.client, "email", "") or account.label).strip()
+        if not open_result.get("identity_verified") or actual_email.casefold() != expected_email.casefold():
+            account.browser_session_state = "verification_failed"
+            account.browser_session_email = actual_email
+            raise BrowserWorkerError("browser-worker page identity is not verified")
+        account.browser_session_email = actual_email
+        account.browser_session_state = "verified"
+        level = _thinking_level_name(extended_thinking)
+        browser_result = await worker.generate(
+            account.id, prompt, int(max(1.0, settings.browser_worker_timeout) * 1000),
+            model=model, conversation_id=conversation_id, thinking_level=level,
+        )
+        text = str(browser_result.get("text") or "")
+        if not text:
+            raise BrowserWorkerError("browser page returned an empty model response")
+        return {
+            "text": text,
+            "conversation_id": browser_result.get("conversation_id") or conversation_id,
+            "images": [],
+            "thoughts": "",
+            "browser_worker": True,
+            "model_requested": model,
+            "model_selected": bool(browser_result.get("model_selected")),
+            "thinking_level": level,
+            "thinking_level_selected": bool(browser_result.get("thinking_level_selected")),
+        }
+
     async def generate(self, prompt: str, model: str, conversation_id: str = "",
                        attachments: list | None = None, gem_id: str | None = None,
                        account_id: str | None = None, extended_thinking: bool = False) -> dict:
@@ -1998,8 +2069,17 @@ class AccountPool:
             attempt_started = model_breaker.now()
             released = False
             try:
-                result = await account.client.generate(prompt, model, conversation_id, attachments, gem_id,
-                                                        extended_thinking)
+                result = None
+                if (getattr(self, "_browser_worker", None) is not None
+                        and not attachments and not gem_id):
+                    result = await self._browser_worker_generate(
+                        account, prompt, model, conversation_id, extended_thinking,
+                    )
+                if result is None:
+                    result = await account.client.generate(
+                        prompt, model, conversation_id, attachments, gem_id,
+                        extended_thinking,
+                    )
                 live_metrics.record_request(model, (time.time() - t0) * 1000)
                 if isinstance(result, dict):
                     self._note_managed_chat(account, conversation_id, result.get("conversation_id"))
@@ -2093,40 +2173,12 @@ class AccountPool:
                     # returns the rendered model text plus the real captured
                     # processSession request (including BG3 attestation).
                     try:
-                        if account.auth_user_confirmed and not account.client.is_healthy:
-                            # A selected-tab identity mismatch is fail-closed;
-                            # never let the browser worker quietly sign into
-                            # authuser=0 and generate with a different account.
-                            raise BrowserWorkerError("selected Gemini account identity is not verified")
-                        browser_cookies = {}
-                        jar = getattr(account.client, "_cookie_jar", None)
-                        if jar is not None:
-                            try:
-                                browser_cookies = jar.get_all()
-                            except Exception:
-                                logger.debug("Could not read cookie jar for browser worker", exc_info=True)
-                        open_result = await self._browser_worker.open_account(
-                            account.id, psid=account.psid, psidts=account.psidts,
-                            proxy=account.proxy, cookies=browser_cookies,
-                            auth_user=int(getattr(account.client, "_auth_user", account.auth_user) or 0),
-                            expected_email=str(getattr(account.client, "email", "") or account.label),
+                        browser_result = await self._browser_worker_generate(
+                            account, prompt, model, conversation_id, extended_thinking,
                         )
-                        actual_email = str(open_result.get("page_email") or "").strip()
-                        expected_email = str(getattr(account.client, "email", "") or account.label).strip()
-                        if not open_result.get("identity_verified") or actual_email.casefold() != expected_email.casefold():
-                            account.browser_session_state = "verification_failed"
-                            account.browser_session_email = actual_email
-                            raise BrowserWorkerError("browser-worker page identity is not verified")
-                        account.browser_session_email = actual_email
-                        account.browser_session_state = "verified"
-                        browser_result = await self._browser_worker.generate(
-                            account.id, prompt, int(max(1.0, settings.browser_worker_timeout) * 1000),
-                            model=model, conversation_id=conversation_id,
-                            thinking_level=(str(extended_thinking) if extended_thinking else ""),
-                        )
-                        text = str(browser_result.get("text") or "")
-                        if not text:
-                            raise BrowserWorkerError("browser page returned an empty model response")
+                        if browser_result is None:
+                            raise BrowserWorkerError("browser-worker is not configured")
+                        text = browser_result["text"]
                         live_metrics.record_request(model, (time.time() - t0) * 1000)
                         if not breaker_recorded:
                             self._breaker_success(model, attempt_started)
@@ -2134,8 +2186,11 @@ class AccountPool:
                         yield {"type": "delta", "text": text}
                         final = {
                             "type": "final", "text": text,
-                            "conversation_id": conversation_id, "images": [],
+                            "conversation_id": browser_result.get("conversation_id") or conversation_id,
+                            "images": [],
                             "account_id": account.id,
+                            "thinking_level": browser_result.get("thinking_level", ""),
+                            "thinking_level_selected": browser_result.get("thinking_level_selected", False),
                         }
                         email = str(getattr(account.client, "email", "") or "").strip()
                         if email:

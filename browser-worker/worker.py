@@ -878,6 +878,55 @@ class BrowserWorker:
                 continue
         return False
 
+    @staticmethod
+    async def _select_thinking_level(page: Page, level: str) -> bool:
+        """Best-effort selection of Gemini's Thinking level menu."""
+        wanted = (level or "").strip().casefold()
+        if wanted not in ("low", "medium", "high"):
+            return False
+        labels = {
+            "low": ("Low", "低"),
+            "medium": ("Medium", "中"),
+            "high": ("High", "高"),
+        }[wanted]
+        opener = page.locator(
+            "button[aria-label^='Open mode picker'], button[aria-label*='mode picker'], "
+            "button[aria-label*='模型选择']"
+        ).first
+        if await opener.count() == 0:
+            return False
+        try:
+            await opener.click(timeout=2500)
+            thinking_item = page.get_by_role(
+                "menuitem", name=re.compile(r"Thinking level|思考", re.I)
+            ).last
+            if await thinking_item.count() == 0:
+                thinking_item = page.get_by_text(
+                    re.compile(r"Thinking level|思考"), exact=False
+                ).last
+            if await thinking_item.count() == 0:
+                await page.keyboard.press("Escape")
+                return False
+            await thinking_item.click(timeout=2500)
+            option = page.get_by_role(
+                "menuitemradio", name=re.compile(rf"^\s*{re.escape(labels[0])}\b", re.I)
+            ).last
+            if await option.count() == 0 and len(labels) > 1:
+                option = page.get_by_role(
+                    "menuitemradio", name=re.compile(rf"^\s*{re.escape(labels[1])}\b", re.I)
+                ).last
+            if await option.count() == 0:
+                await page.keyboard.press("Escape")
+                return False
+            await option.click(timeout=2500)
+            return True
+        except PlaywrightError:
+            try:
+                await page.keyboard.press("Escape")
+            except PlaywrightError:
+                pass
+            return False
+
     async def generate(self, account: AccountBrowser, request: GenerateRequest) -> dict[str, Any]:
         """Submit through the real Gemini page and return the captured request.
 
@@ -901,6 +950,7 @@ class BrowserWorker:
             before = account.sequence
             account._capture_event.clear()
             model_selected = await self._select_model(page, request.model)
+            thinking_selected = await self._select_thinking_level(page, request.thinking_level)
             composer = page.locator("textarea").first
             if await composer.count() == 0:
                 composer = page.locator("[contenteditable='true']").first
@@ -939,6 +989,7 @@ class BrowserWorker:
             # model message after the network request has been observed; the
             # selector list spans current and older Gemini DOMs.
             text = ""
+            stable_since: float | None = None
             selectors = (
                 "[data-message-author-role='model']",
                 "message-content",
@@ -948,22 +999,31 @@ class BrowserWorker:
             )
             deadline = time.monotonic() + request.timeout_ms / 1000
             while time.monotonic() < deadline:
+                candidate = ""
                 for selector in selectors:
                     locator = page.locator(selector)
                     count = await locator.count()
                     if count:
-                        candidate = (await locator.nth(count - 1).inner_text()).strip()
-                        if candidate:
-                            text = candidate
+                        value = (await locator.nth(count - 1).inner_text()).strip()
+                        if value:
+                            candidate = value
                             break
-                if text:
-                    break
-                await asyncio.sleep(0.15)
+                if candidate:
+                    if candidate == text:
+                        if stable_since is None:
+                            stable_since = time.monotonic()
+                        elif time.monotonic() - stable_since >= 1.5:
+                            break
+                    else:
+                        text = candidate
+                        stable_since = None
+                await asyncio.sleep(0.2)
             account.last_activity = time.monotonic()
             result = captures[-1].public()
             result["text"] = text
             result["model_requested"] = request.model
             result["model_selected"] = model_selected
+            result["thinking_level_selected"] = thinking_selected
             result["conversation_id"] = request.conversation_id
             result["thinking_level"] = request.thinking_level
             return result
