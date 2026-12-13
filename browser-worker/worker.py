@@ -1380,15 +1380,15 @@ class BrowserWorker:
         if wanted not in ("low", "medium", "high"):
             return False
         label = {"low": "Low", "medium": "Medium", "high": "High"}[wanted]
-        try:
+        for attempt in range(2):
             if await self._open_mode_picker(page) is None:
-                return False
+                continue
             if not await self._click_menu_item(page, "Thinking level", "menuitem"):
                 try:
                     await page.keyboard.press("Escape")
                 except PlaywrightError:
                     pass
-                return False
+                continue
             # The thinking submenu animates in beside the model menu.
             await asyncio.sleep(0.35)
             selected = await self._click_menu_item(page, label, "menuitemradio")
@@ -1398,13 +1398,34 @@ class BrowserWorker:
                 pass
             if not selected:
                 logger.warning("thinking level option not found (wanted %s)", label)
-            return selected
+                continue
+            checked = await self._checked_thinking(page)
+            logger.info("thinking select: wanted=%s checked=%r", label, checked)
+            if checked.casefold().startswith(label.casefold()):
+                return True
+        return False
+
+    async def _checked_thinking(self, page: Page) -> str:
+        if await self._open_mode_picker(page) is None:
+            return ""
+        try:
+            if not await self._click_menu_item(page, "Thinking level", "menuitem"):
+                return ""
+            await asyncio.sleep(0.35)
+            return await page.evaluate("""() => {
+              const items = [...document.querySelectorAll("[role='menuitemradio']")];
+              const checked = items.find((n) =>
+                n.getAttribute('aria-checked') === 'true' &&
+                /^(Low|Medium|High)\\b/i.test((n.innerText || '').trim()));
+              return checked ? ((checked.innerText || '').trim()) : '';
+            }""")
         except PlaywrightError:
+            return ""
+        finally:
             try:
                 await page.keyboard.press("Escape")
             except PlaywrightError:
                 pass
-            return False
 
     @staticmethod
     async def _model_snapshot(page: Page, selectors, *, strict: bool = False) -> tuple[int, str]:
@@ -1493,6 +1514,10 @@ class BrowserWorker:
                 raise RuntimeError(
                     f"Gemini model selection failed (wanted {request.model}, "
                     f"active {model_active or 'unknown'})"
+                )
+            if request.thinking_level and not thinking_selected:
+                raise RuntimeError(
+                    f"Gemini thinking-level selection failed (wanted {request.thinking_level})"
                 )
             try:
                 await page.keyboard.press("Escape")
