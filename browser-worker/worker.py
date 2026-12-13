@@ -858,6 +858,27 @@ class BrowserWorker:
             account.state = "identity_mismatch"
             await self._close_context(account)
             return
+        # The identity blob can be present on a page that is effectively
+        # signed out (stale cookies after an egress-IP change). Gemini then
+        # leaves the mode picker on Auto and ignores model clicks, which looks
+        # like a selection bug and costs a full retry cycle.
+        try:
+            body = await page.inner_text("body", timeout=3000)
+        except PlaywrightError:
+            body = ""
+        if "Sign in to save activity" in body or "Sign in to continue" in body:
+            await asyncio.sleep(1.0)
+            try:
+                body = await page.inner_text("body", timeout=2000)
+            except PlaywrightError:
+                body = ""
+            if "Sign in to save activity" in body or "Sign in to continue" in body:
+                logger.warning("identity signed out account=%s url=%s",
+                               account.account_id, page.url.split("?")[0])
+                account.page_email = ""
+                account.identity_verified = False
+                account.state = "signed_out"
+                return
         account.page_email = identity
         account.identity_verified = True
         account.state = "ready"
@@ -1113,6 +1134,15 @@ class BrowserWorker:
             await page.reload(wait_until="domcontentloaded", timeout=60000)
         except PlaywrightError:
             return False
+        await asyncio.sleep(0.8)
+        try:
+            body = await page.inner_text("body", timeout=3000)
+        except PlaywrightError:
+            body = ""
+        if any(marker in body for marker in markers):
+            raise RuntimeError(
+                "Gemini page is not ready: connection banner did not clear"
+            )
         logger.info("reloaded Gemini after a connection banner")
         await asyncio.sleep(0.5)
         return True
