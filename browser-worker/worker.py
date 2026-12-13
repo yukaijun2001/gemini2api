@@ -357,7 +357,9 @@ class BrowserWorker:
                 if options:
                     cookies = self._cookies(options)
                     if cookies:
-                        await account.context.clear_cookies()
+                        # Never clear the persistent profile first: doing so
+                        # throws away a healthy signed-in session and leaves
+                        # only the (possibly stale) imported subset.
                         await account.context.add_cookies(cookies)
                         account.loaded_psid = options.psid.strip()
                         account.loaded_psidts = options.psidts.strip()
@@ -374,7 +376,6 @@ class BrowserWorker:
                 # then reload the page so the new login state is observed.
                 cookies = self._cookies(options)
                 if cookies:
-                    await account.context.clear_cookies()
                     await account.context.add_cookies(cookies)
                 account.loaded_psid = options.psid.strip()
                 account.loaded_psidts = options.psidts.strip()
@@ -390,6 +391,16 @@ class BrowserWorker:
                                             wait_until="domcontentloaded", timeout=60000)
                 account.page_email = ""
                 account.identity_verified = False
+            if options and account.context is not None:
+                # Idempotent: re-apply the imported cookie set on every open so
+                # a session that Google signed out is restored, without wiping
+                # cookies the profile refreshed itself.
+                cookies = self._cookies(options)
+                if cookies:
+                    try:
+                        await account.context.add_cookies(cookies)
+                    except PlaywrightError:
+                        pass
             if options and account.page is not None:
                 # A redirect or a transient app-load error can hide the
                 # identity blob. Retry a hard reload a couple of times instead
