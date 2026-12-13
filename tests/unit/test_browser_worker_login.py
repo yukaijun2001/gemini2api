@@ -1,8 +1,10 @@
 """Browser-worker interactive login slot (headful Chromium + noVNC plumbing)."""
 import asyncio
+import base64
 import importlib.util
 import sys
 from pathlib import Path
+from urllib.parse import quote
 
 import pytest
 
@@ -189,3 +191,20 @@ def test_conversation_cache_is_bounded_and_reuses_the_exact_url(worker_module):
     newest = f"{limit + 4:016x}"
     assert account.conversation_urls[newest].endswith(f"/app/{newest}?hl=en")
     assert account.conversation_urls[f"c_browser_{newest}"].endswith(f"/app/{newest}?hl=en")
+
+
+def test_capture_must_contain_the_actual_prompt(worker_module):
+    module, _ = worker_module
+    captured = module.CapturedRequest(
+        sequence=1, created_at=0.0, url="", method="POST", headers={}, body="",
+    )
+    prompt = "记住数字 8642"
+    payload = base64.b64encode(b"\x08\x01\x12\x08" + prompt.encode("utf-8")).decode()
+    captured.body = f"count=1&ofs=0&req0___data__={quote(payload, safe='')}"
+    assert module.BrowserWorker._capture_matches_prompt(captured, prompt) is True
+    # A history/poll request without this prompt must not be mistaken for a send.
+    history = base64.b64encode(b"\x08\x01history-only").decode()
+    captured.body = f"count=0&ofs=0&req0___data__={quote(history, safe='')}"
+    assert module.BrowserWorker._capture_matches_prompt(captured, prompt) is False
+    captured.body = "count=0"
+    assert module.BrowserWorker._capture_matches_prompt(captured, prompt) is False

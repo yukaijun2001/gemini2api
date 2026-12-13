@@ -9,6 +9,8 @@ memory only and can be consumed by the gateway bridge.
 from __future__ import annotations
 
 import asyncio
+import base64
+import binascii
 import hashlib
 import json
 import logging
@@ -23,7 +25,7 @@ from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
-from urllib.parse import unquote, urlsplit
+from urllib.parse import parse_qs, unquote, urlsplit
 
 from fastapi import Depends, FastAPI, Header, HTTPException, Query, WebSocket, WebSocketDisconnect
 from fastapi.staticfiles import StaticFiles
@@ -938,6 +940,32 @@ class BrowserWorker:
         except PlaywrightError as exc:
             raise RuntimeError("Gemini composer did not become visible") from exc
 
+    @staticmethod
+    def _capture_matches_prompt(item: CapturedRequest, prompt: str) -> bool:
+        """True when a processSession request actually carries this prompt.
+
+        Opening an existing conversation can emit a ``processSession`` history
+        request with ``req0___data__`` too. Treating that as the send makes the
+        worker wait for an answer that was never requested, so decode the
+        protobuf payload and require the prompt bytes to be present.
+        """
+        body = item.body or ""
+        if "req0___data__=" not in body:
+            return False
+        try:
+            values = parse_qs(body, keep_blank_values=True)
+        except ValueError:
+            return False
+        encoded = (values.get("req0___data__") or [""])[0]
+        if not encoded:
+            return False
+        try:
+            raw = base64.b64decode(encoded + "=" * (-len(encoded) % 4))
+        except (binascii.Error, ValueError):
+            return False
+        needle = str(prompt or "").strip().encode("utf-8")
+        return bool(needle) and needle in raw
+
     async def _open_new_chat(self, account: AccountBrowser) -> None:
         """Open an empty Gemini chat, verified to carry no previous messages.
 
@@ -1309,14 +1337,27 @@ class BrowserWorker:
             # is the one with req0/req1 form fields; do not return the first
             # empty poll merely because it happened after the click.
             captures: list[CapturedRequest] = []
+            ignored_captures = 0
+            ignored_logged = False
             while time.monotonic() < deadline:
                 captures = [
                     item for item in account.captures
                     if item.sequence > before
-                    and ("req0___data__=" in item.body or "req1___data__=" in item.body)
+                    and self._capture_matches_prompt(item, request.prompt)
                 ]
                 if captures:
                     break
+                if not ignored_logged:
+                    ignored_captures = sum(
+                        1 for item in account.captures
+                        if item.sequence > before and "req0___data__=" in item.body
+                    )
+                    if ignored_captures and time.monotonic() - capture_started >= 5:
+                        ignored_logged = True
+                        logger.info(
+                            "ignoring %s processSession request(s) without the prompt account=%s",
+                            ignored_captures, account.account_id,
+                        )
                 if not nudged and time.monotonic() - capture_started >= 4:
                     nudged = True
                     try:
@@ -1341,7 +1382,10 @@ class BrowserWorker:
             # selector list spans current and older Gemini DOMs.
             text = ""
             stable_since: float | None = None
-            deadline = time.monotonic() + request.timeout_ms / 1000
+            # Keep the render wait well below the gateway's worker timeout
+            # (120s): open + conversation restore already consumed part of the
+            # budget, and the gateway can still retry with the full history.
+            deadline = time.monotonic() + min(request.timeout_ms / 1000, 60.0)
             answer_started = time.monotonic()
             missing_logged = False
             empty_logged = False
@@ -1391,6 +1435,7 @@ class BrowserWorker:
                     account.account_id, before_count, current_count,
                     len(before_text or ""), len(candidate or ""), page.url.split("?")[0],
                 )
+                raise RuntimeError("Gemini returned no rendered answer")
             account.last_activity = time.monotonic()
             requested_cid = self._conversation_cid(str(request.conversation_id or ""))
             page_cid = self._conversation_cid(page.url)
