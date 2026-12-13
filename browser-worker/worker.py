@@ -1014,6 +1014,33 @@ class BrowserWorker:
             return True
         return False
 
+    @staticmethod
+    async def _recover_connection(page: Page) -> bool:
+        """Dismiss Gemini's "Couldn't connect" banner by reloading the app.
+
+        A degraded page still accepts the prompt and emits processSession, but
+        the response stream never renders, which looks like an empty answer.
+        """
+        try:
+            body = await page.inner_text("body", timeout=3000)
+        except PlaywrightError:
+            return False
+        if not any(marker in body for marker in ("Couldn't connect", "无法连接", "重新加载")):
+            return False
+        button = page.locator(
+            "button:has-text('Reload'), button:has-text('重新加载'), "
+            "button[aria-label*='Reload']"
+        ).first
+        try:
+            if not await button.count():
+                return False
+            await button.click(timeout=3000)
+        except PlaywrightError:
+            return False
+        logger.info("reloaded Gemini after a connection banner")
+        await asyncio.sleep(1.0)
+        return True
+
     async def _open_new_chat(self, account: AccountBrowser) -> None:
         """Open an empty Gemini chat, verified to carry no previous messages.
 
@@ -1118,6 +1145,7 @@ class BrowserWorker:
         page = account.page
         if page is None:
             raise RuntimeError("browser page is not available")
+        await self._recover_connection(page)
         await self._ensure_persistent_chat(page)
         key = str(key or "").strip()
         cid = self._conversation_cid(key)
