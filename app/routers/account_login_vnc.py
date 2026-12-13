@@ -41,7 +41,7 @@ async def proxy_vnc_asset(session_id: str, path: str, request: Request):
     if request.url.query:
         target += "?" + request.url.query
     try:
-        async with httpx.AsyncClient(timeout=30.0) as client:
+        async with httpx.AsyncClient(timeout=30.0, trust_env=False) as client:
             upstream = await client.get(target, headers=_worker_headers())
     except httpx.HTTPError as exc:
         return JSONResponse(status_code=502, content={"error": f"noVNC proxy failed: {exc}"})
@@ -67,7 +67,9 @@ async def proxy_vnc_websocket(websocket: WebSocket, session_id: str) -> None:
     if protocols:
         kwargs["subprotocols"] = protocols
     try:
-        async with websockets.connect(target, **kwargs) as upstream:
+        # The worker lives on the compose network; never send this internal
+        # WebSocket through an HTTP(S)_PROXY inherited from the host.
+        async with websockets.connect(target, proxy=None, **kwargs) as upstream:
             await websocket.accept(subprotocol=upstream.subprotocol)
 
             async def client_to_worker() -> None:
@@ -87,6 +89,8 @@ async def proxy_vnc_websocket(websocket: WebSocket, session_id: str) -> None:
                         await websocket.send_bytes(message)
                     else:
                         await websocket.send_text(message)
+                logger.debug("noVNC upstream closed for %s code=%s",
+                             session_id, upstream.close_code)
 
             tasks = [asyncio.create_task(client_to_worker()),
                      asyncio.create_task(worker_to_client())]
@@ -100,8 +104,9 @@ async def proxy_vnc_websocket(websocket: WebSocket, session_id: str) -> None:
                     pass
     except (WebSocketDisconnect, RuntimeError):
         pass
-    except Exception:
-        logger.warning("noVNC websocket proxy failed for %s", session_id, exc_info=True)
+    except Exception as exc:
+        logger.warning("noVNC websocket proxy failed for %s (%s: %s)",
+                       session_id, type(exc).__name__, exc, exc_info=True)
     finally:
         try:
             await websocket.close()

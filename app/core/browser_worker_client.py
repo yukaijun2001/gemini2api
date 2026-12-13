@@ -40,7 +40,7 @@ class BrowserWorkerClient:
 
     async def _post(self, path: str, payload: dict[str, Any], timeout: float | None = None) -> dict[str, Any]:
         try:
-            async with httpx.AsyncClient(timeout=timeout or self.timeout) as client:
+            async with httpx.AsyncClient(timeout=timeout or self.timeout, trust_env=False) as client:
                 response = await client.post(self.base_url + path, json=payload, headers=self._headers())
         except httpx.HTTPError as exc:
             raise BrowserWorkerError(f"browser-worker transport error: {exc}") from exc
@@ -50,7 +50,7 @@ class BrowserWorkerClient:
 
     async def _get(self, path: str, timeout: float | None = None) -> dict[str, Any]:
         try:
-            async with httpx.AsyncClient(timeout=timeout or self.timeout) as client:
+            async with httpx.AsyncClient(timeout=timeout or self.timeout, trust_env=False) as client:
                 response = await client.get(self.base_url + path, headers=self._headers())
         except httpx.HTTPError as exc:
             raise BrowserWorkerError(f"browser-worker transport error: {exc}") from exc
@@ -60,7 +60,7 @@ class BrowserWorkerClient:
 
     async def _delete(self, path: str, timeout: float | None = None) -> dict[str, Any]:
         try:
-            async with httpx.AsyncClient(timeout=timeout or self.timeout) as client:
+            async with httpx.AsyncClient(timeout=timeout or self.timeout, trust_env=False) as client:
                 response = await client.delete(self.base_url + path, headers=self._headers())
         except httpx.HTTPError as exc:
             raise BrowserWorkerError(f"browser-worker transport error: {exc}") from exc

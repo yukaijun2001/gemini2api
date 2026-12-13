@@ -1154,7 +1154,9 @@ async def login_vnc_websocket(session_id: str, websocket: WebSocket) -> None:
     await websocket.accept(subprotocol=subprotocol)
     try:
         reader, writer = await asyncio.open_connection("127.0.0.1", session.rfb_port)
-    except Exception:
+    except Exception as exc:
+        logger.warning("login VNC upstream connection failed for %s port=%s: %s",
+                       session_id, session.rfb_port, exc)
         await websocket.close(code=1011)
         return
 
