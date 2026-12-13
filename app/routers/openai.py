@@ -460,6 +460,12 @@ def _resume_target(conv, gem_account_id: str | None, messages_raw=None) -> tuple
     meta = parse_conversation_metadata(getattr(conv, "gemini_conv_id", ""))
     if meta is None:
         return "", gem_account_id
+    # browser-worker 的 c_browser_* 是页面槽位，不是可稳定续接的上游 cid：
+    # Gemini 有时把会话放在临时/未落盘的聊天里，续接会 404、fork 或丢上下文。
+    # 严格隔离的做法是每轮都开一个校验过的新会话，并把客户端给的完整历史
+    # 重新发一遍；上下文由 prompt 保证，不依赖网页端保存的会话。
+    if meta[0].startswith("c_browser_"):
+        return "", gem_account_id
     # processSession 走网页端 Temporary Chat：真正的上游 cid 续接不可用，
     # 上下文由本服务按完整历史重发。但 browser-worker 的 c_browser_* 是本服务
     # 自己的页面槽位 id，不是上游 Temporary Chat cid；它由 worker 按 URL 恢复，
@@ -788,7 +794,7 @@ async def chat_completions(req: ChatRequest, request: Request):
                     finish_reason="tool_calls",
                 )],
                 usage=_usage_and_record(resolved_model, prompt, text, result),
-                conversation_id=(req.conversation_id or completion_id) if conv else None,
+                conversation_id=req.conversation_id or (completion_id if conv else None),
             )
         text = parsed.get("content", text)
 
@@ -802,7 +808,7 @@ async def chat_completions(req: ChatRequest, request: Request):
             finish_reason="stop",
         )],
         usage=_usage_and_record(resolved_model, prompt, text, result),
-        conversation_id=(req.conversation_id or completion_id) if conv else None,
+        conversation_id=req.conversation_id or (completion_id if conv else None),
     )
 
 

@@ -2007,39 +2007,61 @@ class AccountPool:
                 browser_cookies = jar.get_all()
             except Exception:
                 logger.debug("Could not read cookie jar for browser worker", exc_info=True)
-        open_result = await worker.open_account(
-            account.id, psid=account.psid, psidts=account.psidts,
-            proxy=account.proxy, cookies=browser_cookies,
-            auth_user=int(getattr(account.client, "_auth_user", account.auth_user) or 0),
-            expected_email=str(getattr(account.client, "email", "") or account.label),
-        )
-        actual_email = str(open_result.get("page_email") or "").strip()
         expected_email = str(getattr(account.client, "email", "") or account.label).strip()
-        if not open_result.get("identity_verified") or actual_email.casefold() != expected_email.casefold():
-            account.browser_session_state = "verification_failed"
-            account.browser_session_email = actual_email
-            raise BrowserWorkerError("browser-worker page identity is not verified")
-        account.browser_session_email = actual_email
-        account.browser_session_state = "verified"
         level = _thinking_level_name(extended_thinking)
-        browser_result = await worker.generate(
-            account.id, prompt, int(max(1.0, settings.browser_worker_timeout) * 1000),
-            model=model, conversation_id=conversation_id, thinking_level=level,
-        )
-        text = str(browser_result.get("text") or "")
-        if not text:
-            raise BrowserWorkerError("browser page returned an empty model response")
-        return {
-            "text": text,
-            "conversation_id": browser_result.get("conversation_id") or conversation_id,
-            "images": [],
-            "thoughts": "",
-            "browser_worker": True,
-            "model_requested": model,
-            "model_selected": bool(browser_result.get("model_selected")),
-            "thinking_level": level,
-            "thinking_level_selected": bool(browser_result.get("thinking_level_selected")),
-        }
+
+        async def _open_page() -> dict:
+            result = await worker.open_account(
+                account.id, psid=account.psid, psidts=account.psidts,
+                proxy=account.proxy, cookies=browser_cookies,
+                auth_user=int(getattr(account.client, "_auth_user", account.auth_user) or 0),
+                expected_email=expected_email,
+            )
+            actual = str(result.get("page_email") or "").strip()
+            if not result.get("identity_verified") or actual.casefold() != expected_email.casefold():
+                account.browser_session_state = "verification_failed"
+                account.browser_session_email = actual
+                raise BrowserWorkerError("browser-worker page identity is not verified")
+            account.browser_session_email = actual
+            account.browser_session_state = "verified"
+            return result
+
+        async def _generate_once() -> dict:
+            return await worker.generate(
+                account.id, prompt, int(max(1.0, settings.browser_worker_timeout) * 1000),
+                model=model, conversation_id=conversation_id, thinking_level=level,
+            )
+
+        await _open_page()
+        last_error: BrowserWorkerError | None = None
+        for attempt in range(2):
+            # The first attempt reuses the verified page; a rendered-empty or
+            # dropped response gets one clean retry after reopening the slot.
+            if attempt:
+                await _open_page()
+            try:
+                browser_result = await _generate_once()
+            except BrowserWorkerError as exc:
+                if "no rendered" not in str(exc) and "empty" not in str(exc):
+                    raise
+                last_error = exc
+                continue
+            text = str(browser_result.get("text") or "")
+            if not text:
+                last_error = BrowserWorkerError("browser page returned an empty model response")
+                continue
+            return {
+                "text": text,
+                "conversation_id": browser_result.get("conversation_id") or conversation_id,
+                "images": [],
+                "thoughts": "",
+                "browser_worker": True,
+                "model_requested": model,
+                "model_selected": bool(browser_result.get("model_selected")),
+                "thinking_level": level,
+                "thinking_level_selected": bool(browser_result.get("thinking_level_selected")),
+            }
+        raise last_error or BrowserWorkerError("browser page returned an empty model response")
 
     async def generate(self, prompt: str, model: str, conversation_id: str = "",
                        attachments: list | None = None, gem_id: str | None = None,

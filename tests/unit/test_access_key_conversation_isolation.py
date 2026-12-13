@@ -155,3 +155,25 @@ def test_a_streaming_request_creates_its_record_under_the_access_keys_namespace(
     (key,) = wired.convs.records
     assert key.startswith("ak") and key.endswith(".1"), key
     assert wired.convs.records[key].gemini_conv_id == _meta(9)
+
+
+def test_browser_worker_slots_are_never_resumed(wired, monkeypatch):
+    """browser-worker 的 c_browser_* 是页面槽位，可能随时失效；每轮重发完整历史。"""
+    from app.routers import openai as openai_router
+
+    alice = wired.store.create("alice").key
+    calls = []
+
+    async def fake_generate(prompt, model, conversation_id="", attachments=None, **kw):
+        calls.append(conversation_id)
+        return {
+            "text": "ok",
+            "images": [],
+            "conversation_id": json.dumps(["c_browser_abc123def456", None, None]),
+            "account_id": "account-0",
+        }
+
+    monkeypatch.setattr(openai_router.gemini_client, "generate", fake_generate)
+    assert _chat(wired.client, alice, "1").status_code == 200
+    assert _chat(wired.client, alice, "1", text="again").status_code == 200
+    assert calls == ["", ""], calls
