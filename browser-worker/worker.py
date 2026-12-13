@@ -1254,6 +1254,33 @@ class BrowserWorker:
             "button[aria-label*='模型选择'], button[aria-label*='Model picker']"
         ).first
 
+    async def _open_mode_picker(self, page: Page):
+        """Open the picker from a known-closed state.
+
+        The opener is a toggle. If a previous attempt (or the diagnostics
+        endpoint) left the menu open, clicking it again closes the menu and
+        every item lookup silently fails.
+        """
+        try:
+            await page.keyboard.press("Escape")
+        except PlaywrightError:
+            pass
+        await asyncio.sleep(0.25)
+        opener = self._mode_picker(page)
+        try:
+            if await opener.count() == 0:
+                return None
+            await opener.click(timeout=3000)
+            await page.wait_for_selector(
+                "[role='menuitemradio']", state="visible", timeout=3000,
+            )
+            await asyncio.sleep(0.35)
+            if await page.locator("[role='menuitemradio']").count() == 0:
+                return None
+        except PlaywrightError:
+            return None
+        return opener
+
     @staticmethod
     async def _click_menu_item(page: Page, text: str, role: str = "menuitemradio") -> bool:
         """Click a menu item by visible text or aria-label.
@@ -1324,28 +1351,15 @@ class BrowserWorker:
                 label = ""
             if short and short.casefold() in label.casefold():
                 return True
-            try:
-                opener = self._mode_picker(page)
-                await opener.click(timeout=3000)
-                await page.wait_for_selector("[role='menu']", state="visible", timeout=3000)
-            except PlaywrightError:
+            if await self._open_mode_picker(page) is None:
                 continue
-            # Let the menu finish its animation before clicking an item; a
-            # coordinate click during the slide can hit the adjacent model.
-            await asyncio.sleep(0.35)
             selected = await self._click_menu_item(page, wanted, "menuitemradio")
             await asyncio.sleep(0.35)
             # Selecting an item closes the menu. Reopen and verify the radio
             # that Gemini actually marked checked, not the transient label.
             checked = ""
-            try:
-                opener = self._mode_picker(page)
-                await opener.click(timeout=3000)
-                await page.wait_for_selector("[role='menu']", state="visible", timeout=3000)
-                await asyncio.sleep(0.35)
+            if await self._open_mode_picker(page) is not None:
                 checked = await self._checked_menu_text(page)
-            except PlaywrightError:
-                pass
             try:
                 await page.keyboard.press("Escape")
             except PlaywrightError:
@@ -1364,25 +1378,17 @@ class BrowserWorker:
         if wanted not in ("low", "medium", "high"):
             return False
         label = {"low": "Low", "medium": "Medium", "high": "High"}[wanted]
-        opener = self._mode_picker(page)
         try:
-            if await opener.count() == 0:
+            if await self._open_mode_picker(page) is None:
                 return False
-            await opener.click(timeout=3000)
-            try:
-                await page.wait_for_selector("[role='menu']", state="visible", timeout=3000)
-            except PlaywrightError:
-                pass
             if not await self._click_menu_item(page, "Thinking level", "menuitem"):
                 try:
                     await page.keyboard.press("Escape")
                 except PlaywrightError:
                     pass
                 return False
-            try:
-                await page.wait_for_selector("[role='menu']", state="visible", timeout=3000)
-            except PlaywrightError:
-                pass
+            # The thinking submenu animates in beside the model menu.
+            await asyncio.sleep(0.35)
             selected = await self._click_menu_item(page, label, "menuitemradio")
             try:
                 await page.keyboard.press("Escape")
@@ -1853,11 +1859,8 @@ async def account_mode(account_id: str) -> dict[str, Any]:
             if await opener.count() == 0:
                 raise HTTPException(status_code=409, detail="mode picker not found")
             label = (await opener.get_attribute("aria-label")) or ""
-            await opener.click(timeout=3000)
-            try:
-                await page.wait_for_selector("[role='menu']", state="visible", timeout=3000)
-            except PlaywrightError:
-                pass
+            if await worker._open_mode_picker(page) is None:
+                raise HTTPException(status_code=409, detail="mode picker did not open")
             items = await page.evaluate("""() => [...document.querySelectorAll("[role='menuitemradio']")]
               .map((n) => ({
                 text: (n.innerText || '').trim(),
