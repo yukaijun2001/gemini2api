@@ -1538,10 +1538,14 @@ class BrowserWorker:
                 raise RuntimeError(
                     f"Gemini thinking-level selection failed (wanted {request.thinking_level})"
                 )
-            try:
-                await page.keyboard.press("Escape")
-            except PlaywrightError:
-                pass
+            # Menus / popovers / update banners can stay on top of the composer
+            # after the mode-picker interaction. Dismiss them before typing.
+            for _ in range(3):
+                try:
+                    await page.keyboard.press("Escape")
+                except PlaywrightError:
+                    pass
+                await asyncio.sleep(0.12)
             await asyncio.sleep(0.15)
             composer = page.get_by_role(
                 "textbox", name=re.compile(r"Enter a prompt for Gemini|Ask Gemini|输入", re.I)
@@ -1564,8 +1568,17 @@ class BrowserWorker:
                     await asyncio.sleep(0.1)
             if await composer.count() == 0:
                 raise RuntimeError("Gemini composer not found")
-            await composer.click(timeout=3000)
-            await composer.fill(request.prompt)
+            try:
+                await composer.click(timeout=3000)
+                await composer.fill(request.prompt)
+            except PlaywrightError:
+                # An overlay can cover the composer. Focus it through the DOM
+                # and insert text without a coordinate click.
+                try:
+                    await composer.evaluate("el => el.focus()")
+                    await page.keyboard.insert_text(request.prompt)
+                except PlaywrightError:
+                    raise RuntimeError("Gemini composer is covered or not editable")
             await asyncio.sleep(0.2)
             try:
                 current_text = (await composer.inner_text()).strip()
@@ -1608,7 +1621,13 @@ class BrowserWorker:
             text_selectors = MODEL_TEXT_SELECTORS
             before_count, before_text = await self._model_snapshot(page, text_selectors)
             if await send.is_enabled():
-                await send.click()
+                try:
+                    await send.click(timeout=3000)
+                except PlaywrightError:
+                    try:
+                        await send.evaluate("el => el.click()")
+                    except PlaywrightError:
+                        await composer.press("Enter")
             else:
                 await composer.press("Enter")
             # A submitted prompt clears the composer. On a freshly loaded page
