@@ -272,13 +272,15 @@ async def create_response(request: Request):
             'type': 'invalid_request_error', 'code': 'context_length_exceeded', 'message': message,
         }})
 
+    if not gem_id and body.get('previous_response_id'):
+        gem_account_id = response_history.worker_account(scope, body['previous_response_id'])
     generation_client = context.bind(gemini_client)
 
-    def remember(response_id, output):
+    def remember(response_id, output, *, source=None):
         if body.get('store') is False:
             return False
         visible = [item for item in output if item.get('type') != 'reasoning']
-        return save_turn(scope, response_id, input_data, visible, context.items)
+        return save_turn(scope, response_id, input_data, visible, context.items, source=source)
 
     if stream:
         return StreamingResponse(
@@ -336,7 +338,7 @@ async def create_response(request: Request):
     obj = build_responses_object(model=resolved_model, status="completed", output=output,
                                  request_params=request_params, usage=usage,
                                  instructions=instructions)
-    obj['store'] = remember(obj['id'], output)
+    obj['store'] = remember(obj['id'], output, source=result)
     return JSONResponse(content=obj, headers=context.headers())
 
 
@@ -452,7 +454,7 @@ async def _stream_gemini_response(request, prompt, model, has_tools, attachments
                     yield frame
         usage = {"input_tokens": context_tokens(prompt), "output_tokens": estimate_tokens(text)}
         _record_usage(model, prompt, text, thoughts)
-        stored = remember(response_id, output) if remember else None
+        stored = remember(response_id, output, source=result) if remember else None
         yield enc.completed(output, usage, stored=stored)
         return
 
@@ -467,6 +469,7 @@ async def _stream_gemini_response(request, prompt, model, has_tools, attachments
     # 这条路径不逐帧转发思考（只在收尾的 reasoning 项里给出 final.thoughts），所以 thoughts
     # 事件一律在 iter_with_keepalive 之前滤掉：思考期间对保活计时器就是静默，到点照发保活帧。
     # 否则上游每隔几秒一个 thoughts 事件，整段思考期间一个保活帧都不发（见 thinking_stream）。
+    result = None
     upstream = drop_thought_events(
         gemini_client.generate_stream(prompt, model, "", attachments,
                                       gem_id=gem_id, account_id=gem_account_id,
@@ -484,6 +487,7 @@ async def _stream_gemini_response(request, prompt, model, has_tools, attachments
                     full_text += delta
                     yield enc.text_delta(msg_id, 0, delta)
             elif evt.get("type") == "final":
+                result = evt
                 final_text = evt.get("text", full_text)
                 if final_text.startswith(full_text) and len(final_text) > len(full_text):
                     tail = final_text[len(full_text):]
@@ -537,5 +541,5 @@ async def _stream_gemini_response(request, prompt, model, has_tools, attachments
         output.append(summary)
     usage = {"input_tokens": context_tokens(prompt), "output_tokens": estimate_tokens(full_text)}
     _record_usage(model, prompt, full_text, thoughts)
-    stored = remember(response_id, output) if remember else None
+    stored = remember(response_id, output, source=result) if remember else None
     yield enc.completed(output, usage, stored=stored)

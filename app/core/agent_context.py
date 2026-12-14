@@ -335,13 +335,18 @@ def history_scope(protocol: str, model: str, user: str = "") -> str:
     return scoped_conversation_id(f"{protocol}:{digest}")
 
 
-def save_turn(scope, key, items, output, compacted=None) -> bool:
+def save_turn(scope, key, items, output, compacted=None, *, source=None) -> bool:
     """Keep original history when possible, otherwise the coherent compacted view."""
     if not key:
         return False
-    if response_history.save(scope, key, [*items, *output]):
+    # This is an internal routing hint from the successful pool result, never
+    # a client field or a browser session. Keep it out of the model input.
+    owner = source.get('account_id') if source and source.get('browser_worker') else None
+    if response_history.save(scope, key, [*items, *output], worker_account_id=owner):
         return True
-    if compacted is not None and compacted is not items and response_history.save(scope, key, [*compacted, *output]):
+    if compacted is not None and compacted is not items and response_history.save(
+        scope, key, [*compacted, *output], worker_account_id=owner
+    ):
         return True
     # A chat key is reused over turns. Never resume an older, stale snapshot.
     response_history.discard(scope, key)

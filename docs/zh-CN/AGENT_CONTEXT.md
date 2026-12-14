@@ -41,6 +41,8 @@ DeepSeek Harness 若有自动压缩选项，建议也设为 24,000 token。没�
 
 Chat 完整历史以客户端为准，不重复追加。同一 `conversation_id` 只传一条新用户消息或一批工具结果时，会尝试恢复缓存。`user` 或 `safety_identifier` 是额外的命名空间，不能替代独立访问密钥。流式第一轮就要提供稳定、唯一的 `conversation_id`。同一对话按顺序提交，不要并发写入。
 
+浏览器后端在历史快照中记录实际回答的槽位。相同作用域下的 Chat `conversation_id`、Responses `previous_response_id` 以及同一次工具索引的两个阶段使用同一槽位，避免下一轮切到不同账号。每次调用仍检查当前访问范围；不把已有网页标签当作历史来源，也不把槽位 ID 加入提示词或回复。没有关联 ID 的独立请求不保证落在同一槽位。
+
 Responses 第二轮可用下面的请求，`previous_response_id` 是上一轮的 `id`，工具调用结果使用上一轮的 `call_id`，不是输出项 `id`。第二轮重新传入需要的 `instructions` 和 `tools`；如果已传完整历史，不要再带 `previous_response_id`。
 
 ```json

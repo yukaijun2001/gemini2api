@@ -484,18 +484,11 @@ def _resume_target(conv, gem_account_id: str | None, messages_raw=None) -> tuple
     meta = parse_conversation_metadata(getattr(conv, "gemini_conv_id", ""))
     if meta is None:
         return "", gem_account_id
-    # browser-worker 的 c_browser_* 是页面槽位，不是可稳定续接的上游 cid：
-    # Gemini 有时把会话放在临时/未落盘的聊天里，续接会 404、fork 或丢上下文。
-    # 严格隔离的做法是每轮都开一个校验过的新会话，并把客户端给的完整历史
-    # 重新发一遍；上下文由 prompt 保证，不依赖网页端保存的会话。
+    # A browser chat ID may refer to an ephemeral page. Keep the serving
+    # account for isolation, but always build the scoped transcript afresh.
     if meta[0].startswith("c_browser_"):
-        return "", gem_account_id
-    # processSession 走网页端 Temporary Chat：真正的上游 cid 续接不可用，
-    # 上下文由本服务按完整历史重发。但 browser-worker 的 c_browser_* 是本服务
-    # 自己的页面槽位 id，不是上游 Temporary Chat cid；它由 worker 按 URL 恢复，
-    # 正好用来实现同一会话的隔离式续接。
-    if (getattr(settings, "gemini_process_session", False)
-            and not meta[0].startswith("c_browser_")):
+        return "", gem_account_id or getattr(conv, 'account_id', None) or None
+    if getattr(settings, "gemini_process_session", False):
         return "", gem_account_id
     conv_account = getattr(conv, "account_id", "") or ""
     if messages_raw is not None and not _new_turn_is_one_user_message(messages_raw):
@@ -642,10 +635,15 @@ async def chat_completions(req: ChatRequest, request: Request, response: Respons
     context = prepare_context(history, tools=tools_raw, choice=req.tool_choice, threshold=threshold)
     # Once compacted, start with the reduced history. Native continuation would
     # keep the very transcript we are trying to retire in the model's window.
-    if context.folded or context.tool_index or (context.tools_shortened and isinstance(req.tool_choice, dict)):
+    if gemini_conv_id and (context.folded or context.tool_index or
+                           (context.tools_shortened and isinstance(req.tool_choice, dict))):
         gemini_conv_id, account_id = '', gem_account_id
+    # With no stable page id, the scoped history still knows who served this
+    # conversation. The pool rechecks the key's current binding on every call.
+    if req.store is not False and req.conversation_id and not gem_id and not gemini_conv_id:
+        account_id = response_history.worker_account(scope, req.conversation_id) or account_id
 
-    def remember(completion_id, text, calls=None):
+    def remember(completion_id, text, calls=None, *, source=None):
         if req.store is False or (req.stream and not req.conversation_id):
             return
         if not text and not calls:
@@ -654,7 +652,7 @@ async def chat_completions(req: ChatRequest, request: Request, response: Respons
         if calls:
             answer['tool_calls'] = calls
         key = req.conversation_id or completion_id
-        save_turn(scope, key, history, [answer], context.items)
+        save_turn(scope, key, history, [answer], context.items, source=source)
 
     # 如果有有效的 gemini_conv_id，只发最新一条用户消息
     if gemini_conv_id and messages_raw:
@@ -851,7 +849,7 @@ async def chat_completions(req: ChatRequest, request: Request, response: Respons
                         "arguments": json.dumps(tc.get("arguments", {})),
                     },
                 })
-            remember(completion_id, None, tool_calls)
+            remember(completion_id, None, tool_calls, source=result)
             return ChatResponse(
                 id=completion_id,
                 model=req.model,
@@ -864,7 +862,7 @@ async def chat_completions(req: ChatRequest, request: Request, response: Respons
             )
         text = parsed.get("content", text)
 
-    remember(completion_id, text)
+    remember(completion_id, text, source=result)
     return ChatResponse(
         id=completion_id,
         model=req.model,
@@ -962,6 +960,7 @@ async def _stream_response(prompt: str, model: str, has_tools: bool, gemini_conv
     full_text = ""
     new_conv_id = ""
     new_account_id = ""
+    source = None
     final_images = []
     streamed_any = False
     emitted_thoughts = ""  # 已发出的思维链前缀，用于跟已知累积 thoughts 做前缀 diff 只发增量
@@ -1032,6 +1031,7 @@ async def _stream_response(prompt: str, model: str, has_tools: bool, gemini_conv
                 else:
                     full_text = final_text
                 new_conv_id = evt.get("conversation_id", "")
+                source = evt
                 new_account_id = evt.get("account_id") or ""
                 final_images = evt.get("images") or []
     except Exception as e:
@@ -1072,6 +1072,7 @@ async def _stream_response(prompt: str, model: str, has_tools: bool, gemini_conv
                 result = retry_task.result()
                 full_text = result.get("text", "")
                 new_conv_id = result.get("conversation_id", "")
+                source = result
                 new_account_id = result.get("account_id") or ""
                 final_images = result.get("images") or []
             except Exception as e2:
@@ -1143,7 +1144,7 @@ async def _stream_response(prompt: str, model: str, has_tools: bool, gemini_conv
         await _forget_resume_point(conv)
 
     if remember:
-        remember(completion_id, full_text)
+        remember(completion_id, full_text, source=source)
     # Only clients requesting stream_options.include_usage receive the extra frame.
     _record_usage(model, prompt, full_text, emitted_thoughts if show_thinking else hidden.text)
 
@@ -1347,7 +1348,7 @@ async def _stream_response_buffered(prompt: str, model: str, has_tools: bool, ge
                 choices=[StreamChoice(delta=StreamDelta(), finish_reason="tool_calls")],
             )
             if remember:
-                remember(completion_id, None, calls)
+                remember(completion_id, None, calls, source=result)
             for frame in _finish_stream(req, final, prompt, text):
                 yield frame
             return
@@ -1365,7 +1366,7 @@ async def _stream_response_buffered(prompt: str, model: str, has_tools: bool, ge
         choices=[StreamChoice(delta=StreamDelta(), finish_reason="stop")],
     )
     if remember:
-        remember(completion_id, text)
+        remember(completion_id, text, source=result)
     for frame in _finish_stream(req, done_chunk, prompt, text):
         yield frame
 

@@ -67,6 +67,7 @@ class IndexedToolClient:
         self.index = index
         self.selected = {}
         self.expanded = None
+        self.worker_account_id = None
 
     def _calls(self, result, allowed):
         parsed = parse_tool_response(result.get("text", ""))
@@ -98,6 +99,11 @@ class IndexedToolClient:
                     "simplify tool definitions or request fewer tools at once",
                 )
             self.expanded = expanded
+            if first.get("browser_worker"):
+                self.worker_account_id = first.get("account_id")
+        # Schema discovery and argument generation belong to one request.
+        if self.worker_account_id and not options.get("account_id"):
+            options["account_id"] = self.worker_account_id
         final = await self.client.generate(self.expanded, model, "", attachments, **options)
         self._calls(final, self.selected)
         return final

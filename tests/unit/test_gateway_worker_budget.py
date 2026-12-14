@@ -1,6 +1,7 @@
 """Route → real account pool → synthetic worker. No live sessions or network."""
 
 import asyncio
+import json
 import time
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
@@ -8,7 +9,7 @@ from unittest.mock import AsyncMock
 import pytest
 
 from app.config import settings
-from app.core.account_pool import Account, AccountPool, AccountStatus, account_pool, _is_retryable
+from app.core.account_pool import Account, AccountPool, AccountStatus, RotationStrategy, account_pool, _is_retryable
 from app.core.browser_worker_client import BrowserWorkerError
 from app.core.gemini_client import classify_error, should_retry_without_thinking
 from app.core.request_timing import begin_request_timing
@@ -124,8 +125,10 @@ def test_indexed_passes_and_later_calls_share_one_deadline(monkeypatch):
         monkeypatch.setattr(settings, "browser_worker_timeout", 12.0)
         timing = begin_request_timing(time.perf_counter() - 4)
         observed = []
+        serving = []
 
         async def generate(account, prompt, timeout_ms, **opts):
+            serving.append(account)
             observed.append(timeout_ms)
             if len(observed) == 1:
                 await asyncio.sleep(0.025)
@@ -140,7 +143,7 @@ def test_indexed_passes_and_later_calls_share_one_deadline(monkeypatch):
         result = await client.generate(index.prefix + "hi", "gemini-flash")
         assert "weather" in result["text"]
         assert 1000 <= observed[1] < observed[0] <= 8000
-        assert timing.worker_attempts == 2
+        assert timing.worker_attempts == 2 and serving[0] == serving[1]
         timing.worker_deadline = time.perf_counter() - 1
         with pytest.raises(TimeoutError, match="budget"):
             await pool.generate("late", "gemini-flash")
@@ -254,3 +257,57 @@ def test_harness_large_indexed_stream_records_real_answer(gem_client, app_main, 
     assert record["ttft_ms"] is not None and not record["error"]
     assert {"worker_attempts:1", "stream_completed"} <= set(record["tags"])
     assert all(not a.active_requests for a in pool._accounts)
+
+
+@pytest.mark.parametrize("stream,tools", [(False, False), (True, False), (True, True)])
+@pytest.mark.parametrize("path", ["/v1/chat/completions", "/v1/responses"])
+def test_scoped_followups_keep_serving_slot_without_reusing_a_page(gem_client, monkeypatch, path, stream, tools):
+    calls = []
+
+    async def answer(account, prompt, timeout_ms, **opts):
+        calls.append((account, prompt, opts["conversation_id"]))
+        return {
+            "text": '{"status":"text","content":"turn_one"}' if tools else "turn_one",
+            "model_selected": True,
+            "conversation_id": "",
+        }
+
+    pool = _pool(monkeypatch, answer, account_pool)
+    monkeypatch.setattr(pool, "_robin_index", 0)
+    monkeypatch.setattr(pool, "_strategy", RotationStrategy.ROUND_ROBIN)
+
+    def send(text, user, previous=None, store=True):
+        data = {"model": "gemini-4-hydrogen", "user": user, "store": store, "stream": stream}
+        tool = {"name": "example", "parameters": {"type": "object"}}
+        if path.endswith("responses"):
+            data["input"] = text
+            if previous:
+                data["previous_response_id"] = previous
+            if tools:
+                data["tools"] = [{"type": "function", **tool}]
+        else:
+            data["messages"] = [{"role": "user", "content": text}]
+            data["conversation_id"] = "same-test-key"
+            if tools:
+                data["tools"] = [{"type": "function", "function": tool}]
+        resp = gem_client.post(path, headers={"Authorization": "Bearer sk-test-key"}, json=data)
+        assert resp.status_code == 200 and "turn_one" in resp.text and "fake-" not in resp.text
+        if path.endswith("responses"):
+            if stream:
+                return next(
+                    json.loads(s[5:])["response"]["id"]
+                    for s in resp.text.splitlines()
+                    if s.startswith("data:") and "response.completed" in s
+                )
+            return resp.json()["id"]
+
+    first = send("original question", "one")
+    send("followup", "one", first)
+    assert len(calls) == 2 and calls[0][0] == calls[1][0]
+    assert "original question" in calls[1][1] and "followup" in calls[1][1]
+    assert calls[0][2] == calls[1][2] == ""
+    send("other question", "two")
+    assert calls[2][0] != calls[1][0] and "original question" not in calls[2][1]
+    if not path.endswith("responses"):
+        send("no-store", "one", store=False)
+        assert "original question" not in calls[3][1]

@@ -2379,6 +2379,7 @@ class AccountPool:
                                     "conversation_id": event.get("conversation_id") or conversation_id,
                                     "images": [],
                                     "account_id": account.id,
+                                    "browser_worker": True,
                                     "thinking_level": event.get("thinking_level", ""),
                                     "thinking_level_selected": bool(
                                         event.get("thinking_level_selected", False)),
