@@ -2293,7 +2293,11 @@ class BrowserWorker:
             if await self._prepare_editor(composer):
                 stage = 'insert'
                 written = 0
-                for block in _editor_blocks(prompt):
+                # Keep ordinary editor-sized messages atomic. Quill can move
+                # its caret when it reconciles a trailing paragraph break.
+                atomic = len(prompt) <= 32_000 and prompt.count('\n') <= 512 and prompt.count('\r') <= 512
+                blocks = (prompt,) if atomic else _editor_blocks(prompt)
+                for block in blocks:
                     # Wait for the editor to process the previous edit before
                     # issuing another. The request deadline still bounds all
                     # edits together. Never replay a block on an uncertain write.
@@ -2303,6 +2307,7 @@ class BrowserWorker:
                         if (not state['rich'] or not state['editable'] or not state['focused']
                                 or state['embedded']):
                             raise RuntimeError('Gemini composer input mismatch (editor changed during input)')
+                        await composer.press('ControlOrMeta+End', timeout=2000)
                     async with asyncio.timeout(15):
                         await page.keyboard.insert_text(block)
                     written += len(block)
@@ -2329,7 +2334,9 @@ class BrowserWorker:
             if isinstance(exc, (PlaywrightTimeout, TimeoutError)):
                 raise TimeoutError("Gemini composer timed out") from None
             raise RuntimeError('Gemini composer is covered or not editable') from None
-        raise RuntimeError(f'Gemini composer input mismatch (expected={len(expected)}, observed={len(actual)})')
+        offset = next((i for i, (a, b) in enumerate(zip(expected, actual)) if a != b), min(len(expected), len(actual)))
+        raise RuntimeError(f'Gemini composer input mismatch (expected={len(expected)}, observed={len(actual)}, '
+                           f'first_difference={offset})')
 
     async def generate_events(self, account: AccountBrowser,
                               request: GenerateRequest) -> AsyncIterator[dict[str, Any]]:

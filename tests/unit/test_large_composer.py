@@ -50,6 +50,7 @@ def test_large_agent_input_never_appended_or_partially_sent(runtime, tmp_path, m
         editor = SimpleNamespace(
             count=AsyncMock(return_value=1),
             click=AsyncMock(),
+            press=AsyncMock(),
             fill=fill,
             inner_text=read,
             evaluate=read,
@@ -215,7 +216,7 @@ def test_long_editor_drains_input_before_next_block_and_never_replays(runtime, m
             }
 
         page = SimpleNamespace(keyboard=SimpleNamespace(insert_text=insert))
-        editor = SimpleNamespace(click=AsyncMock(), evaluate=state)
+        editor = SimpleNamespace(click=AsyncMock(), press=AsyncMock(), evaluate=state)
         monkeypatch.setattr(runtime.asyncio, "sleep", AsyncMock())
         if fail_at:
             with pytest.raises(TimeoutError if fail_at == "timeout" else RuntimeError):
@@ -227,5 +228,29 @@ def test_long_editor_drains_input_before_next_block_and_never_replays(runtime, m
         assert payload.startswith("".join(blocks))
         if not fail_at or fail_at == "truncated":
             assert "".join(blocks) == payload
+
+    asyncio.run(run())
+
+
+def test_medium_multiline_turn_uses_one_editor_transaction(runtime, monkeypatch):
+    async def run():
+        prompt = ("Inventory record: synthetic sample; app=one; batch=3; zone=4.\n" * 400)[:17939]
+        raw = []
+
+        async def insert(text):
+            # A rich editor can move the caret backwards when a previous
+            # fragment ended in a paragraph break. Equal length is not proof.
+            raw.insert(0, text)
+
+        async def read(script, **kw):
+            if "activeElement" in script:
+                return {"focused": True, "editable": True, "rich": True, "chars": 0, "embedded": False}
+            return "".join(raw)
+
+        page = SimpleNamespace(keyboard=SimpleNamespace(insert_text=insert))
+        editor = SimpleNamespace(click=AsyncMock(), evaluate=read)
+        monkeypatch.setattr(runtime.asyncio, "sleep", AsyncMock())
+        await runtime.worker._fill_composer(page, editor, prompt)
+        assert raw == [prompt]
 
     asyncio.run(run())
