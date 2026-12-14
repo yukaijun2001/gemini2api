@@ -87,7 +87,10 @@ def test_large_agent_input_never_appended_or_partially_sent(runtime, tmp_path, m
         else:
             with pytest.raises(SendReached):
                 await worker.generate(account, runtime.GenerateRequest(prompt=data))
-        assert state["writes"] == 1, f"wrote {len(state['text'])} chars from {len(data)} input chars"
+        if mode == "quill":
+            assert state["writes"] > 1 and state["text"] == data
+        else:
+            assert state["writes"] == 1, f"wrote {len(state['text'])} chars from {len(data)} input chars"
 
     asyncio.run(run())
 
@@ -176,5 +179,53 @@ def test_restored_rich_draft_is_gone_before_picker_and_not_sent(runtime, tmp_pat
             await worker.generate(account, runtime.GenerateRequest(prompt="hi", model="gemini-4-hydrogen"))
         assert steps == ["ControlOrMeta+a", "Backspace", "picker"]
         page.keyboard.insert_text.assert_not_awaited()
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("payload", ["界🪴" * 100000, "row\n" * 2200, "a" * 8191 + "\r\n" + "b" * 9000, "x\r\n" * 2500])
+def test_editor_blocks_are_bounded_and_lossless(runtime, payload):
+    pieces = list(runtime._editor_blocks(payload))
+    assert "".join(pieces) == payload
+    assert all(0 < len(p) <= 8192 and p.count("\n") <= 96 for p in pieces)
+    assert all(not (a.endswith("\r") and b.startswith("\n")) for a, b in zip(pieces, pieces[1:]))
+
+
+@pytest.mark.parametrize("fail_at", ["focus", "disabled", "embedded", "timeout", "truncated", None])
+def test_long_editor_drains_input_before_next_block_and_never_replays(runtime, monkeypatch, fail_at):
+    async def run():
+        payload = ("Unit test inventory line with a measured multi-line payload.\n" * 4000)[:176909]
+        blocks = []
+
+        async def insert(text):
+            assert len(text) <= 8192 and text.count("\n") <= 96
+            blocks.append(text)
+            if fail_at == "timeout":
+                raise TimeoutError()
+
+        async def state(script, **kw):
+            if "activeElement" not in script:
+                return "".join(blocks)[:-1] if fail_at == "truncated" else "".join(blocks)
+            return {
+                "rich": True,
+                "focused": not blocks or fail_at != "focus",
+                "editable": not blocks or fail_at != "disabled",
+                "chars": sum(map(len, blocks)),
+                "embedded": bool(blocks) and fail_at == "embedded",
+            }
+
+        page = SimpleNamespace(keyboard=SimpleNamespace(insert_text=insert))
+        editor = SimpleNamespace(click=AsyncMock(), evaluate=state)
+        monkeypatch.setattr(runtime.asyncio, "sleep", AsyncMock())
+        if fail_at:
+            with pytest.raises(TimeoutError if fail_at == "timeout" else RuntimeError):
+                await runtime.worker._fill_composer(page, editor, payload)
+            if fail_at != "truncated":
+                assert len(blocks) == 1
+        else:
+            await runtime.worker._fill_composer(page, editor, payload)
+        assert payload.startswith("".join(blocks))
+        if not fail_at or fail_at == "truncated":
+            assert "".join(blocks) == payload
 
     asyncio.run(run())

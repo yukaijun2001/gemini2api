@@ -103,6 +103,23 @@ def _editor_text(text: str) -> str:
     return text.replace('\r\n', '\n').replace('\r', '\n').replace('\u00a0', ' ')
 
 
+def _editor_blocks(text: str):
+    """Bound a single renderer edit, not the total input or model context."""
+    # Very long JSON lines and thousands of short paragraphs stress different
+    # editor operations. Bound both, without splitting a CRLF pair.
+    start = 0
+    while start < len(text):
+        end = min(len(text), start + 8192)
+        if text[end - 1:end + 1] == '\r\n':
+            end -= 1
+        for count, newline in enumerate(re.finditer(r'\r\n?|\n', text[start:end]), 1):
+            if count == 96:
+                end = start + newline.end()
+                break
+        yield text[start:end]
+        start = end
+
+
 # Public gateway model id -> the label Gemini's mode picker actually renders.
 MODEL_DISPLAY_NAMES = {
     "gemini-auto": "Auto",
@@ -463,15 +480,17 @@ class BrowserWorker:
                 self._check_page(account)
                 yield
                 self._check_page(account)
-            except (asyncio.CancelledError, GeneratorExit, TimeoutError):
+            except (asyncio.CancelledError, GeneratorExit):
                 # An interrupted render must not bleed into the following turn.
                 await self._close_context(account)
                 raise
             except Exception as exc:
                 failure = self._page_failure(account) or self._page_error(exc)
-                if not failure:
+                if not failure and not isinstance(exc, TimeoutError):
                     raise
                 await self._close_context(account)
+                if not failure:
+                    raise
                 raise RuntimeError(failure) from None
 
     async def get_or_open(self, account_id: str, options: OpenRequest | None = None) -> AccountBrowser:
@@ -2273,8 +2292,23 @@ class BrowserWorker:
             # Recheck after menu changes: the UI can remount the editor.
             if await self._prepare_editor(composer):
                 stage = 'insert'
-                async with asyncio.timeout(15):
-                    await page.keyboard.insert_text(prompt)
+                written = 0
+                for block in _editor_blocks(prompt):
+                    # Wait for the editor to process the previous edit before
+                    # issuing another. The request deadline still bounds all
+                    # edits together. Never replay a block on an uncertain write.
+                    if written:
+                        await asyncio.sleep(0.04)
+                        state = await composer.evaluate(_EDITOR_STATE, timeout=3000)
+                        if (not state['rich'] or not state['editable'] or not state['focused']
+                                or state['embedded']):
+                            raise RuntimeError('Gemini composer input mismatch (editor changed during input)')
+                    async with asyncio.timeout(15):
+                        await page.keyboard.insert_text(block)
+                    written += len(block)
+                if written > 8192:
+                    logger.info('composer inserted chars=%d elapsed_ms=%.0f', written,
+                                (time.monotonic() - started) * 1000)
             else:
                 stage = 'replace'
                 await composer.fill(prompt, timeout=15000)
