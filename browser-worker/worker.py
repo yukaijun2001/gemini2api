@@ -1870,7 +1870,26 @@ class BrowserWorker:
             return False
         opener = await self._wait_mode_picker(page)
         if opener is None:
-            logger.warning("model picker not found (wanted %s)", wanted)
+            # A new chat occasionally paints the composer before Angular
+            # hydrates the mode picker. A reload of the just-opened /app chat
+            # is safe (conversation id is already in the URL) and recovers the
+            # picker that otherwise stays missing for the whole request.
+            logger.warning("model picker not found after 10s; reloading once")
+            try:
+                await page.reload(wait_until="domcontentloaded", timeout=30000)
+                await asyncio.sleep(0.8)
+            except PlaywrightError:
+                pass
+            opener = await self._wait_mode_picker(page)
+        if opener is None:
+            try:
+                body = (await page.inner_text("body", timeout=1500))[:300].replace("\n", " | ")
+            except PlaywrightError:
+                body = ""
+            logger.warning(
+                "model picker not found (wanted %s) url=%s body=%r",
+                wanted, str(page.url).split("?")[0], body,
+            )
             return False
         try:
             label = (await opener.get_attribute("aria-label")) or ""
