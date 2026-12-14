@@ -2180,10 +2180,13 @@ class BrowserWorker:
                 raise RuntimeError("Gemini browser page closed while switching conversations")
             before = account.sequence
             account._capture_event.clear()
-            model_selected = await self._select_model(page, request.model)
-            t_model = time.monotonic()
             thinking_selected = await self._select_thinking_level(page, request.thinking_level)
             t_thinking = time.monotonic()
+            # Gemini's mode picker can reset the model when the thinking
+            # submenu is used. Select thinking first, then put the requested
+            # model back so the send uses the model the caller asked for.
+            model_selected = await self._select_model(page, request.model)
+            t_model = time.monotonic()
             model_active = ""
             try:
                 opener = self._mode_picker(page)
