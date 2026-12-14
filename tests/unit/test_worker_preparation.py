@@ -62,7 +62,7 @@ def test_ready_after_selection_before_writing_and_never_under_timer(runtime, mon
         assert await anext(stream) == {"type": "start"}
         assert await anext(stream) == {"type": "ready"}
         worker._prepare_conversation.assert_awaited_once()
-        worker._select_thinking_level.assert_awaited_once_with(runtime.slot.page, "medium")
+        worker._select_thinking_level.assert_awaited_once_with(runtime.slot.page, "medium", "gemini-4-hydrogen")
         worker._select_model.assert_awaited_once_with(runtime.slot.page, "gemini-4-hydrogen")
         worker._fill_composer.assert_not_awaited()
         await sleep(0.07)
@@ -267,5 +267,35 @@ def test_shorter_request_deadline_wins_even_for_direct_worker_call(runtime):
             with pytest.raises(TimeoutError, match="preparation"):
                 await runtime.worker.generate(runtime.slot, runtime.turn)
         assert not runtime.slot.lock.locked() and runtime.slot.page is None
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("disabled,expected", [(True, "model_unavailable"), (False, "thinking_level_unavailable")])
+def test_missing_thinking_menu_does_not_hide_disabled_named_model(runtime, monkeypatch, disabled, expected):
+    async def run():
+        worker = runtime.worker
+        page = runtime.slot.page
+        item = SimpleNamespace(
+            count=AsyncMock(return_value=1),
+            get_attribute=AsyncMock(return_value="true" if disabled else "false"),
+            is_disabled=AsyncMock(return_value=disabled),
+            click=AsyncMock(),
+        )
+        absent = SimpleNamespace(count=AsyncMock(return_value=0))
+        page.locator = lambda pattern: SimpleNamespace(
+            filter=lambda **kw: SimpleNamespace(last=item if "menuitemradio" in pattern else absent)
+        )
+        page.get_by_role = lambda *a, **kw: SimpleNamespace(last=absent)
+        monkeypatch.setattr(runtime.asyncio, "sleep", AsyncMock())
+        worker._open_mode_picker = AsyncMock(return_value=object())
+        del worker._select_thinking_level
+        response = await runtime.generate_account_stream("slot", runtime.turn)
+        frames = [json.loads(f[6:]) async for f in response.body_iterator]
+        assert frames == [{"type": "start"}, {"type": "error", "status_code": 422, "code": expected}]
+        item.click.assert_not_awaited()
+        worker._fill_composer.assert_not_awaited()
+        worker._select_model.assert_not_awaited()
+        assert not runtime.slot.lock.locked() and runtime.slot.page is page
 
     asyncio.run(run())

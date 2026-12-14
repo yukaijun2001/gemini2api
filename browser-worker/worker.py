@@ -1981,29 +1981,36 @@ class BrowserWorker:
         return opener
 
     @staticmethod
-    async def _click_menu_item(page: Page, text: str, role: str = "menuitemradio") -> bool:
-        """Use a visible enabled item, never a disabled card or a hidden clone."""
+    async def _enabled_menu_item(page: Page, text: str, role: str):
+        """Read the visible option's actual state, without activating it."""
         wanted = str(text or "").strip()
         if not wanted:
-            return False
+            return None
         name = re.compile(r"\s+".join(map(re.escape, wanted.split())), re.I)
-        try:
-            item = page.locator(f"[role='{role}']:visible").filter(has_text=name).last
+        item = page.locator(f"[role='{role}']:visible").filter(has_text=name).last
+        if not await item.count():
+            item = page.get_by_role(role, name=name).last
             if not await item.count():
-                item = page.get_by_role(role, name=name).last
-                if not await item.count():
-                    return False
-            async def disabled():
-                return (await item.get_attribute("aria-disabled", timeout=1000) == "true"
-                        or await item.is_disabled(timeout=1000))
+                return None
 
+        async def disabled():
+            return (await item.get_attribute("aria-disabled", timeout=1000) == "true"
+                    or await item.is_disabled(timeout=1000))
+
+        if await disabled():
+            # Allow a just-mounted menu to hydrate. Never click a disabled item.
+            await asyncio.sleep(0.3)
             if await disabled():
-                # Let a just-mounted menu finish hydration. Persistent disabled
-                # options must not be sent click/keyboard events or treated as Auto.
-                await asyncio.sleep(0.3)
-                if await disabled():
-                    await page.keyboard.press("Escape")
-                    raise PickerUnavailable(wanted)
+                await page.keyboard.press("Escape")
+                raise PickerUnavailable(wanted)
+        return item
+
+    @staticmethod
+    async def _click_menu_item(page: Page, text: str, role: str = "menuitemradio") -> bool:
+        try:
+            item = await BrowserWorker._enabled_menu_item(page, text, role)
+            if item is None:
+                return False
             await item.click(timeout=2500)
             return True
         except PlaywrightError as exc:
@@ -2148,20 +2155,33 @@ class BrowserWorker:
             logger.warning("model selection not confirmed attempt=%d", attempt + 1)
         return False
 
-    async def _select_thinking_level(self, page: Page, level: str) -> bool:
+    async def _select_thinking_level(self, page: Page, level: str, model: str = "") -> bool:
         """Select Gemini's Thinking level, matching the visible Low/Medium/High text."""
         wanted = (level or "").strip().casefold()
         if wanted not in ("low", "medium", "high"):
             return False
         label = {"low": "Low", "medium": "Medium", "high": "High"}[wanted]
+        missing_controls = 0
         for attempt in range(2):
             if await self._open_mode_picker(page) is None:
                 continue
-            if not await self._click_menu_item(page, "Thinking level", "menuitem"):
+            # A menu limited to Auto can hide the thinking submenu entirely.
+            # Report the primary unavailable option rather than a generic 502.
+            if model:
+                await self._enabled_menu_item(page, self._model_display(model), "menuitemradio")
+            control = await self._enabled_menu_item(page, "Thinking level", "menuitem")
+            if control is None:
+                missing_controls += 1
                 try:
                     await page.keyboard.press("Escape")
                 except PlaywrightError:
                     pass
+                continue
+            try:
+                await control.click(timeout=2500)
+            except PlaywrightError as exc:
+                if self._page_error(exc):
+                    raise
                 continue
             # The thinking submenu animates in beside the model menu.
             await asyncio.sleep(0.5)
@@ -2188,6 +2208,8 @@ class BrowserWorker:
                 continue
             logger.info("thinking select: wanted=%s (applied)", label)
             return True
+        if missing_controls == 2:
+            raise PickerUnavailable(label)
         return False
 
     async def _checked_thinking(self, page: Page) -> str:
@@ -2393,7 +2415,7 @@ class BrowserWorker:
             before = account.sequence
             account._capture_event.clear()
             async with _preparation_stage("thinking", deadline):
-                thinking_selected = await self._select_thinking_level(page, request.thinking_level)
+                thinking_selected = await self._select_thinking_level(page, request.thinking_level, request.model)
                 self._check_page(account)
                 if request.thinking_level and not thinking_selected:
                     raise RuntimeError("Gemini thinking-level selection failed")
