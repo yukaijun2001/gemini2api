@@ -2371,7 +2371,10 @@ class AccountPool:
                             if event is None:
                                 break
                             event_type = event.get("type")
-                            if event_type == "delta":
+                            if event_type == "ready":
+                                # Selection succeeded; this is not a token or an answer.
+                                yield {"type": "ready"}
+                            elif event_type == "delta":
                                 delta = str(event.get("text") or "")
                                 if not delta:
                                     continue

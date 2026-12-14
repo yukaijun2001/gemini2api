@@ -439,6 +439,9 @@ async def log_capture_middleware(request: Request, call_next):
     error_msg = None
     if status >= 400:
         error_msg = f"HTTP {status}"
+        reason = response.headers.get("x-gateway-error")
+        if status == 422 and reason in ("model_unavailable", "thinking_level_unavailable"):
+            error_msg += f": {reason}"
 
     # 流式响应：call_next 返回时只是拿到了 StreamingResponse，生成还没开始（东京实测 neon 流式
     # 一律记成 2～5ms）。所以流式的日志改到整条流结束时才写，见下方 _LogWhenStreamEnds。

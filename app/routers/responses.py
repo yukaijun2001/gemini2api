@@ -23,6 +23,7 @@ from app.core.responses_protocol import (
     parse_responses_input, build_responses_object, new_response_id, ResponsesStreamEncoder,
 )
 from app.core.thinking_stream import HiddenThoughts, drop_thought_events
+from app.core.visible_output import has_visible_text
 from app.core.stream import iter_with_keepalive, SSE_KEEPALIVE_FRAME, sse_keepalive_during
 from app.routers.openai import _images_to_markdown
 from app.utils.tools import parse_tool_response_with_retry, estimate_tokens
@@ -30,6 +31,7 @@ from app.utils.prompt import extract_attachments
 
 logger = logging.getLogger(__name__)
 router = APIRouter(tags=["Responses"])
+_EMPTY_OUTPUT = 'Upstream returned no visible output or tool call'
 
 
 def _error(status: int, message: str, error_type: str = "invalid_request_error",
@@ -130,7 +132,8 @@ def _client_tools(tools, choice):
     return supported, custom
 
 
-async def _build_output_items(text: str, has_tools: bool, regenerate=None, *, custom=()) -> tuple[list[dict], str]:
+async def _build_output_items(text: str, has_tools: bool, regenerate=None, *, custom=(),
+                              image_markdown: str = '') -> tuple[list[dict], str]:
     """把模型原始回复文本组装成 Responses output 数组。返回 (output_items, 剩余文本估算用)。
 
     ``regenerate`` 为可选的「重新取一次模型文本」闭包：工具调用 JSON 畸形时用它重试
@@ -156,6 +159,12 @@ async def _build_output_items(text: str, has_tools: bool, regenerate=None, *, cu
                 })
             return output, ""
         text = parsed.get("content", text)
+    # Validate *after* parsing: the raw JSON wrapper can be nonempty while
+    # content is null, blank or composed entirely of formatting characters.
+    if image_markdown:
+        text = image_markdown + ('\n' + text.strip() if has_visible_text(text) else '')
+    if not has_visible_text(text):
+        raise ValueError(_EMPTY_OUTPUT)
     output.append({
         "id": f"msg_{uuid.uuid4().hex}", "type": "message", "role": "assistant",
         "status": "completed",
@@ -314,12 +323,10 @@ async def create_response(request: Request):
         else:
             return _generation_error(e)
 
-    text = result.get("text", "")
+    text = result.get("text") or ""
     # AI 生成图片：沿用 chat/completions 的既有做法，Markdown 图片链接嵌入文字内容（design §4.3）
     gen_images = result.get("images") or []
-    if gen_images:
-        md = _images_to_markdown(gen_images, request)
-        text = (md + "\n" + text.strip()) if text.strip() else md
+    md = _images_to_markdown(gen_images, request) if gen_images else ''
     async def _regenerate_for_tools() -> str:
         r = await generation_client.generate(prompt, resolved_model, "", attachments,
                                          gem_id=gem_id, account_id=gem_account_id,
@@ -327,9 +334,12 @@ async def create_response(request: Request):
         return r.get("text", "")
 
     try:
-        output, _ = await _build_output_items(text, has_tools, _regenerate_for_tools, custom=custom)
+        output, rendered = await _build_output_items(text, has_tools, _regenerate_for_tools,
+                                                     custom=custom, image_markdown=md)
     except ValueError as exc:
         return _generation_error(exc)
+    if md:
+        text = rendered
     thoughts = result.get("thoughts") or ""
     if show_thinking and thoughts:
         output = [{"type": "reasoning", "id": new_response_id().replace("resp_", "rs_"),
@@ -394,12 +404,10 @@ async def _stream_gemini_response(request, prompt, model, has_tools, attachments
             else:
                 yield _stream_failed(enc, e)
                 return
-        text = result.get("text", "")
+        text = result.get("text") or ""
         thoughts = result.get("thoughts") or ""
         gen_images = result.get("images") or []
-        if gen_images:
-            md = _images_to_markdown(gen_images, request)
-            text = (md + "\n" + text.strip()) if text.strip() else md
+        md = _images_to_markdown(gen_images, request) if gen_images else ''
         # 此处只发过 created/in_progress/keepalive，还没发任何 output 块，重试是安全的。
         async def _regenerate_for_tools() -> str:
             r = await generation_client.generate(prompt, model, "", attachments,
@@ -411,7 +419,7 @@ async def _stream_gemini_response(request, prompt, model, has_tools, attachments
         # in_progress/keepalive 已发），裸 await 会在已开的连接上制造一次远超单个 keepalive
         # 间隔的死寂（issue #10 followup F2）。用与上面 gen_task 相同的 task + keepalive 续心跳。
         build_task = asyncio.create_task(_build_output_items(text, has_tools, _regenerate_for_tools,
-                                                            custom=custom))
+                                                            custom=custom, image_markdown=md))
         try:
             async for ping in sse_keepalive_during(build_task):
                 yield ping
@@ -421,10 +429,12 @@ async def _stream_gemini_response(request, prompt, model, has_tools, attachments
                 build_task.exception()   # 取回异常，避免 asyncio 在 GC 时打印 "Task exception was never retrieved"
             raise
         try:
-            output, _ = build_task.result()
+            output, rendered = build_task.result()
         except ValueError as exc:
             yield _stream_failed(enc, exc)
             return
+        if md:
+            text = rendered
         if show_thinking and thoughts:
             output.insert(0, {'type': 'reasoning', 'id': f'rs_{uuid.uuid4().hex}', 'status': 'completed',
                               'summary': [{'type': 'summary_text', 'text': thoughts}]})
@@ -466,7 +476,7 @@ async def _stream_gemini_response(request, prompt, model, has_tools, attachments
     full_text = ""
     final_images = []
     thoughts = ""
-    streamed_any = False
+    leading = ""
     # 这条路径不逐帧转发思考（只在收尾的 reasoning 项里给出 final.thoughts），所以 thoughts
     # 事件一律在 iter_with_keepalive 之前滤掉：思考期间对保活计时器就是静默，到点照发保活帧。
     # 否则上游每隔几秒一个 thoughts 事件，整段思考期间一个保活帧都不发（见 thinking_stream）。
@@ -483,23 +493,30 @@ async def _stream_gemini_response(request, prompt, model, has_tools, attachments
                 continue
             if evt.get("type") == "delta":
                 delta = evt.get("text", "")
-                if delta:
-                    streamed_any = True
+                if isinstance(delta, str) and delta:
+                    # Don't mark whitespace as the first token. Preserve it if
+                    # real deltas follow, but don't let it mask a final-only answer.
+                    if not full_text:
+                        leading += delta
+                        if not has_visible_text(delta):
+                            continue
+                        delta, leading = leading, ""
                     full_text += delta
                     yield enc.text_delta(msg_id, 0, delta)
             elif evt.get("type") == "final":
                 result = evt
-                final_text = evt.get("text", full_text)
-                if final_text.startswith(full_text) and len(final_text) > len(full_text):
+                final_text = evt.get("text")
+                # A blank or shorter snapshot must never erase delivered text.
+                if has_visible_text(final_text) and final_text.startswith(full_text):
                     tail = final_text[len(full_text):]
                     if tail:
                         yield enc.text_delta(msg_id, 0, tail)
-                full_text = final_text
+                    full_text = final_text
                 final_images = evt.get("images") or []
                 thoughts = evt.get("thoughts") or ""
     except Exception as e:
         # 扩展思维链路径失败且尚未流出任何内容：退回非流式非思维链重试一次（超时不退回）
-        if not streamed_any and should_retry_without_thinking(e, extended_thinking):
+        if not full_text and should_retry_without_thinking(e, extended_thinking):
             logger.warning(f"extended-thinking stream failed, retrying normal: {e}")
             # 重试是一整轮非流式生成：用 task + keepalive 续心跳，别制造一段死寂
             retry_task = asyncio.create_task(gemini_client.generate(
@@ -518,7 +535,7 @@ async def _stream_gemini_response(request, prompt, model, has_tools, attachments
             except Exception as e2:
                 yield _stream_failed(enc, e2)
                 return
-            full_text = result.get("text", "")
+            full_text = result.get("text") if has_visible_text(result.get("text")) else ""
             final_images = result.get("images") or []
             if full_text:
                 yield enc.text_delta(msg_id, 0, full_text)
@@ -528,7 +545,14 @@ async def _stream_gemini_response(request, prompt, model, has_tools, attachments
 
     if final_images:
         md = _images_to_markdown(final_images, request)
-        full_text = (md + "\n" + full_text.strip()) if full_text.strip() else md
+        if md:
+            tail = ('\n' if full_text else '') + md
+            yield enc.text_delta(msg_id, 0, tail)
+            full_text += tail
+
+    if not has_visible_text(full_text):
+        yield _stream_failed(enc, ValueError(_EMPTY_OUTPUT))
+        return
 
     for frame in enc.text_message_end(msg_id, 0, full_text):
         yield frame

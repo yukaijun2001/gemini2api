@@ -24,7 +24,7 @@ import struct
 import time
 from collections import deque
 from collections.abc import AsyncIterator
-from contextlib import aclosing, asynccontextmanager
+from contextlib import AsyncExitStack, aclosing, asynccontextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -60,6 +60,12 @@ NOVNC_DIR = Path(os.getenv("NOVNC_DIR", "/usr/share/novnc"))
 # Per-account conversation -> page URL cache. Bounded: accounts can see hundreds
 # of conversations over their lifetime and the worker must not grow forever.
 MAX_CONVERSATION_CACHE = max(32, int(os.getenv("BROWSER_WORKER_MAX_CONVERSATIONS", "512")))
+
+# This is part of, not in addition to, the generation budget. It must not
+# restart when a menu takes time to hydrate or a navigation needs fallback.
+PREPARATION_TIMEOUT = 20.0
+NAVIGATION_TIMEOUT_MS = 5500
+NEW_CHAT_SETTLE_SECONDS = 1.5
 
 # Selectors for a rendered assistant message, spanning current and older Gemini
 # DOM revisions. They are matched inside one page.evaluate call.
@@ -169,6 +175,33 @@ class PickerUnavailable(RuntimeError):
         thinking = label.casefold() in ('low', 'medium', 'high', 'thinking level')
         self.code = 'thinking_level_unavailable' if thinking else 'model_unavailable'
         super().__init__(self.code)
+
+
+@asynccontextmanager
+async def _preparation_stage(stage: str, deadline: float):
+    """Time a fixed preparation stage, without logging request or page data."""
+    started = asyncio.get_running_loop().time()
+    code = "ok"
+    try:
+        if started >= deadline:
+            raise TimeoutError
+        async with asyncio.timeout_at(deadline):
+            yield
+    except PickerUnavailable as exc:
+        code = exc.code
+        raise
+    except (TimeoutError, PlaywrightTimeout):
+        code = "timeout"
+        raise TimeoutError("browser preparation timed out") from None
+    except asyncio.CancelledError:
+        code = "cancelled"
+        raise
+    except Exception:
+        code = "failed"
+        raise
+    finally:
+        elapsed_ms = (asyncio.get_running_loop().time() - started) * 1000
+        logger.info("browser preparation stage=%s elapsed_ms=%.0f code=%s", stage, elapsed_ms, code)
 
 
 class GenerateRequest(BaseModel):
@@ -1585,22 +1618,16 @@ class BrowserWorker:
             mapping.pop(next(iter(mapping)), None)
 
     @staticmethod
-    async def _wait_composer(page: Page, timeout_ms: int = 30000) -> None:
+    async def _wait_composer(page: Page, timeout_ms: int = 2500) -> None:
         try:
             await page.wait_for_selector(
                 "[contenteditable='true']:visible, textarea:visible",
                 state="visible", timeout=timeout_ms,
             )
+        except PlaywrightTimeout:
+            raise TimeoutError("Gemini composer did not become visible") from None
         except PlaywrightError as exc:
             raise RuntimeError("Gemini composer did not become visible") from exc
-
-    @staticmethod
-    async def _reload_quietly(page: Page) -> None:
-        """Restore a healthy Gemini document after a failed conversation load."""
-        try:
-            await page.reload(wait_until="domcontentloaded", timeout=60000)
-        except PlaywrightError:
-            pass
 
     @staticmethod
     def _capture_matches_prompt(item: CapturedRequest, prompt: str) -> bool:
@@ -1697,7 +1724,9 @@ class BrowserWorker:
                 return True
         # The banner link did not clear it; force a fresh document.
         try:
-            await page.reload(wait_until="domcontentloaded", timeout=60000)
+            await page.reload(wait_until="domcontentloaded", timeout=NAVIGATION_TIMEOUT_MS)
+        except PlaywrightTimeout:
+            raise TimeoutError("connection recovery timed out") from None
         except PlaywrightError:
             return False
         await asyncio.sleep(0.8)
@@ -1725,47 +1754,52 @@ class BrowserWorker:
         if page is None:
             raise RuntimeError("browser page is not available")
         base = self._gemini_url(account.auth_user)
-        errors: list[str] = []
-        for attempt in range(3):
+        home = urlsplit(base)
+        home_paths = {home.path.rstrip("/")}
+        if not account.auth_user and home_paths == {"/app"}:
+            home_paths.add("/u/0/app")
+        # Try the SPA action once. A swallowed click gets exactly one direct
+        # navigation; a missing link goes straight to that navigation.
+        for direct in (False, True):
             try:
-                link = page.locator(
-                    "a[aria-label='New chat'], a[aria-label='新对话'], "
-                    "button[aria-label='New chat'], button[aria-label='新对话'], "
-                    "button[aria-label*='New chat'], button[aria-label*='新对话']"
-                ).first
-                if await link.count():
-                    await link.click(timeout=4000)
+                if direct:
+                    await page.goto(base, wait_until="domcontentloaded", timeout=NAVIGATION_TIMEOUT_MS)
                 else:
-                    await page.goto(base, wait_until="domcontentloaded", timeout=60000)
+                    link = page.locator(
+                        "a[aria-label='New chat'], a[aria-label='新对话'], "
+                        "button[aria-label='New chat'], button[aria-label='新对话'], "
+                        "button[aria-label*='New chat'], button[aria-label*='新对话']"
+                    ).first
+                    if not await link.count():
+                        continue
+                    await link.click(timeout=1500)
                 await self._wait_composer(page)
-            except (PlaywrightError, RuntimeError) as exc:
+            except (PlaywrightError, RuntimeError, TimeoutError) as exc:
                 self._check_page(account)
-                errors.append(f"attempt {attempt + 1}: {exc}")
-                try:
-                    await page.goto(base, wait_until="domcontentloaded", timeout=60000)
-                    await self._wait_composer(page)
-                except (PlaywrightError, RuntimeError) as reload_error:
-                    self._check_page(account)
-                    errors.append(f"attempt {attempt + 1} reload: {reload_error}")
+                if self._page_error(exc):
+                    raise
+                if not direct:
                     continue
-            # Gemini keeps the old messages mounted for a moment while the SPA
-            # swaps chats; poll until the fresh chat has no visible answer.
-            count = -1
-            deadline = time.monotonic() + 6.0
+                if isinstance(exc, (PlaywrightTimeout, TimeoutError)):
+                    raise TimeoutError("fresh conversation navigation timed out") from None
+                raise RuntimeError("could not open a fresh Gemini conversation") from exc
+
+            # A stale chat can temporarily have no visible answer while the SPA
+            # remounts. Require both the expected home URL and a readable, empty
+            # history after every navigation. Never treat a DOM error as empty.
+            deadline = time.monotonic() + NEW_CHAT_SETTLE_SECONDS
             while True:
-                count, _ = await self._model_snapshot(
-                    page, MODEL_TEXT_SELECTORS, strict=True,
-                )
-                if count == 0:
-                    return
+                self._check_page(account)
+                current = urlsplit(page.url)
+                if (current.scheme == home.scheme and current.netloc == home.netloc
+                        and current.path.rstrip("/") in home_paths):
+                    count, _ = await self._model_snapshot(page, MODEL_TEXT_SELECTORS, strict=True)
+                    if count == 0:
+                        return
                 if time.monotonic() >= deadline:
                     break
-                await asyncio.sleep(0.25)
-            errors.append(f"attempt {attempt + 1}: {count} assistant messages still visible")
-        raise RuntimeError(
-            "could not open a fresh Gemini conversation without previous messages "
-            f"({'; '.join(errors[-3:])})"
-        )
+                await asyncio.sleep(0.15)
+        raise TimeoutError("fresh conversation did not become empty")
 
     async def _open_conversation(self, account: AccountBrowser, cid: str, target: str) -> None:
         """Navigate to exactly one conversation and prove its history rendered.
@@ -1782,36 +1816,31 @@ class BrowserWorker:
         for attempt in range(2):
             try:
                 if page.url.split("#", 1)[0].rstrip("/") != wanted:
-                    await page.goto(target, wait_until="domcontentloaded", timeout=60000)
+                    await page.goto(target, wait_until="domcontentloaded", timeout=NAVIGATION_TIMEOUT_MS)
                 await self._wait_composer(page)
             except (PlaywrightError, RuntimeError) as exc:
                 self._check_page(account)
+                if self._page_error(exc):
+                    raise
+                if isinstance(exc, PlaywrightTimeout):
+                    raise TimeoutError("conversation navigation timed out") from None
                 if attempt == 1:
-                    await self._reload_quietly(page)
-                    raise RuntimeError(f"could not open Gemini conversation {cid}") from exc
+                    raise RuntimeError("could not open Gemini conversation") from exc
                 continue
-            deadline = time.monotonic() + 25.0
-            rendered = 0
-            last_len = 0
+            deadline = time.monotonic() + 3.0
             while time.monotonic() < deadline:
                 if cid and self._conversation_cid(page.url) != cid:
                     break
                 rendered, last_text = await self._model_snapshot(
                     page, MODEL_TEXT_SELECTORS, strict=True,
                 )
-                last_len = len(last_text or "")
-                if rendered > 0 and last_len > 0:
+                if rendered > 0 and last_text:
                     return
                 await asyncio.sleep(0.3)
             if attempt == 1:
-                await self._reload_quietly(page)
-                raise RuntimeError(
-                    f"Gemini conversation {cid} did not render its history "
-                    f"(messages={rendered}, last_text_len={last_len}, url={page.url})"
-                )
-            # A deleted/expired conversation redirects to /app. Retry once; if
-            # it still does not land on the requested chat, fail closed. The
-            # gateway then resends the full history as a new conversation.
+                raise TimeoutError("Gemini conversation did not render its history")
+            # A missing conversation can redirect to /app. Retry navigation
+            # once, never submit a follow-up into a different conversation.
 
     async def _prepare_conversation(self, account: AccountBrowser, key: str) -> None:
         """Switch the persistent page to the requested conversation or a new chat.
@@ -1836,16 +1865,8 @@ class BrowserWorker:
         elif key:
             target = account.conversation_urls.get(key, "")
         if target:
-            logger.info(
-                "switch conversation account=%s key=%r cid=%s target=%s",
-                account.account_id, key[:160], cid, target.split("?")[0],
-            )
             await self._open_conversation(account, cid or self._conversation_cid(target), target)
         else:
-            logger.info(
-                "switch conversation account=%s key=%r mode=new-chat",
-                account.account_id, key[:160],
-            )
             await self._open_new_chat(account)
         if account.page is None:
             raise RuntimeError("Gemini browser page closed while switching conversations")
@@ -1909,7 +1930,7 @@ class BrowserWorker:
             "button[aria-label*='模型选择']:visible, button[aria-label*='模式选择']:visible"
         ).first
 
-    async def _wait_mode_picker(self, page: Page, timeout: float = 10.0):
+    async def _wait_mode_picker(self, page: Page, timeout: float = 3.0):
         """Wait for the composer's mode picker after a fresh app load.
 
         The composer becomes visible before the picker is hydrated; selecting a
@@ -2017,6 +2038,21 @@ class BrowserWorker:
             "遇到错误",
         ))
 
+    async def _reload_picker(self, page: Page) -> None:
+        """Reloading the picker must not invalidate the verified chat boundary."""
+        previous = urlsplit(page.url)
+        await page.reload(wait_until="domcontentloaded", timeout=NAVIGATION_TIMEOUT_MS)
+        await self._wait_composer(page)
+        current = urlsplit(page.url)
+        if (current.scheme, current.netloc, current.path) != (previous.scheme, previous.netloc, previous.path):
+            raise RuntimeError("conversation changed while preparing model picker")
+        count, text = await self._model_snapshot(page, MODEL_TEXT_SELECTORS, strict=True)
+        if self._conversation_cid(page.url):
+            if not count or not text:
+                raise RuntimeError("conversation not restored while preparing model picker")
+        elif count:
+            raise RuntimeError("fresh conversation not empty after picker reload")
+
     async def _select_model(self, page: Page, model: str) -> bool:
         """Select the model, reloading once if the page is visibly degraded."""
         if await self._select_model_once(page, model):
@@ -2026,11 +2062,7 @@ class BrowserWorker:
         logger.warning(
             "model selection failed on a degraded Gemini page; reloading and retrying"
         )
-        try:
-            await page.reload(wait_until="domcontentloaded", timeout=60000)
-            await asyncio.sleep(1.0)
-        except PlaywrightError:
-            return False
+        await self._reload_picker(page)
         return await self._select_model_once(page, model)
 
     async def _select_model_once(self, page: Page, model: str) -> bool:
@@ -2040,26 +2072,17 @@ class BrowserWorker:
             return False
         opener = await self._wait_mode_picker(page)
         if opener is None:
-            # A new chat occasionally paints the composer before Angular
-            # hydrates the mode picker. A reload of the just-opened /app chat
-            # is safe (conversation id is already in the URL) and recovers the
-            # picker that otherwise stays missing for the whole request.
-            logger.warning("model picker not found after 10s; reloading once")
-            try:
-                await page.reload(wait_until="domcontentloaded", timeout=30000)
-                await asyncio.sleep(0.8)
-            except PlaywrightError:
-                pass
+            # A new chat can paint the composer before the picker is hydrated.
+            logger.warning("model picker not found; reloading once")
+            await self._reload_picker(page)
             opener = await self._wait_mode_picker(page)
         if opener is None:
-            logger.warning("model picker not found (wanted %s)", wanted)
-            return False
+            raise TimeoutError("model picker did not become available")
         try:
             label = (await opener.get_attribute("aria-label")) or ""
         except PlaywrightError:
             return False
         short = wanted.replace("4 ", "").strip()
-        logger.info("model select: wanted=%s picker_before=%r", wanted, label)
         if short and short.casefold() in label.casefold():
             return True
         for attempt in range(2):
@@ -2121,12 +2144,8 @@ class BrowserWorker:
             except PlaywrightError:
                 pass
             if wanted.casefold() in checked.casefold():
-                logger.info("model select: attempt=%s checked=%r", attempt + 1, checked)
                 return True
-            logger.warning(
-                "model selection retry %s: wanted %s, checked %r",
-                attempt + 1, wanted, checked,
-            )
+            logger.warning("model selection not confirmed attempt=%d", attempt + 1)
         return False
 
     async def _select_thinking_level(self, page: Page, level: str) -> bool:
@@ -2342,89 +2361,81 @@ class BrowserWorker:
                               request: GenerateRequest) -> AsyncIterator[dict[str, Any]]:
         """Submit through the real Gemini page and stream the rendered answer.
 
-        Yields ``start``, ``delta`` (incremental rendered text), ``ping`` while
-        the model is thinking, and one ``final`` event with the captured request
-        metadata. ``generate`` below joins the deltas for the non-stream route.
+        ``start`` opens the transport. ``ready`` confirms preparation and
+        selections before any user input. The non-stream wrapper waits for final.
         """
         yield {"type": "start"}
-        async with self._page_operation(account):
-            t_start = time.monotonic()
-            if not account.expected_email:
-                raise RuntimeError("Gemini browser account identity has not been configured")
-            if account.page is None:
-                raise RuntimeError("browser page is not available")
-            before = account.sequence
-            account._capture_event.clear()
-            page = account.page
-            if not account.identity_verified:
-                await self._verify_page_identity(account, account.expected_email)
-            if not account.identity_verified or account.page is None:
-                raise RuntimeError("Gemini browser account identity verification failed")
-            await self._prepare_conversation(account, request.conversation_id)
-            page = account.page
-            if page is None or not account.identity_verified:
-                raise RuntimeError("Gemini browser page closed while switching conversations")
-            await self._clear_restored_draft(page)
+        deadline = asyncio.get_running_loop().time() + min(PREPARATION_TIMEOUT, request.timeout_ms / 1000)
+        async with AsyncExitStack() as stack:
+            # Only time acquisition, never hold a timer across a yielded event.
+            # _page_operation releases/retires the page only for a lock owner.
+            async with _preparation_stage("queue", deadline):
+                await stack.enter_async_context(self._page_operation(account))
+            async with _preparation_stage("conversation", deadline):
+                t_start = time.monotonic()
+                if not account.expected_email:
+                    raise RuntimeError("Gemini browser account identity has not been configured")
+                if account.page is None:
+                    raise RuntimeError("browser page is not available")
+                before = account.sequence
+                account._capture_event.clear()
+                page = account.page
+                if not account.identity_verified:
+                    await self._verify_page_identity(account, account.expected_email)
+                if not account.identity_verified or account.page is None:
+                    raise RuntimeError("Gemini browser account identity verification failed")
+                await self._prepare_conversation(account, request.conversation_id)
+                page = account.page
+                if page is None or not account.identity_verified:
+                    raise RuntimeError("Gemini browser page closed while switching conversations")
+                await self._clear_restored_draft(page)
             t_prepare = time.monotonic()
             before = account.sequence
             account._capture_event.clear()
-            thinking_selected = await self._select_thinking_level(page, request.thinking_level)
-            self._check_page(account)
+            async with _preparation_stage("thinking", deadline):
+                thinking_selected = await self._select_thinking_level(page, request.thinking_level)
+                self._check_page(account)
+                if request.thinking_level and not thinking_selected:
+                    raise RuntimeError("Gemini thinking-level selection failed")
             t_thinking = time.monotonic()
             # Gemini's mode picker can reset the model when the thinking
             # submenu is used. Select thinking first, then put the requested
             # model back so the send uses the model the caller asked for.
-            model_selected = await self._select_model(page, request.model)
-            self._check_page(account)
-            t_model = time.monotonic()
-            model_active = ""
-            if model_selected:
-                # Gemini resets the picker label to Auto as soon as a turn is
-                # sent, so reading it here would always say Auto even though
-                # the selected model was applied. `_select_model` already
-                # verified the checked menu entry; report that verified value.
-                model_active = self._model_display(request.model)
-            else:
-                try:
-                    opener = self._mode_picker(page)
-                    if await opener.count():
-                        model_active = (await opener.get_attribute("aria-label")) or ""
-                except PlaywrightError:
-                    pass
-            if (not model_selected
-                    and str(request.model or "").strip().casefold()
-                    not in ("", "auto", "gemini-auto")):
-                raise RuntimeError(
-                    f"Gemini model selection failed (wanted {request.model}, "
-                    f"active {model_active or 'unknown'})"
-                )
-            if request.thinking_level and not thinking_selected:
-                raise RuntimeError(
-                    f"Gemini thinking-level selection failed (wanted {request.thinking_level})"
-                )
-            # Menus / popovers / update banners can stay on top of the composer
-            # after the mode-picker interaction. Dismiss them before typing.
-            for _ in range(3):
-                try:
-                    await page.keyboard.press("Escape")
-                except PlaywrightError:
-                    pass
-                await asyncio.sleep(0.12)
-            await self._dismiss_gemini_overlays(page)
-            await asyncio.sleep(0.15)
-            composer = page.locator(_RICH_EDITOR).last
-            if not await composer.count():
-                composer = page.get_by_role(
-                    "textbox", name=re.compile(r"Enter a prompt for Gemini|Ask Gemini|输入", re.I)
-                ).last
-            if not await composer.count():
-                composer = page.locator(
-                    "[role='textbox'][contenteditable='true']:visible, textarea:visible"
-                ).last
-                try:
-                    await composer.wait_for(state="visible", timeout=4000)
-                except PlaywrightError as exc:
-                    raise RuntimeError("Gemini composer not found") from exc
+            async with _preparation_stage("model", deadline):
+                model_selected = await self._select_model(page, request.model)
+                self._check_page(account)
+                t_model = time.monotonic()
+                if request.model.strip() and not model_selected:
+                    raise RuntimeError("Gemini model selection failed")
+                model_active = self._model_display(request.model) if model_selected else ""
+            async with _preparation_stage("composer", deadline):
+                # Menus / popovers / update banners can stay on top of the composer
+                # after the mode-picker interaction. Dismiss them before typing.
+                for _ in range(3):
+                    try:
+                        await page.keyboard.press("Escape")
+                    except PlaywrightError:
+                        pass
+                    await asyncio.sleep(0.12)
+                await self._dismiss_gemini_overlays(page)
+                await asyncio.sleep(0.15)
+                composer = page.locator(_RICH_EDITOR).last
+                if not await composer.count():
+                    composer = page.get_by_role(
+                        "textbox", name=re.compile(r"Enter a prompt for Gemini|Ask Gemini|输入", re.I)
+                    ).last
+                if not await composer.count():
+                    composer = page.locator(
+                        "[role='textbox'][contenteditable='true']:visible, textarea:visible"
+                    ).last
+                    try:
+                        await composer.wait_for(state="visible", timeout=2500)
+                    except PlaywrightTimeout:
+                        raise TimeoutError("Gemini composer did not become visible") from None
+                    except PlaywrightError as exc:
+                        raise RuntimeError("Gemini composer not found") from exc
+                self._check_page(account)
+            yield {"type": "ready"}
             await self._fill_composer(page, composer, request.prompt)
             send = page.locator("button[aria-label*='Send'], button[aria-label*='发送']").first
             for _ in range(40):

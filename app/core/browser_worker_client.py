@@ -10,11 +10,13 @@ from __future__ import annotations
 import json
 import re
 from collections.abc import AsyncIterator
-from contextlib import asynccontextmanager
+from contextlib import aclosing, asynccontextmanager
 from typing import Any
 from urllib.parse import quote
 
 import httpx
+
+from app.core.stream import pending_chat_admission
 
 # Browser worker is a separate Docker build. Keep this in sync with GenerateRequest.
 MAX_WORKER_PROMPT_CHARS = 200_000
@@ -36,7 +38,7 @@ class BrowserWorkerError(RuntimeError):
 
     status_code = 502
 
-    def __init__(self, message: str, *, status_code: int | None = None):
+    def __init__(self, message: str, *, status_code: int | None = None, code: str | None = None):
         if status_code is None:
             # Older callers passed the HTTP status only as a fixed prefix.
             match = re.match(r"browser-worker HTTP (\d{3})\b", message)
@@ -45,6 +47,7 @@ class BrowserWorkerError(RuntimeError):
         else:
             message = f"browser-worker HTTP {status_code}: {message}"
         self.status_code = status_code or 502
+        self.selection_code = code if self.status_code == 422 and _selection_message(code) else None
         super().__init__(message)
 
     @property
@@ -126,7 +129,8 @@ class BrowserWorkerClient:
             message = "request body too large; reduce the message history or tool definitions"
         else:
             message = str(detail if detail is not None else response.text)[:500]
-        raise BrowserWorkerError(message, status_code=response.status_code)
+        code = detail.get('code') if isinstance(detail, dict) else None
+        raise BrowserWorkerError(message, status_code=response.status_code, code=code)
 
     async def _post(self, path: str, payload: dict[str, Any], timeout: float | None = None) -> dict[str, Any]:
         async with _transport(timeout or self.timeout) as client:
@@ -170,6 +174,20 @@ class BrowserWorkerClient:
     async def generate(self, account_id: str, prompt: str, timeout_ms: int, *,
                        model: str = "", conversation_id: str = "",
                        thinking_level: str = "") -> dict[str, Any]:
+        # Buffered Chat still needs the admission signal before its first
+        # keepalive. Use ONE worker call; only the final result reaches the
+        # tool parser, never the unparsed JSON deltas.
+        ready = pending_chat_admission()
+        if ready is not None:
+            events = self.generate_stream(account_id, prompt, timeout_ms, model=model,
+                                          conversation_id=conversation_id, thinking_level=thinking_level)
+            async with aclosing(events):
+                async for event in events:
+                    if event.get('type') == 'ready':
+                        ready.set()
+                    elif event.get('type') == 'final':
+                        return event
+            raise BrowserWorkerError('browser stream ended without a final result')
         path = f"/accounts/{quote(str(account_id), safe='')}/generate"
         return await self._post(path, {
             "prompt": prompt, "timeout_ms": timeout_ms, "model": model,
@@ -219,7 +237,8 @@ class BrowserWorkerClient:
                             raise BrowserWorkerError("worker request timed out", status_code=504)
                         if isinstance(status, int) and 400 <= status < 500:
                             message = _selection_message(event.get("code")) if status == 422 else None
-                            raise BrowserWorkerError(message or "worker request rejected", status_code=status)
+                            raise BrowserWorkerError(message or "worker request rejected", status_code=status,
+                                                     code=event.get('code'))
                         raise BrowserWorkerError(
                             str(event.get("error") or "browser stream error")
                         )

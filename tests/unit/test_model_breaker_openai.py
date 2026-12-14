@@ -222,7 +222,7 @@ def test_nonstream_does_not_retry_the_fallback_after_an_empty_gemini_answer(worl
     world.fallback_result = None
     world.gemini_answer = {"text": "", "images": [], "conversation_id": ""}
     status, body = _chat(world)
-    assert status == 200
+    assert status == 502 and body['error']['type'] == 'upstream_error'
     assert len(world.fallback) == 1
 
 

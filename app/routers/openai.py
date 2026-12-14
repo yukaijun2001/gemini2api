@@ -25,7 +25,9 @@ from app.core.api_forwarder import empty_upstream_error, forward_to_provider, op
 from app.core.request_timing import current_request_timing, openai_chat_has_content, track_first_content
 from app.core.worker_budget import WorkerBudgetExceeded, within_budget, worker_deadline
 from app.core.browser_worker_client import BrowserWorkerError
-from app.core.fallback import fallback_enabled, is_empty_result, get_fallback_entries, openai_data_is_empty
+from app.core.chat_admission import BrowserChatResponse, READY_FRAME, SELECTION_PARAMS
+from app.core.visible_output import has_visible_text
+from app.core.fallback import fallback_enabled, get_fallback_entries, openai_data_is_empty
 from app.core.conversation_store import conversation_store
 from app.core.gemini_client import (GENERATION_ERRORS,
                                     PinnedAccountUnavailable, _resolve_model,
@@ -708,23 +710,24 @@ async def chat_completions(req: ChatRequest, request: Request, response: Respons
     # 模型熔断（规格 C.6）：族由这一轮最终要发给谷歌的模型解析（模型映射、Gem 的 base_model 之后）
     # The breaker may try the configured fallback *before* the first pool call.
     # It must not obtain a fresh timeout for every candidate.
-    worker_deadline(gemini_client, attachments, gem_id)
+    admission = worker_deadline(gemini_client, attachments, gem_id)
     breaker = _BreakerGate(request, resolved_model, prompt)
 
     if req.stream:
         # 两条流式路径在各自的 SSE 生成器里判断（role 首帧之后、调谷歌之前，规格 I.8）
-        return StreamingResponse(
-            track_first_content(_released_after(
-                _stream_response(prompt, resolved_model, has_tools, gemini_conv_id, conv, messages_raw, req.model,
-                                 attachments, _image_base(request), request, req, gem_id, account_id,
-                                 extended_thinking=extended_thinking, show_thinking=show_thinking,
-                                 gem_account_id=gem_account_id, breaker=breaker, remember=remember,
-                                 full_prompt=context.prompt, generation_client=generation_client),
-                breaker,
-            ), openai_chat_has_content),
-            media_type="text/event-stream",
-            headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no", **context.headers()},
+        events = _released_after(
+            _stream_response(prompt, resolved_model, has_tools, gemini_conv_id, conv, messages_raw, req.model,
+                             attachments, _image_base(request), request, req, gem_id, account_id,
+                             extended_thinking=extended_thinking, show_thinking=show_thinking,
+                             gem_account_id=gem_account_id, breaker=breaker, remember=remember,
+                             full_prompt=context.prompt, generation_client=generation_client),
+            breaker,
         )
+        headers = {"Cache-Control": "no-cache", "X-Accel-Buffering": "no", **context.headers()}
+        if admission is not None:
+            return BrowserChatResponse(events, media_type="text/event-stream", headers=headers)
+        return StreamingResponse(track_first_content(events, openai_chat_has_content),
+                                 media_type="text/event-stream", headers=headers)
 
     response.headers.update(context.headers())
     if breaker.check():
@@ -784,23 +787,24 @@ async def chat_completions(req: ChatRequest, request: Request, response: Respons
                 if fb is not None:
                     return JSONResponse(content=fb)
                 status, err_type, retry_after = classify_error(err)
-                headers = {"Retry-After": str(retry_after)} if retry_after else None
-                return JSONResponse(
-                    status_code=status,
-                    content={"error": {"message": str(err), "type": err_type}},
-                    headers=headers,
-                )
+                headers = {"Retry-After": str(retry_after)} if retry_after else {}
+                error = {"message": str(err), "type": err_type}
+                if isinstance(err, BrowserWorkerError) and err.selection_code:
+                    headers["X-Gateway-Error"] = err.selection_code
+                    error.update(code=err.selection_code, param=SELECTION_PARAMS[err.selection_code])
+                return JSONResponse(status_code=status, content={"error": error}, headers=headers)
     finally:
         # 谷歌这一轮的调用（含退回不思考、完整历史重试）结束了：探测位必须在 finally 里释放（规格 C.3）
         breaker.release_probe()
 
     # Gemini 返回空响应（无文本、无图）→ 第三方兜底（开关关闭/无候选时返回 None，零回归）
-    if is_empty_result(result):
+    if _empty_answer(result):
         fb = await _fallback()
         if fb is not None:
             return JSONResponse(content=fb)
+        return empty_upstream_error()
 
-    text = result.get("text", "")
+    text = result.get("text") or ""
     # AI 生成图片：图片在前，紧跟文字描述（单换行，不留多余空行）
     gen_images = result.get("images") or []
     if gen_images:
@@ -808,6 +812,21 @@ async def chat_completions(req: ChatRequest, request: Request, response: Respons
         text = (md + "\n" + text.strip()) if text.strip() else md
     new_conv_id = result.get("conversation_id", "")
     completion_id = f"chatcmpl-{uuid.uuid4().hex[:24]}"
+
+    if has_tools:
+        regenerated = {}
+
+        async def _regenerate_for_tools() -> str:
+            # 续接时同样钉会话的账号：带着续接参数落到别的账号就接不上
+            r = await generation_client.generate(prompt, resolved_model, gemini_conv_id, attachments,
+                                             gem_id=gem_id, account_id=account_id,
+                                             extended_thinking=extended_thinking)
+            regenerated["result"] = r
+            return r.get("text", "")
+
+        parsed = await parse_tool_response_with_retry(text, _regenerate_for_tools)
+        if parsed["type"] != "tool_calls" and not has_visible_text(parsed.get("content", text)):
+            return empty_upstream_error()
 
     # 持久化对话
     if new_conv_id and req.store is not False and not _chat_user(req):
@@ -828,17 +847,6 @@ async def chat_completions(req: ChatRequest, request: Request, response: Respons
         await _forget_resume_point(conv)
 
     if has_tools:
-        regenerated = {}
-
-        async def _regenerate_for_tools() -> str:
-            # 续接时同样钉会话的账号：带着续接参数落到别的账号就接不上
-            r = await generation_client.generate(prompt, resolved_model, gemini_conv_id, attachments,
-                                             gem_id=gem_id, account_id=account_id,
-                                             extended_thinking=extended_thinking)
-            regenerated["result"] = r
-            return r.get("text", "")
-
-        parsed = await parse_tool_response_with_retry(text, _regenerate_for_tools)
         await _adopt_regenerated_resume_point(conv, regenerated, parsed)
         if parsed["type"] == "tool_calls":
             tool_calls = []
@@ -966,6 +974,7 @@ async def _stream_response(prompt: str, model: str, has_tools: bool, gemini_conv
     source = None
     final_images = []
     streamed_any = False
+    pending_space = ""
     emitted_thoughts = ""  # 已发出的思维链前缀，用于跟已知累积 thoughts 做前缀 diff 只发增量
     # 不回传时（客户端没要求思考、是按默认档开的）思考只进内部记账，一个字都不进 SSE。
     # 过滤放在 iter_with_keepalive 之前：思考期间对保活计时器来说就是静默，到点照发保活帧
@@ -981,9 +990,20 @@ async def _stream_response(prompt: str, model: str, has_tools: bool, gemini_conv
             if _kind == "ping":
                 yield SSE_KEEPALIVE_FRAME
                 continue
+            if evt.get("type") == "ready":
+                yield READY_FRAME
+                continue
             if evt.get("type") == "delta":
-                # generate_stream 现在是严格 append-only（不再发 _replace），delta 总是新增尾部
-                delta = evt.get("text", "")
+                # A whitespace-only preview is not a committed prefix. Some
+                # renderers replace it entirely in their final event.
+                delta = evt.get("text")
+                if not isinstance(delta, str):
+                    continue
+                if not full_text and not has_visible_text(delta):
+                    pending_space += delta
+                    continue
+                delta = pending_space + delta
+                pending_space = ""
                 full_text += delta
                 if delta:
                     streamed_any = True
@@ -1021,7 +1041,9 @@ async def _stream_response(prompt: str, model: str, has_tools: bool, gemini_conv
                 # else: divergent/shrunk final thoughts — reasoning already streamed; do NOT re-emit whole (avoid duplicate)
                 # final.text 是过滤完占位串的完整文本，可能比已流出的 full_text 多出
                 # （流式时被 hold 住的尾部）。补发缺失尾部，保证客户端拿到完整内容。
-                final_text = evt.get("text", full_text)
+                final_text = evt.get("text")
+                if not has_visible_text(final_text):
+                    final_text = full_text
                 if final_text.startswith(full_text) and len(final_text) > len(full_text):
                     tail = final_text[len(full_text):]
                     full_text = final_text
@@ -1031,8 +1053,7 @@ async def _stream_response(prompt: str, model: str, has_tools: bool, gemini_conv
                             choices=[StreamChoice(delta=StreamDelta(content=tail))],
                         )
                         yield format_sse(chunk.model_dump())
-                else:
-                    full_text = final_text
+                # A divergent final cannot replace content already sent.
                 new_conv_id = evt.get("conversation_id", "")
                 source = evt
                 new_account_id = evt.get("account_id") or ""
@@ -1092,7 +1113,7 @@ async def _stream_response(prompt: str, model: str, has_tools: bool, gemini_conv
                 return
             # 重试拿到的正文要真的发出去。过去这里只赋值给 full_text（只进了持久化），
             # 客户端看到的是 role 首帧 + finish_reason=stop 的空回答。
-            if full_text:
+            if has_visible_text(full_text):
                 streamed_any = True
                 chunk = StreamChunk(
                     id=completion_id, model=model_name,
@@ -1112,7 +1133,7 @@ async def _stream_response(prompt: str, model: str, has_tools: bool, gemini_conv
             return
 
     # Gemini 真流式整条为空（只发过 role 首帧，未流出任何内容）→ 第三方兜底
-    if not streamed_any and not (full_text or "").strip() and not final_images:
+    if not streamed_any and not has_visible_text(full_text) and not final_images:
         emitted = False
         async for chunk in _fallback_stream(conv, request, req, messages_raw, model, completion_id, model_name,
                                             breaker=breaker):
@@ -1132,6 +1153,10 @@ async def _stream_response(prompt: str, model: str, has_tools: bool, gemini_conv
             choices=[StreamChoice(delta=StreamDelta(content=tail))],
         )
         yield format_sse(chunk.model_dump())
+
+    if not has_visible_text(full_text):
+        yield _empty_answer_chunk()
+        return
 
     # 持久化对话（与 buffered 子路径一致：流式只存 assistant，
     # 多轮续接靠 gemini_conv_id，user 消息已在请求里）
@@ -1159,6 +1184,14 @@ async def _stream_response(prompt: str, model: str, has_tools: bool, gemini_conv
         yield frame
 
 
+def _empty_answer(result) -> bool:
+    return not isinstance(result, dict) or (not result.get("images") and not has_visible_text(result.get("text")))
+
+
+def _empty_answer_chunk() -> str:
+    return _err_chunk(BrowserWorkerError("Upstream returned no visible answer, image or tool call"))
+
+
 def _err_chunk(exc: Exception) -> str:
     """真实上游失败不能伪装成正常回答（与 v1.6.35 在 Claude 侧修的 defect ② 同类，
     这里补 OpenAI 协议的残留）：此前发 content:"Error: ..." + finish_reason="stop"，
@@ -1170,6 +1203,9 @@ def _err_chunk(exc: Exception) -> str:
     兜底也未命中时才会被触达；已流出的内容不受影响（不回退已发内容）。"""
     status, err_type, _retry_after = classify_error(exc)
     chunk = {"error": {"message": str(exc), "type": err_type, "code": status}}
+    if isinstance(exc, BrowserWorkerError) and exc.selection_code:
+        chunk["error"]["reason"] = exc.selection_code
+        chunk["error"]["param"] = SELECTION_PARAMS[exc.selection_code]
     return format_sse(chunk) + "data: [DONE]\n\n"
 
 
@@ -1275,7 +1311,7 @@ async def _stream_response_buffered(prompt: str, model: str, has_tools: bool, ge
             return
 
     # Gemini 返回空响应（无文本、无图）→ 第三方兜底（此前只发过 role 首帧 + keepalive，可安全改流）
-    if is_empty_result(result):
+    if _empty_answer(result):
         emitted = False
         async for chunk in _fallback_stream(conv, request, req, messages_raw, model, completion_id, model_name,
                                             breaker=breaker):
@@ -1283,24 +1319,15 @@ async def _stream_response_buffered(prompt: str, model: str, has_tools: bool, ge
             yield chunk
         if emitted:
             return
+        yield _empty_answer_chunk()
+        return
 
-    text = result.get("text", "")
+    text = result.get("text") or ""
     gen_images = result.get("images") or []
     if gen_images:
         md = _images_md_from_base(gen_images, base_url)
         text = (md + "\n" + text.strip()) if text.strip() else md
     new_conv_id = result.get("conversation_id", "")
-
-    if new_conv_id:
-        conv = await _conversation_for_stream(conv, req, model)
-    if new_conv_id and conv:
-        conv.gemini_conv_id = new_conv_id
-        conv.account_id = result.get("account_id") or ""
-        conv.add_message("assistant", text)
-        await conversation_store.update(conv)
-    elif not new_conv_id:
-        # Gemini 答了这一轮却没给出可用的续接点：旧的续接点已经落后，作废
-        await _forget_resume_point(conv)
 
     if has_tools:
         regenerated = {}
@@ -1325,6 +1352,22 @@ async def _stream_response_buffered(prompt: str, model: str, has_tools: bool, ge
                 parse_task.exception()   # 取回异常，避免 asyncio 在 GC 时打印 "Task exception was never retrieved"
             raise
         parsed = parse_task.result()
+        if parsed["type"] != "tool_calls" and not has_visible_text(parsed.get("content", text)):
+            yield _empty_answer_chunk()
+            return
+
+    if new_conv_id:
+        conv = await _conversation_for_stream(conv, req, model)
+    if new_conv_id and conv:
+        conv.gemini_conv_id = new_conv_id
+        conv.account_id = result.get("account_id") or ""
+        conv.add_message("assistant", text)
+        await conversation_store.update(conv)
+    elif not new_conv_id:
+        # Gemini 答了这一轮却没给出可用的续接点：旧的续接点已经落后，作废
+        await _forget_resume_point(conv)
+
+    if has_tools:
         await _adopt_regenerated_resume_point(conv, regenerated, parsed)
         if parsed["type"] == "tool_calls":
             calls = []

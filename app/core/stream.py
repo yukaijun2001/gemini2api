@@ -1,6 +1,7 @@
 import asyncio
 import contextlib
 import json
+from contextvars import ContextVar
 from typing import Any, AsyncGenerator, AsyncIterator
 
 
@@ -20,6 +21,25 @@ def format_sse(data: dict | str) -> str:
 
 SSE_KEEPALIVE_INTERVAL: float = 10.0
 SSE_KEEPALIVE_FRAME: str = ": ping\n\n"
+
+# A tool-using Chat request buffers the answer to parse its JSON, but it must
+# not hide the browser's selection acknowledgement from the HTTP layer.
+_chat_ready: ContextVar[asyncio.Event | None] = ContextVar('chat_ready', default=None)
+
+
+@contextlib.contextmanager
+def chat_admission():
+    signal = asyncio.Event()
+    token = _chat_ready.set(signal)
+    try:
+        yield signal
+    finally:
+        _chat_ready.reset(token)
+
+
+def pending_chat_admission() -> asyncio.Event | None:
+    signal = _chat_ready.get()
+    return signal if signal is not None and not signal.is_set() else None
 
 
 async def iter_with_keepalive(agen, interval: float | None = None) -> AsyncIterator[tuple[str, Any]]:

@@ -78,7 +78,14 @@ def test_failed_worker_not_repeated_for_history_or_thinking(gem_client, monkeypa
     response = gem_client.post(path, headers={"Authorization": "Bearer sk-test-key"}, json=data)
     assert attempts == ["medium"], (response.status_code, response.text[:300])
     assert all(a.active_requests == 0 and a.status == AccountStatus.ACTIVE for a in pool._accounts)
-    assert response.status_code == (200 if stream else status)
+    # Browser Chat has not committed SSE headers until the picker's ready
+    # event. Responses still reports its failure after response.created.
+    started = stream and path.endswith('responses')
+    assert response.status_code == (200 if started else status)
+    if not started:
+        assert response.headers['content-type'].startswith('application/json')
+        assert response.json()['error']['type'] == ('timeout_error' if status == 504 else 'api_error')
+        assert '[DONE]' not in response.text
     assert ("timeout_error" if status == 504 else "Page crashed") in response.text
     if stream:
         assert ("response.failed" if path.endswith("responses") else '"error"') in response.text

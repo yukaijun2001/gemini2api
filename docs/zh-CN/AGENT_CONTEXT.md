@@ -65,7 +65,9 @@ Responses 第二轮可用下面的请求，`previous_response_id` 是上一轮�
 浏览器生成共用一次请求的时间预算（`BROWSER_WORKER_TIMEOUT`，默认 120 秒）。排队、打开页面、故障切换、工具索引与参数生成都从同一预算扣除；心跳不会重置计时。网关外的 SDK 自动重试属于新请求，排障时可暂时关闭，避免把多次请求的耗时算成一次。
 
 - 页面崩溃时，worker 回收出错的页面和运行上下文，保留持久化目录，下次请求再打开。网关不会把这次输入自动发遍其他槽位，也不会把崩溃当成账号过期。
-- 网页明确禁用所选模型或思考等级时，返回 `422 model_unavailable` 或 `422 thinking_level_unavailable`，不提交消息、不改成 Auto。该状态只说明当前页面不可选，不能直接推断订阅等级。
+- 浏览器 worker 接到生成请求后，排队、准备对话和确认选项共用 20 秒，且不超过本次请求的剩余预算。日志 `browser preparation stage=... elapsed_ms=... code=...` 区分 `queue`、`conversation`、`thinking`、`model`、`composer`；不包含输入内容。该阶段不包括网关上游的账号池排队及冷启动开页。
+- 浏览器后端的 Chat Completions 在准备阶段暂缓发送角色帧。网页明确禁用所选模型或思考等级时，不提交消息、不改成 Auto，也不能据此推断订阅等级。响应头尚未发出时，即使 `stream: true` 也会收到 HTTP 422 JSON，`error.code` 为 `model_unavailable` 或 `thinking_level_unavailable`，`error.param` 指明对应参数。`context_length_exceeded` 则是输入超限，原因不同。
+- 收到 worker 就绪信号或首个内容后按 SSE 发送。冷启动、旧 worker 等迟迟未确认时，网关最多暂扣前 25 秒内的心跳，之后到达的心跳会开启流。若已开启 SSE，后续错误仍用流内错误事件。Chat 和 Responses 直连路径不会把空白、仅思考或空工具文本当成成功的正文；有效工具调用和生成图片除外。
 - 非流式超时返回 `504 timeout_error`。SSE 建立后 HTTP 状态仍可能是 `200`，要检查流内的 `error` 或 `response.failed`，不能只看 `[DONE]`。在实时日志里可搜索 `stream_error` 或 `stream_incomplete`；`worker_attempts:N` 表示网关实际发起的生成次数，不含排队和开页。
 - 请求携带工具时，需要先拿到完整结果以检查工具调用参数。角色帧和心跳都不是模型正文，`ttft_ms` 为空表示尚未发出内容帧。超长输入会在提交前校验；不匹配时停止，不把整段文本再追加一次。
 
@@ -73,7 +75,8 @@ Responses 第二轮可用下面的请求，`previous_response_id` 是上一轮�
 
 ```sh
 .venv/bin/python -m pytest -q tests/unit/test_agent_context.py tests/unit/test_agent_tool_budget.py
+.venv/bin/python -m pytest -q tests/unit/test_chat_admission.py tests/unit/test_worker_preparation.py tests/unit/test_responses_visible_output.py
 .venv/bin/python scripts/smoke_codex_agent.py --try-compact
 ```
 
-第二条使用已安装的 Codex CLI、临时配置和仅限回环的模拟模型。测试把客户端阈值降到 4,096，检查工具往返、客户端压缩请求及摘要复用。它不评估真实模型的答案质量或耗时。
+最后一条使用已安装的 Codex CLI、临时配置和仅限回环的模拟模型。测试把客户端阈值降到 4,096，检查工具往返、客户端压缩请求及摘要复用。它不评估真实模型的答案质量或耗时。
