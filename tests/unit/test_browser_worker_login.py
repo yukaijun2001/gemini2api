@@ -293,11 +293,29 @@ def test_credential_login_session_does_not_expose_secrets_in_snapshot(worker_mod
 
 
 def test_generate_request_accepts_tool_sized_prompts(worker_module):
+    from app.core.browser_worker_client import MAX_WORKER_PROMPT_CHARS
+    from pydantic import ValidationError
+
     module, _ = worker_module
-    prompt = "x" * 50000
+    prompt = "x" * MAX_WORKER_PROMPT_CHARS
     assert module.GenerateRequest(prompt=prompt).prompt == prompt
-    with pytest.raises(Exception):
-        module.GenerateRequest(prompt="x" * 200001)
+    with pytest.raises(ValidationError):
+        module.GenerateRequest(prompt=prompt + "!")
+
+
+@pytest.mark.parametrize("endpoint", ["generate", "generate_stream"])
+def test_worker_validation_does_not_return_the_input(worker_module, endpoint, monkeypatch):
+    from fastapi.testclient import TestClient
+
+    module, _ = worker_module
+    monkeypatch.setattr(module, "WORKER_KEY", "")
+    client = TestClient(module.app)
+    result = client.post(f"/accounts/synthetic/{endpoint}", json={"prompt": "PRIVATE-INPUT" * 20000})
+    assert result.status_code == 422
+    assert "PRIVATE-INPUT" not in result.text and len(result.content) < 500
+    assert result.json()["detail"][0] == {
+        "type": "string_too_long", "loc": ["body", "prompt"], "ctx": {"max_length": 200000},
+    }
 
 
 class _FakeItem:

@@ -14,7 +14,7 @@ from app.core.access_context import (
     with_retired_models_for_access_key,
 )
 from app.core.gemini_client import (GENERATION_ERRORS, classify_error,
-                                    generate_with_thinking_fallback, is_timeout_error,
+                                    generate_with_thinking_fallback, is_request_validation_error, is_timeout_error,
                                     parse_gemini_thinking_config, resolve_thinking,
                                     should_retry_without_thinking)
 from app.core.thinking_stream import HiddenThoughts, drop_thought_events
@@ -203,10 +203,9 @@ def _thinking_plan(req: GeminiRequest):
 def _stream_error_line(exc: Exception) -> str:
     """NDJSON 流里的错误行（buffered 与真流式共用，形态沿用原来的 {"error": {message, type}}）。
 
-    超时按 classify_error 给 timeout_error；别的失败维持原来写死的 api_error —— 只改超时这一类，
-    不顺手改其它错误在这条流里的类型。
+    超时和输入校验错误保留具体类型；其它错误维持 api_error。
     """
-    err_type = classify_error(exc)[1] if is_timeout_error(exc) else "api_error"
+    err_type = classify_error(exc)[1] if is_timeout_error(exc) or is_request_validation_error(exc) else "api_error"
     return json.dumps({"error": {"message": str(exc), "type": err_type}}) + "\n"
 
 

@@ -2,7 +2,6 @@ import json
 import time
 import asyncio
 import logging
-import re
 import unicodedata
 from enum import Enum
 from pathlib import Path
@@ -14,14 +13,14 @@ from app.core.gemini_client import (
     HTTPStatusError, ModelUnavailable, NO_HEALTHY_ACCOUNT_MSG, BOUND_ACCOUNT_UNAVAILABLE_MSG, PinnedAccountUnavailable,
     GATEWAY_THINKING_LEVELS, PUBLIC_MODELS, is_timeout_error, managed_cid_of, model_family, route_model,
     THINKING_LEVEL_HIGH, THINKING_LEVEL_LOW, THINKING_LEVEL_MEDIUM,
-    is_generic_failure_reply,
+    is_generic_failure_reply, is_request_validation_error,
 )
 from app.core import keepalive_modes
 from app.core.managed_chats import managed_chats
 from app.core.model_breaker import attempt_fingerprint, model_breaker
 from app.core.access_context import current_bound_account_ids
 from app.core.fallback import is_empty_result
-from app.core.browser_worker_client import BrowserWorkerClient, BrowserWorkerError
+from app.core.browser_worker_client import BrowserWorkerClient, BrowserWorkerError, MAX_WORKER_PROMPT_CHARS
 from app.config import settings
 from app.core.usage_metrics import live_metrics
 from app.utils.atomic_io import atomic_write_text
@@ -236,8 +235,7 @@ def _is_identity_failure(exc: Exception) -> bool:
     """A signed-out / wrong-account browser page needs a re-login, not a 30s cooldown."""
     if not isinstance(exc, BrowserWorkerError):
         return False
-    status = _browser_worker_http_status(exc)
-    if status is not None and 400 <= status < 500:
+    if 400 <= exc.status_code < 500:
         # 4xx is the request's fault (e.g. prompt_too_long). The error body
         # echoes the prompt, which can contain words like "identity" or
         # "sign in"; never reinterpret that as an expired account.
@@ -257,29 +255,21 @@ def _is_identity_failure(exc: Exception) -> bool:
     ))
 
 
-def _browser_worker_http_status(exc: Exception) -> int | None:
-    match = re.match(r"browser-worker HTTP (\d{3})", str(exc))
-    return int(match.group(1)) if match else None
-
-
 def _is_retryable(exc: Exception) -> bool:
     """可换账号 failover 重试的错误集合（Issue#1-A）：
     - 5xx（含 Google 503 限流）：冷却该账号后换号
     - RuntimeError 且含 "not ready"：客户端会话未就绪，换健康账号
     - HTTPStatusError 401/403：凭据失效，换号并标记 EXPIRED
     """
+    # BrowserWorkerError is also a RuntimeError: never interpret echoed input
+    # such as "not ready" as health information.
+    if isinstance(exc, BrowserWorkerError):
+        return not 400 <= exc.status_code < 500
     if _is_5xx(exc):
         return True
     if isinstance(exc, RuntimeError) and "not ready" in str(exc).lower():
         return True
     if isinstance(exc, HTTPStatusError) and exc.status_code in (401, 403):
-        return True
-    if isinstance(exc, BrowserWorkerError):
-        status = _browser_worker_http_status(exc)
-        if status is not None and 400 <= status < 500:
-            # Prompt validation / payload errors are deterministic; retrying
-            # another account would only multiply the same 4xx.
-            return False
         return True
     return False
 
@@ -356,7 +346,7 @@ def _error_summary(exc: Exception) -> str:
     异常类型 + 状态码已经足够分辨"是限流、是凭据失效、还是客户端没就绪"，
     比现在完全空白的 last_error 强，且零泄露风险。
     """
-    if isinstance(exc, HTTPStatusError):
+    if isinstance(exc, (HTTPStatusError, BrowserWorkerError)):
         return f"{type(exc).__name__} (HTTP {exc.status_code})"
     return type(exc).__name__
 
@@ -1237,6 +1227,11 @@ class AccountPool:
         3 次即 EXPIRED」的通道，flash 故障期间会把账号一个个踢出轮换，连带同账号的 pro / flash-lite。
         其它失败照旧。
         """
+        if is_request_validation_error(exc):
+            # The request was rejected before generation. Keep both previous
+            # failures and previous successes intact; only return the slot.
+            await self.release_unused(account)
+            return
         if is_timeout_error(exc):
             await self.release(account, success=False, cooldown=True, error=_error_summary(exc),
                                reason="generation timeout")
@@ -1251,7 +1246,7 @@ class AccountPool:
         await self.release(account, success=False, error=_error_summary(exc))
 
     async def release_unused(self, account: Account):
-        """中性释放、也不算一次请求：这个账号根本服务不了这个请求（没有该模型），没打上游。"""
+        """未开始生成（模型不可用或输入校验失败），只归还槽位，不改变账号健康记录。"""
         async with self._cond:
             account.active_requests = max(0, account.active_requests - 1)
             self._cond.notify(1)
@@ -2045,6 +2040,17 @@ class AccountPool:
         """
         _record_managed_chat(account.id, sent, observed)
 
+    def browser_prompt_error(self, prompt: str, attachments, gem_id) -> str | None:
+        """Fail before SSE headers only when the worker limit definitely applies."""
+        if self._browser_worker is None or attachments or gem_id or len(prompt) <= MAX_WORKER_PROMPT_CHARS:
+            return None
+        # A mixed pool may use a non-browser backend. Let the selected backend
+        # validate the request rather than imposing a browser-only limit on it.
+        if any(not _browser_proxy_supported(a.proxy) for a in self._accounts):
+            return None
+        return (f"prompt too long after combining messages and tools: {len(prompt)} characters "
+                f"(maximum {MAX_WORKER_PROMPT_CHARS}); reduce the message history or tool definitions")
+
     async def _browser_worker_open(self, account: Account) -> dict:
         """Open/verify one account's persistent Chromium slot."""
         worker = getattr(self, "_browser_worker", None)
@@ -2135,6 +2141,8 @@ class AccountPool:
             try:
                 browser_result = await _generate_once()
             except BrowserWorkerError as exc:
+                if is_request_validation_error(exc):
+                    raise
                 message = str(exc)
                 if attempt == 0 and any(
                         marker in message

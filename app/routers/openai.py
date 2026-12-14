@@ -26,7 +26,7 @@ from app.core.gemini_client import (GENERATION_ERRORS,
                                     PinnedAccountUnavailable, _resolve_model,
                                     classify_error, encode_conversation_metadata,
                                     generate_timeout_for_family,
-                                    generate_with_thinking_fallback, is_timeout_error,
+                                    generate_with_thinking_fallback, is_request_validation_error, is_timeout_error,
                                     parse_conversation_metadata, parse_effort_request, split_think_suffix,
                                     resolve_thinking, should_retry_without_thinking)
 from app.core.model_breaker import family_label, model_breaker, same_request_as
@@ -631,6 +631,13 @@ async def chat_completions(req: ChatRequest, request: Request):
 
     # 提取图片/文件附件（多模态），纯文本时为空列表
     attachments = extract_attachments(messages_raw)
+    # Validate the final size, including tool schemas, before starting SSE.
+    # Never truncate a schema or discard messages to fit the worker limit.
+    prompt_error = gemini_client.browser_prompt_error(prompt, attachments, gem_id)
+    if prompt_error:
+        return JSONResponse(status_code=422, content={"error": {
+            "message": prompt_error, "type": "invalid_request_error", "code": "context_length_exceeded",
+        }})
 
     # reasoning_effort → 思考档位：low/medium/high 各走各的档，minimal 夹到 low、xhigh 夹到
     # high，none = 不思考，认不出的非空值 → 跟随"默认思考档位"；
@@ -691,7 +698,7 @@ async def chat_completions(req: ChatRequest, request: Request):
             # 让客户端再等一整轮；直接兜底（如开）→ 否则 504。
             # 这一步是新开会话：不带续接参数、不钉会话的账号（钉住的账号可能正是失败的原因），
             # 只钉 Gem 的账号。也接住「钉的账号真发时才报 unavailable」的竞态（见 _resume_target）。
-            if gemini_conv_id and not is_timeout_error(err):
+            if gemini_conv_id and not is_timeout_error(err) and not is_request_validation_error(err):
                 # 同一个客户端请求的改写重试：熔断沿用第一次尝试的指纹，一个请求只 +1（规格 I.3）
                 first_attempt = (prompt, gemini_conv_id)
                 prompt = build_prompt_from_messages(messages_raw)
@@ -714,7 +721,7 @@ async def chat_completions(req: ChatRequest, request: Request):
                     logger.warning(f"full-history retry failed: {e3}")
                     err = e3
             if result is None:
-                fb = await _fallback()
+                fb = None if is_request_validation_error(err) else await _fallback()
                 if fb is not None:
                     return JSONResponse(content=fb)
                 status, err_type, retry_after = classify_error(err)
@@ -956,6 +963,9 @@ async def _stream_response(prompt: str, model: str, has_tools: bool, gemini_conv
                 new_account_id = evt.get("account_id") or ""
                 final_images = evt.get("images") or []
     except Exception as e:
+        if is_request_validation_error(e):
+            yield _err_chunk(e)
+            return
         # 尚未流出任何正文时，非流式不思考重试一次：
         #   - 会话ID 过期等场景：用完整 prompt、开新会话重试（原有逻辑）；
         #   - 思考路径失败（默认档上线后几乎每个请求都走思考路径）：原样退回不思考重试，
@@ -994,7 +1004,7 @@ async def _stream_response(prompt: str, model: str, has_tools: bool, gemini_conv
                 final_images = result.get("images") or []
             except Exception as e2:
                 # 尚未流出任何内容（只发过 role 首帧）→ 可安全改用第三方兜底（流式）
-                if not streamed_any:
+                if not streamed_any and not is_request_validation_error(e2):
                     emitted = False
                     async for chunk in _fallback_stream(conv, request, req, messages_raw, model, completion_id, model_name,
                                                         breaker=breaker):
@@ -1128,6 +1138,9 @@ async def _stream_response_buffered(prompt: str, model: str, has_tools: bool, ge
     try:
         result = gen_task.result()
     except Exception as e:
+        if is_request_validation_error(e):
+            yield _err_chunk(e)
+            return
         # 续接失败 → 用完整 prompt 重试；超时不重试（预算已经花完），直接兜底 / 报错。
         if gemini_conv_id and messages_raw and not is_timeout_error(e):
             # 新开会话：完整历史（带上工具说明 —— 这条路径就是为工具调用开的，丢了工具说明的
@@ -1153,6 +1166,9 @@ async def _stream_response_buffered(prompt: str, model: str, has_tools: bool, ge
             try:
                 result = retry_task.result()
             except Exception as e2:
+                if is_request_validation_error(e2):
+                    yield _err_chunk(e2)
+                    return
                 emitted = False
                 async for chunk in _fallback_stream(conv, request, req, messages_raw, model, completion_id, model_name,
                                                     breaker=breaker):
@@ -1291,7 +1307,7 @@ async def images_generations(req: ImageGenerationRequest):
     try:
         result = await gemini_client.generate(prompt, req.model or "gemini-pro")
     except GENERATION_ERRORS as e:
-        if isinstance(e, (RuntimeError, ValueError)):
+        if isinstance(e, (RuntimeError, ValueError)) and not is_request_validation_error(e):
             # 既有口径不变：这两类在生图接口上一直是 500 api_error
             return JSONResponse(status_code=500,
                 content={"error": {"message": str(e), "type": "api_error"}})

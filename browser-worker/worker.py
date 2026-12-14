@@ -30,8 +30,9 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import parse_qs, unquote, urlsplit
 
-from fastapi import Depends, FastAPI, Header, HTTPException, Query, WebSocket, WebSocketDisconnect
-from fastapi.responses import StreamingResponse
+from fastapi import Depends, FastAPI, Header, HTTPException, Query, Request, WebSocket, WebSocketDisconnect
+from fastapi.exceptions import RequestValidationError
+from fastapi.responses import JSONResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 from playwright.async_api import (
@@ -2623,6 +2624,20 @@ async def _reaper_loop() -> None:
 
 
 app = FastAPI(title="Gemini2API browser worker", version="1.0", lifespan=lifespan)
+
+
+@app.exception_handler(RequestValidationError)
+async def validation_error(_request: Request, exc: RequestValidationError) -> JSONResponse:
+    # FastAPI's default detail includes `input`, sometimes the entire request.
+    # Return only the metadata needed to classify a rejected request.
+    details = []
+    for error in exc.errors():
+        item = {"loc": error["loc"], "type": error["type"]}
+        limit = (error.get("ctx") or {}).get("max_length")
+        if isinstance(limit, int):
+            item["ctx"] = {"max_length": limit}
+        details.append(item)
+    return JSONResponse(status_code=422, content={"detail": details})
 
 
 @app.get("/health")

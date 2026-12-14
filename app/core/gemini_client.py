@@ -23,6 +23,7 @@ from app.config import settings
 from app.core import keepalive_modes
 from app.core import botguard
 from app.core import process_session as ps
+from app.core.browser_worker_client import BrowserWorkerError
 from app.core.fingerprint.config import fingerprint_config
 from app.core.fingerprint.header_builder import header_builder
 from app.core.fingerprint.cookie_jar import (
@@ -577,7 +578,7 @@ def should_retry_without_thinking(exc: BaseException, extended_thinking) -> bool
     打上游，跟思考 payload 无关 —— 钉着同一个账号退回不思考再试只会原样失败，还把这一轮白白降成
     不思考。
     """
-    if isinstance(exc, (PinnedAccountUnavailable, ModelUnavailable)):
+    if is_request_validation_error(exc) or isinstance(exc, (PinnedAccountUnavailable, ModelUnavailable)):
         # ModelUnavailable 同理：所有账号都没有这个模型，退回不思考也一样没有
         return False
     return bool(extended_thinking) and isinstance(exc, THINKING_RETRYABLE_ERRORS)
@@ -631,6 +632,15 @@ class HTTPStatusError(Exception):
     def __init__(self, status_code: int, text: str = ""):
         self.status_code = status_code
         super().__init__(f"HTTP {status_code}: {text[:200]}")
+
+
+def is_request_validation_error(exc: BaseException) -> bool:
+    """Payload rejection is neither an account failure nor a reason to retry.
+
+    Do not include all 4xx: a 400 can be a stale conversation, and 401/403
+    belong to the separate authentication path.
+    """
+    return isinstance(exc, (BrowserWorkerError, HTTPStatusError)) and exc.status_code in (413, 422)
 
 
 class _ProcessSessionUnavailable(Exception):
@@ -719,8 +729,10 @@ def classify_error(exc: Exception) -> tuple[int, str, int | None]:
     type 字符串。三个协议路由的非流式错误响应，以及 Claude 真流式的 error 帧，全部复用这一个
     函数，避免同一类失败在不同入口给出不一致（甚至互相矛盾）的状态码/类型。
     """
-    if isinstance(exc, HTTPStatusError):
+    if isinstance(exc, (HTTPStatusError, BrowserWorkerError)):
         status = exc.status_code
+        if isinstance(exc, BrowserWorkerError) and not 400 <= status < 500:
+            return 502, "api_error", None
         if status == 429:
             error_type = "rate_limit_error"
         elif 400 <= status < 500:
@@ -737,14 +749,6 @@ def classify_error(exc: Exception) -> tuple[int, str, int | None]:
         return 504, "timeout_error", None
     if isinstance(exc, RuntimeError):
         msg = str(exc)
-        worker_status = re.match(r"browser-worker HTTP (\d{3})", msg)
-        if worker_status:
-            code = int(worker_status.group(1))
-            if 400 <= code < 500:
-                # Prompt too long / malformed worker payload: tell the client
-                # it is a request error instead of reporting a fake 500.
-                return code, "invalid_request_error", None
-            return 502, "api_error", None
         if isinstance(exc, PinnedAccountUnavailable):
             # 钉住的那个账号此刻用不了（同 BOUND_ACCOUNT_UNAVAILABLE_MSG：请求必须用的账号不可用）
             return 503, "api_error", None

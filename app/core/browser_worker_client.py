@@ -8,17 +8,47 @@ attestation and ``processSession`` request as the web UI.
 from __future__ import annotations
 
 import json
+import re
 from collections.abc import AsyncIterator
 from typing import Any
 from urllib.parse import quote
 
 import httpx
 
+# Browser worker is a separate Docker build. Keep this in sync with GenerateRequest.
+MAX_WORKER_PROMPT_CHARS = 200_000
+
 
 class BrowserWorkerError(RuntimeError):
     """Worker could not open an account or complete a browser generation."""
 
     status_code = 502
+
+    def __init__(self, message: str, *, status_code: int | None = None):
+        if status_code is None:
+            # Older callers passed the HTTP status only as a fixed prefix.
+            match = re.match(r"browser-worker HTTP (\d{3})\b", message)
+            if match:
+                status_code = int(match.group(1))
+        else:
+            message = f"browser-worker HTTP {status_code}: {message}"
+        self.status_code = status_code or 502
+        super().__init__(message)
+
+
+def _validation_message(detail: Any) -> str:
+    # Old workers echo the entire input in a validation error. Do not put it
+    # in an exception, a retry decision, a log line, or a public response.
+    for err in detail if isinstance(detail, list) else ():
+        if not isinstance(err, dict) or err.get("loc") != ["body", "prompt"]:
+            continue
+        if err.get("type") == "string_too_long":
+            ctx = err.get("ctx")
+            limit = ctx.get("max_length") if isinstance(ctx, dict) else None
+            size = f" (maximum {limit} characters)" if isinstance(limit, int) else ""
+            return f"prompt too long{size}; reduce the message history or tool definitions"
+        return "prompt must be a non-empty string"
+    return "invalid worker request; check the input parameters"
 
 
 class BrowserWorkerClient:
@@ -35,10 +65,17 @@ class BrowserWorkerClient:
         if response.is_success:
             return
         try:
-            detail = response.json().get("detail", response.text)
-        except Exception:
-            detail = response.text
-        raise BrowserWorkerError(f"browser-worker HTTP {response.status_code}: {detail}")
+            data = response.json()
+        except ValueError:
+            data = None
+        detail = data.get("detail") if isinstance(data, dict) else None
+        if response.status_code == 422:
+            message = _validation_message(detail)
+        elif response.status_code == 413:
+            message = "request body too large; reduce the message history or tool definitions"
+        else:
+            message = str(detail if detail is not None else response.text)[:500]
+        raise BrowserWorkerError(message, status_code=response.status_code)
 
     async def _post(self, path: str, payload: dict[str, Any], timeout: float | None = None) -> dict[str, Any]:
         try:
@@ -118,10 +155,8 @@ class BrowserWorkerClient:
                 "POST", self.base_url + path, json=payload, headers=self._headers(),
             ) as response:
                 if not response.is_success:
-                    body = (await response.aread()).decode("utf-8", "replace")
-                    raise BrowserWorkerError(
-                        f"browser-worker HTTP {response.status_code}: {body[:500]}"
-                    )
+                    await response.aread()
+                    self._raise(response)
                 async for line in response.aiter_lines():
                     if not line or not line.startswith("data:"):
                         continue
