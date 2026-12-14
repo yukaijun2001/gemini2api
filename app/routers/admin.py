@@ -25,6 +25,7 @@ from app.core.account_pool import (
     clean_label,
     client_says,
 )
+from app.core.gemini_client import classify_error
 from app.core.login_sessions import login_sessions
 from app.core.fingerprint.cookie_jar import (
     GOOGLE_DOMAIN,
@@ -1099,7 +1100,7 @@ async def test_account_connection(account_id: str, req: TestAccountRequest):
         values = [v for a in account_pool.accounts for v in (a.psid, a.psidts)]
         detail = _without_cookie_values(str(e), values)
         return JSONResponse(
-            status_code=502,
+            status_code=classify_error(e)[0] if isinstance(e, BrowserWorkerError) else 502,
             content={
                 "ok": False,
                 "error": detail,

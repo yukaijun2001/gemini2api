@@ -339,6 +339,7 @@ def test_disabled_option_is_not_clicked_or_retried(runtime, label, role, code, s
             return await worker._click_menu_item(slot.page, label, role)
 
         worker._prepare_conversation = AsyncMock()
+        worker._clear_restored_draft = AsyncMock()
         worker._select_thinking_level = select
         worker._select_model = AsyncMock(side_effect=AssertionError("should not reach the next step"))
         request = runtime.GenerateRequest(prompt="hello")

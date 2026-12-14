@@ -87,6 +87,7 @@ _COMPOSER_VALUE = r"""el => {
 
 # Do not read a restored draft into the worker or write it to logs. A ready
 # Quill paragraph can have a placeholder <br> but has no text or embeds.
+_RICH_EDITOR = "rich-textarea .ql-editor[role='textbox'][contenteditable='true']:visible"
 _EDITOR_STATE = """el => ({
   rich: el.isContentEditable || el.classList.contains('ql-editor'),
   editable: (el.isContentEditable || el.tagName === 'TEXTAREA' || el.tagName === 'INPUT') &&
@@ -2219,39 +2220,58 @@ class BrowserWorker:
             return 0, ""
         return int(value.get("count") or 0), str(value.get("text") or "")
 
+    async def _prepare_editor(self, composer) -> bool:
+        """Focus the browser worker's editor; a rich draft must be empty before use."""
+        try:
+            await composer.click(timeout=3000)
+        except PlaywrightError as exc:
+            if self._page_error(exc):
+                raise
+            await composer.focus(timeout=3000)
+        state = await composer.evaluate(_EDITOR_STATE, timeout=3000)
+        logger.info('composer state rich=%s focused=%s editable=%s draft_chars=%d embedded=%s',
+                    state['rich'], state['focused'], state['editable'], state['chars'], state['embedded'])
+        if not state['editable'] or state['embedded']:
+            raise RuntimeError('Gemini composer input mismatch (editor unavailable)')
+        if state['rich']:
+            # Avoid Playwright fill/selectText on Quill: replacing a large
+            # restored draft in one input operation can stall the renderer.
+            if not state['focused']:
+                await composer.focus(timeout=2000)
+                state = await composer.evaluate(_EDITOR_STATE, timeout=2000)
+            if not (state['rich'] and state['editable'] and state['focused']) or state['embedded']:
+                raise RuntimeError('Gemini composer input mismatch (editor lost focus)')
+            if state['chars']:
+                original_length = state['chars']
+                await composer.press('ControlOrMeta+a', timeout=3000)
+                await composer.press('Backspace', timeout=3000)
+                state = await composer.evaluate(_EDITOR_STATE, timeout=3000)
+                if (not state['rich'] or not state['editable'] or not state['focused']
+                        or state['embedded'] or state['chars']):
+                    raise RuntimeError('Gemini composer input mismatch (could not clear existing draft)')
+                logger.info("composer cleared restored draft chars=%d", original_length)
+        return state['rich']
+
+    async def _clear_restored_draft(self, page: Page) -> None:
+        # A fresh conversation may hydrate the last draft from the persistent
+        # profile. Do not let it influence this user's picker or next submission.
+        composer = page.locator(_RICH_EDITOR).last
+        if not await composer.count():
+            return
+        try:
+            state = await composer.evaluate(_EDITOR_STATE, timeout=3000)
+            if state['chars'] or state['embedded']:
+                await self._prepare_editor(composer)
+        except PlaywrightTimeout:
+            raise TimeoutError("Gemini composer preparation timed out") from None
+
     async def _fill_composer(self, page: Page, composer, prompt: str) -> None:
         started = time.monotonic()
         logger.info('composer fill start chars=%d', len(prompt))
         stage = 'focus'
         try:
-            try:
-                await composer.click(timeout=3000)
-            except PlaywrightError as exc:
-                if self._page_error(exc):
-                    raise
-                await composer.focus(timeout=3000)
-            stage = 'editor check'
-            state = await composer.evaluate(_EDITOR_STATE, timeout=3000)
-            logger.info('composer state rich=%s focused=%s editable=%s draft_chars=%d embedded=%s',
-                        state['rich'], state['focused'], state['editable'], state['chars'], state['embedded'])
-            if not state['editable'] or state['embedded']:
-                raise RuntimeError('Gemini composer input mismatch (editor unavailable)')
-            if state['rich']:
-                # Avoid Playwright fill/selectText on Quill: replacing a large
-                # restored draft in one input operation can stall the renderer.
-                if not state['focused']:
-                    await composer.focus(timeout=2000)
-                    state = await composer.evaluate(_EDITOR_STATE, timeout=2000)
-                if not (state['rich'] and state['editable'] and state['focused']) or state['embedded']:
-                    raise RuntimeError('Gemini composer input mismatch (editor lost focus)')
-                if state['chars']:
-                    stage = 'clear draft'
-                    await composer.press('ControlOrMeta+a', timeout=3000)
-                    await composer.press('Backspace', timeout=3000)
-                    state = await composer.evaluate(_EDITOR_STATE, timeout=3000)
-                    if (not state['rich'] or not state['editable'] or not state['focused']
-                            or state['embedded'] or state['chars']):
-                        raise RuntimeError('Gemini composer input mismatch (could not clear existing draft)')
+            # Recheck after menu changes: the UI can remount the editor.
+            if await self._prepare_editor(composer):
                 stage = 'insert'
                 async with asyncio.timeout(15):
                     await page.keyboard.insert_text(prompt)
@@ -2300,10 +2320,11 @@ class BrowserWorker:
             if not account.identity_verified or account.page is None:
                 raise RuntimeError("Gemini browser account identity verification failed")
             await self._prepare_conversation(account, request.conversation_id)
-            t_prepare = time.monotonic()
             page = account.page
             if page is None or not account.identity_verified:
                 raise RuntimeError("Gemini browser page closed while switching conversations")
+            await self._clear_restored_draft(page)
+            t_prepare = time.monotonic()
             before = account.sequence
             account._capture_event.clear()
             thinking_selected = await self._select_thinking_level(page, request.thinking_level)
@@ -2350,9 +2371,7 @@ class BrowserWorker:
                 await asyncio.sleep(0.12)
             await self._dismiss_gemini_overlays(page)
             await asyncio.sleep(0.15)
-            composer = page.locator(
-                "rich-textarea .ql-editor[role='textbox'][contenteditable='true']:visible"
-            ).last
+            composer = page.locator(_RICH_EDITOR).last
             if not await composer.count():
                 composer = page.get_by_role(
                     "textbox", name=re.compile(r"Enter a prompt for Gemini|Ask Gemini|输入", re.I)

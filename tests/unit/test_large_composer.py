@@ -139,3 +139,42 @@ def test_rich_draft_must_be_empty_and_focused_before_insert(runtime, mode):
                 assert not keys
 
     asyncio.run(run())
+
+
+def test_restored_rich_draft_is_gone_before_picker_and_not_sent(runtime, tmp_path, monkeypatch):
+    async def run():
+        draft = [174753]
+        steps = []
+
+        async def read(script, **kw):
+            assert "activeElement" in script
+            return {"rich": True, "editable": True, "focused": True, "chars": draft[0], "embedded": False}
+
+        async def key(name, **kw):
+            steps.append(name)
+            if name == "Backspace":
+                draft[0] = 0
+
+        async def picker(*args):
+            assert draft == [0], "stale draft was still present while selecting a model"
+            steps.append("picker")
+            raise runtime.PickerUnavailable("4 Hydrogen")
+
+        editor = SimpleNamespace(evaluate=read, click=AsyncMock(), count=AsyncMock(return_value=1), press=key)
+        page = SimpleNamespace(
+            locator=lambda _: SimpleNamespace(last=editor),
+            is_closed=lambda: False,
+            keyboard=SimpleNamespace(insert_text=AsyncMock()),
+        )
+        account = runtime.AccountBrowser(
+            "synthetic", tmp_path, expected_email="test@example.invalid", identity_verified=True, page=page
+        )
+        worker = runtime.BrowserWorker()
+        worker._prepare_conversation = AsyncMock()
+        worker._select_thinking_level = picker
+        with pytest.raises(runtime.PickerUnavailable):
+            await worker.generate(account, runtime.GenerateRequest(prompt="hi", model="gemini-4-hydrogen"))
+        assert steps == ["ControlOrMeta+a", "Backspace", "picker"]
+        page.keyboard.insert_text.assert_not_awaited()
+
+    asyncio.run(run())
