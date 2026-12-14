@@ -299,3 +299,32 @@ def test_missing_thinking_menu_does_not_hide_disabled_named_model(runtime, monke
         assert not runtime.slot.lock.locked() and runtime.slot.page is page
 
     asyncio.run(run())
+
+
+@pytest.mark.parametrize("prior", ["fresh", "used", "other_url", "prior_turn", "uncertain"])
+def test_only_a_newly_loaded_and_proven_empty_home_can_skip_second_navigation(runtime, prior):
+    async def run():
+        page, link = _chat_page(runtime, True, 0)
+        page.url = runtime.GEMINI_URL if prior != "other_url" else runtime.GEMINI_URL + "/old123456789"
+        runtime.slot.unused_home = prior != "used"
+        link.click.side_effect = runtime.PlaywrightTimeout("new chat button disabled")
+        if prior == "prior_turn":
+            runtime.worker._model_snapshot.side_effect = [(1, "earlier"), (0, "")]
+        if prior == "uncertain":
+            runtime.worker._model_snapshot.side_effect = RuntimeError("cannot read DOM")
+        if prior == "uncertain":
+            with pytest.raises(RuntimeError):
+                await runtime.worker._open_new_chat(runtime.slot)
+        else:
+            await runtime.worker._open_new_chat(runtime.slot)
+            assert page.goto.await_count == int(prior != "fresh")
+            if prior == "fresh":
+                link.click.assert_not_awaited()
+                page.wait_for_selector.assert_awaited()
+                assert runtime.worker._model_snapshot.await_args.kwargs["strict"]
+                # On the next turn exactly the same URL is no longer proof.
+                await runtime.worker._open_new_chat(runtime.slot)
+                page.goto.assert_awaited_once()
+        assert not runtime.slot.unused_home
+
+    asyncio.run(run())

@@ -265,6 +265,7 @@ class AccountBrowser:
     # different users/conversations from sharing one Gemini chat page.
     conversation_urls: dict[str, str] = field(default_factory=dict, repr=False)
     current_conversation_key: str = ""
+    unused_home: bool = False
     _capture_event: asyncio.Event = field(default_factory=asyncio.Event, repr=False)
 
     def snapshot(self) -> dict[str, Any]:
@@ -577,6 +578,9 @@ class BrowserWorker:
                     if account.page is not None:
                         await account.page.goto(self._gemini_url(options.auth_user),
                                                 wait_until="domcontentloaded", timeout=60000)
+                        # The first generation may already be on an empty new-chat
+                        # page; another navigation here can stall the renderer.
+                        account.unused_home = True
                 account.auth_user = options.auth_user if options else 0
             elif options and (options.psid.strip() != account.loaded_psid
                               or options.psidts.strip() != account.loaded_psidts
@@ -1758,6 +1762,24 @@ class BrowserWorker:
         home_paths = {home.path.rstrip("/")}
         if not account.auth_user and home_paths == {"/app"}:
             home_paths.add("/u/0/app")
+
+        def is_home() -> bool:
+            current = urlsplit(page.url)
+            return (current.scheme == home.scheme and current.netloc == home.netloc
+                    and current.path.rstrip("/") in home_paths)
+
+        # Consume the one-use hint even if verification fails. A URL alone
+        # must never permit a subsequent turn to use an earlier conversation.
+        just_opened, account.unused_home = account.unused_home, False
+        if just_opened and account.identity_verified and is_home():
+            await self._wait_composer(page)
+            self._check_page(account)
+            selectors = (*MODEL_TEXT_SELECTORS, 'user-query', '[data-message-author-role="user"]')
+            count, _ = await self._model_snapshot(page, selectors, strict=True)
+            if count == 0 and is_home():
+                logger.info("new chat: verified empty landing page")
+                return
+
         # Try the SPA action once. A swallowed click gets exactly one direct
         # navigation; a missing link goes straight to that navigation.
         for direct in (False, True):
@@ -1790,9 +1812,7 @@ class BrowserWorker:
             deadline = time.monotonic() + NEW_CHAT_SETTLE_SECONDS
             while True:
                 self._check_page(account)
-                current = urlsplit(page.url)
-                if (current.scheme == home.scheme and current.netloc == home.netloc
-                        and current.path.rstrip("/") in home_paths):
+                if is_home():
                     count, _ = await self._model_snapshot(page, MODEL_TEXT_SELECTORS, strict=True)
                     if count == 0:
                         return
@@ -1865,6 +1885,7 @@ class BrowserWorker:
         elif key:
             target = account.conversation_urls.get(key, "")
         if target:
+            account.unused_home = False
             await self._open_conversation(account, cid or self._conversation_cid(target), target)
         else:
             await self._open_new_chat(account)
@@ -2735,6 +2756,7 @@ class BrowserWorker:
         account.identity_verified = False
         account.page_email = ""
         account.current_conversation_key = ""
+        account.unused_home = False
         account.state = "stopped"
         if context is not None:
             try:
