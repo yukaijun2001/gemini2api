@@ -182,7 +182,10 @@ def _shorten_schema_descriptions(schema, limit: int):
     result = schema.copy()
     for key, value in schema.items():
         if key == "description":
-            result[key] = _short_description(value, limit)
+            if limit == 0 and isinstance(value, str):
+                del result[key]
+            else:
+                result[key] = _short_description(value, limit)
         elif key in _SCHEMA_MAPS and isinstance(value, dict):
             result[key] = {k: _shorten_schema_descriptions(v, limit) for k, v in value.items()}
         elif key in _SUBSCHEMAS:
@@ -190,21 +193,61 @@ def _shorten_schema_descriptions(schema, limit: int):
     return result
 
 
-def _render_tool_catalog(tools: list[dict], *, compact=False, desc_limit: int | None = None) -> str:
-    separators = (",", ":") if compact else None
-    lines = []
+def _tool_specs(tools: list[dict]):
     for tool in tools:
         if not isinstance(tool, dict):
             continue
         func = tool.get("function", tool)
-        name = func.get("name", "")
-        desc = func.get("description", "")
         params = func.get("parameters", func.get("input_schema", {}))
+        yield func.get("name", ""), func.get("description", ""), params
+
+
+def _shared_schema_ids(tools: list[dict]) -> dict[int, str]:
+    # 只按原始 schema 分组。排序仅用于比较，避免把说明截短后才相同的 schema 合并。
+    groups = {}
+    for i, (_, _, params) in enumerate(_tool_specs(tools)):
+        key = json.dumps(params, ensure_ascii=False, separators=(",", ":"), sort_keys=True)
+        groups.setdefault(key, []).append(i)
+    refs = {}
+    number = 1
+    for key, indices in groups.items():
+        if len(indices) < 2:
+            continue
+        label = f"S{number}"
+        # 很短的 schema（如 {}）即使重复，使用 ID 反而会变长。
+        saved = len(indices) * (len("Parameters: ") + len(key) - len(f"Parameter schema: {label}"))
+        if saved > len(key) + len(f"{label}: \n"):
+            refs.update(dict.fromkeys(indices, label))
+            number += 1
+    return refs
+
+
+def _render_tool_catalog(
+    tools: list[dict], *, compact=False, desc_limit: int | None = None, refs=None, omit_schema_notes=False
+) -> str:
+    separators = (",", ":") if compact else None
+
+    def encode(params):
         if desc_limit is not None:
-            desc = _short_description(desc, desc_limit)
-            params = _shorten_schema_descriptions(params, desc_limit)
-        schema = json.dumps(params, ensure_ascii=False, separators=separators)
-        lines.append(f"- {name}: {desc}\n  Parameters: {schema}")
+            params = _shorten_schema_descriptions(params, 0 if omit_schema_notes else desc_limit)
+        return json.dumps(params, ensure_ascii=False, separators=separators)
+
+    lines, shared = [], {}
+    for i, (name, desc, params) in enumerate(_tool_specs(tools)):
+        if desc_limit is not None:
+            desc = _short_description(desc, desc_limit) if desc_limit else ""
+        label = refs.get(i) if refs else None
+        if label:
+            if label not in shared:
+                shared[label] = encode(params)
+            declaration = f"Parameter schema: {label}"
+        else:
+            declaration = f"Parameters: {encode(params)}"
+        lines.append(f"- {name}: {desc}\n  {declaration}")
+    if shared:
+        definitions = ["Shared parameter schemas (IDs are references, not arguments):"]
+        definitions.extend(f"{label}: {schema}" for label, schema in shared.items())
+        lines = definitions + lines
     return "\n".join(lines)
 
 
@@ -216,11 +259,29 @@ def _fit_tool_catalog(tools: list[dict], budget: int | None) -> str:
     if len(text) <= budget:
         return text
 
-    # 先保留每段说明的有效开头。连这样都装不下时返回完整目录，由路由报超长；
-    # 不能删工具、删参数或截断 JSON。二分用实际序列化长度，计入引号、换行等转义。
+    # 先保留每段说明的有效开头。二分用实际序列化长度，计入引号、换行等转义。
     low = 32
     best = _render_tool_catalog(tools, compact=True, desc_limit=low)
     if len(best) > budget:
+        # 常规格式装不下时，再共享重复 schema。先试完整说明；固定档位限制大目录的重渲染次数。
+        refs = _shared_schema_ids(tools) if len(tools) > 1 else {}
+        if refs:
+            limits = (None,) if best == text else (None, 512, 128, low)
+            for limit in limits:
+                packed = _render_tool_catalog(tools, compact=True, desc_limit=limit, refs=refs)
+                if len(packed) <= budget:
+                    return packed
+        # 先去掉参数注释，尽量保留工具用途。此时内联短 schema 可能比引用更省。
+        limits = (low, 0) if any(desc for _, desc, _ in _tool_specs(tools)) else (0,)
+        layouts = (refs, None) if refs else (None,)
+        for limit in limits:
+            for layout in layouts:
+                stripped = _render_tool_catalog(
+                    tools, compact=True, desc_limit=limit, refs=layout, omit_schema_notes=True
+                )
+                if len(stripped) <= budget:
+                    return stripped
+        # 仍装不下时交给上层，不能删工具或截断 JSON。
         return text
     high = low + budget - len(best)
     while low < high:
@@ -388,7 +449,7 @@ def parse_tool_response(text: str) -> dict:
     looks_like_tool = ('"tool_use"' in text or '"tool_calls"' in text
                        or ('"name"' in text and '"arguments"' in text))
     if looks_like_tool:
-        logger.warning(f"工具调用 JSON 解析失败，畸形片段不透传: {text[:120]!r}")
+        logger.warning("工具调用 JSON 解析失败，畸形片段不透传 (chars=%d)", len(text))
         return {"type": "text", "content": MALFORMED_TOOL_NOTICE}
 
     # 普通文本（非工具意图）原样返回

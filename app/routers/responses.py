@@ -14,6 +14,7 @@ from app.core.request_timing import responses_has_content, track_first_content
 from app.core.account_pool import account_pool as gemini_client
 from app.core.access_context import ensure_model_allowed, record_token_usage
 from app.core.agent_context import compact_threshold, context_tokens, history_scope, prepare_context, save_turn
+from app.core.context_diagnostics import context_overflow
 from app.core.response_history import response_history
 from app.core.gemini_client import (classify_error, is_request_validation_error,
                                     is_timeout_error, parse_effort_request, resolve_thinking,
@@ -265,7 +266,13 @@ async def create_response(request: Request):
     attachments = extract_attachments(messages_raw)
     prompt_error = gemini_client.browser_prompt_error(prompt, attachments, gem_id)
     if prompt_error:
-        return _error(422, prompt_error)
+        message = context_overflow(prompt_error, prompt=prompt, items=context.items, tools=tools,
+                                   responses=True, instructions=instructions, threshold=threshold)
+        return JSONResponse(status_code=422, headers=context.headers(), content={'error': {
+            'type': 'invalid_request_error', 'code': 'context_length_exceeded', 'message': message,
+        }})
+
+    generation_client = context.bind(gemini_client)
 
     def remember(response_id, output):
         if body.get('store') is False:
@@ -278,14 +285,15 @@ async def create_response(request: Request):
             track_first_content(
                 _stream_gemini_response(request, prompt, resolved_model, has_tools, attachments,
                                         gem_id, gem_account_id, request_params, extended_thinking,
-                                        show_thinking, remember=remember, custom=custom),
+                                        show_thinking, remember=remember, custom=custom,
+                                        generation_client=generation_client),
                 responses_has_content),
             media_type="text/event-stream",
             headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no", **context.headers()},
         )
 
     try:
-        result = await gemini_client.generate(prompt, resolved_model, "", attachments,
+        result = await generation_client.generate(prompt, resolved_model, "", attachments,
                                               gem_id=gem_id, account_id=gem_account_id,
                                               extended_thinking=extended_thinking)
     except Exception as e:
@@ -295,7 +303,7 @@ async def create_response(request: Request):
             logger.warning(f"extended-thinking request failed, retrying normal: {e}")
             show_thinking = False   # 这一轮确实没思考
             try:
-                result = await gemini_client.generate(prompt, resolved_model, "", attachments,
+                result = await generation_client.generate(prompt, resolved_model, "", attachments,
                                                       gem_id=gem_id, account_id=gem_account_id,
                                                       extended_thinking=False)
             except Exception as e2:
@@ -310,7 +318,7 @@ async def create_response(request: Request):
         md = _images_to_markdown(gen_images, request)
         text = (md + "\n" + text.strip()) if text.strip() else md
     async def _regenerate_for_tools() -> str:
-        r = await gemini_client.generate(prompt, resolved_model, "", attachments,
+        r = await generation_client.generate(prompt, resolved_model, "", attachments,
                                          gem_id=gem_id, account_id=gem_account_id,
                                          extended_thinking=extended_thinking)
         return r.get("text", "")
@@ -345,17 +353,18 @@ def _record_usage(model: str, prompt: str, text: str, thoughts: str = "") -> Non
 
 async def _stream_gemini_response(request, prompt, model, has_tools, attachments, gem_id,
                                   gem_account_id, request_params, extended_thinking=False,
-                                  show_thinking=False, *, remember=None, custom=()):
+                                  show_thinking=False, *, remember=None, custom=(), generation_client=None):
     response_id = new_response_id()
     enc = ResponsesStreamEncoder(response_id, model, request_params)
     yield enc.created()
     yield enc.in_progress()
 
     if has_tools:
+        generation_client = generation_client or gemini_client
         # 只有工具调用才走非流式收集（同 openai.py 的 buffered 门禁）：tool_calls 必须拿到
         # 完整 JSON 才能解析。附件不再挡在这里（底层 generate_stream 本就先上传附件再对话）。
         # Codex CLI 恒带 tools，这条分支必走——generate() 阻塞期间必须有心跳，否则首字节超时。
-        gen_task = asyncio.create_task(gemini_client.generate(prompt, model, "", attachments,
+        gen_task = asyncio.create_task(generation_client.generate(prompt, model, "", attachments,
                                                               gem_id=gem_id, account_id=gem_account_id,
                                                               extended_thinking=extended_thinking))
         try:
@@ -373,7 +382,7 @@ async def _stream_gemini_response(request, prompt, model, has_tools, attachments
             if extended_thinking and not is_timeout_error(e) and not is_request_validation_error(e):
                 logger.warning(f"extended-thinking stream(buffered) failed, retrying normal: {e}")
                 try:
-                    result = await gemini_client.generate(prompt, model, "", attachments,
+                    result = await generation_client.generate(prompt, model, "", attachments,
                                                           gem_id=gem_id, account_id=gem_account_id,
                                                           extended_thinking=False)
                 except Exception as e2:
@@ -390,7 +399,7 @@ async def _stream_gemini_response(request, prompt, model, has_tools, attachments
             text = (md + "\n" + text.strip()) if text.strip() else md
         # 此处只发过 created/in_progress/keepalive，还没发任何 output 块，重试是安全的。
         async def _regenerate_for_tools() -> str:
-            r = await gemini_client.generate(prompt, model, "", attachments,
+            r = await generation_client.generate(prompt, model, "", attachments,
                                              gem_id=gem_id, account_id=gem_account_id,
                                              extended_thinking=extended_thinking)
             return r.get("text", "")

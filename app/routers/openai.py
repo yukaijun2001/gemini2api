@@ -14,6 +14,7 @@ from app.core.auth import STATIC_EXTENSIONS
 from app.config import settings
 from app.core.account_pool import account_pool as gemini_client
 from app.core.agent_context import chat_history, compact_threshold, context_tokens, history_scope, prepare_context, save_turn
+from app.core.context_diagnostics import context_overflow
 from app.core.response_history import response_history
 from app.core.access_context import (
     ensure_model_allowed, filter_models_for_access_key, record_token_usage,
@@ -635,7 +636,7 @@ async def chat_completions(req: ChatRequest, request: Request, response: Respons
     context = prepare_context(history, tools=tools_raw, choice=req.tool_choice, threshold=threshold)
     # Once compacted, start with the reduced history. Native continuation would
     # keep the very transcript we are trying to retire in the model's window.
-    if context.folded:
+    if context.folded or context.tool_index or (context.tools_shortened and isinstance(req.tool_choice, dict)):
         gemini_conv_id, account_id = '', gem_account_id
 
     def remember(completion_id, text, calls=None):
@@ -678,10 +679,13 @@ async def chat_completions(req: ChatRequest, request: Request, response: Respons
     # The pinned current turn and schema may still exceed the hard limit.
     prompt_error = gemini_client.browser_prompt_error(prompt, attachments, gem_id)
     if prompt_error:
+        prompt_error = context_overflow(prompt_error, prompt=prompt, items=context.items,
+                                        tools=tools_raw, threshold=threshold)
         return JSONResponse(status_code=422, content={"error": {
             "message": prompt_error, "type": "invalid_request_error", "code": "context_length_exceeded",
         }}, headers=context.headers())
 
+    generation_client = context.bind(gemini_client)
     # reasoning_effort → 思考档位：low/medium/high 各走各的档，minimal 夹到 low、xhigh 夹到
     # high，none = 不思考，认不出的非空值 → 跟随"默认思考档位"；
     # **不传 → "默认思考档位"设置**（出厂 low）。
@@ -705,7 +709,7 @@ async def chat_completions(req: ChatRequest, request: Request, response: Respons
                                  attachments, _image_base(request), request, req, gem_id, account_id,
                                  extended_thinking=extended_thinking, show_thinking=show_thinking,
                                  gem_account_id=gem_account_id, breaker=breaker, remember=remember,
-                                 full_prompt=context.prompt),
+                                 full_prompt=context.prompt, generation_client=generation_client),
                 breaker,
             ), openai_chat_has_content),
             media_type="text/event-stream",
@@ -723,7 +727,7 @@ async def chat_completions(req: ChatRequest, request: Request, response: Respons
         breaker.fallback_spent = True
 
     try:
-        result = await gemini_client.generate(prompt, resolved_model, gemini_conv_id, attachments,
+        result = await generation_client.generate(prompt, resolved_model, gemini_conv_id, attachments,
                                               gem_id=gem_id, account_id=account_id,
                                               extended_thinking=extended_thinking)
     except GENERATION_ERRORS as e:
@@ -735,7 +739,7 @@ async def chat_completions(req: ChatRequest, request: Request, response: Respons
             logger.warning(f"extended-thinking request failed, retrying normal: {e}")
             show_thinking = False   # 这一轮确实没思考
             try:
-                result = await gemini_client.generate(prompt, resolved_model, gemini_conv_id, attachments,
+                result = await generation_client.generate(prompt, resolved_model, gemini_conv_id, attachments,
                                                       gem_id=gem_id, account_id=account_id,
                                                       extended_thinking=False)
             except GENERATION_ERRORS as e2:
@@ -818,7 +822,7 @@ async def chat_completions(req: ChatRequest, request: Request, response: Respons
 
         async def _regenerate_for_tools() -> str:
             # 续接时同样钉会话的账号：带着续接参数落到别的账号就接不上
-            r = await gemini_client.generate(prompt, resolved_model, gemini_conv_id, attachments,
+            r = await generation_client.generate(prompt, resolved_model, gemini_conv_id, attachments,
                                              gem_id=gem_id, account_id=account_id,
                                              extended_thinking=extended_thinking)
             regenerated["result"] = r
@@ -903,7 +907,7 @@ async def _stream_response(prompt: str, model: str, has_tools: bool, gemini_conv
                            messages_raw=None, display_model: str = "", attachments=None, base_url: str = "",
                            request=None, req=None, gem_id=None, account_id=None, extended_thinking=False,
                            show_thinking: bool = False, gem_account_id=None, breaker: "_BreakerGate | None" = None,
-                           remember=None, full_prompt=None) -> AsyncGenerator[str, None]:
+                           remember=None, full_prompt=None, generation_client=None) -> AsyncGenerator[str, None]:
     """account_id = 这一轮钉的账号（续接 = 会话的账号）；gem_account_id = 改发完整历史时还要钉的
     账号（只有 Gem 绑定，没有就不钉）。breaker = 这个请求的熔断交互（见 _BreakerGate；None = 不管熔断）。"""
     completion_id = f"chatcmpl-{uuid.uuid4().hex[:24]}"
@@ -926,7 +930,7 @@ async def _stream_response(prompt: str, model: str, has_tools: bool, gemini_conv
             prompt, model, has_tools, gemini_conv_id, conv, messages_raw,
             model_name, completion_id, attachments, base_url, request, req, gem_id, account_id,
             extended_thinking=extended_thinking, gem_account_id=gem_account_id, breaker=breaker,
-            remember=remember, full_prompt=full_prompt,
+            remember=remember, full_prompt=full_prompt, generation_client=generation_client,
         ):
             yield sse
         return
@@ -1160,7 +1164,7 @@ async def _stream_response_buffered(prompt: str, model: str, has_tools: bool, ge
                                     messages_raw=None, model_name: str = "", completion_id: str = "", attachments=None,
                                     base_url: str = "", request=None, req=None, gem_id=None, account_id=None,
                                     extended_thinking=False, gem_account_id=None, breaker: "_BreakerGate | None" = None,
-                                    remember=None, full_prompt=None) -> AsyncGenerator[str, None]:
+                                    remember=None, full_prompt=None, generation_client=None) -> AsyncGenerator[str, None]:
     """非流式收集 + 切片伪流式：用于有工具调用/附件、需要完整文本的场景。
 
     account_id = 这一轮钉的账号（续接 = 会话的账号）；gem_account_id = 改发完整历史时还要钉的
@@ -1181,11 +1185,13 @@ async def _stream_response_buffered(prompt: str, model: str, has_tools: bool, ge
         if breaker.answered:
             return
 
+    generation_client = generation_client or gemini_client
+
     async def _run_generate():
         # 思考档位照样生效（这条路径从不回传 reasoning_content，思考只进内部记账）；
         # 思考路径失败时在同一个 task 里退回不思考重试，keepalive 照常覆盖。
         return await generate_with_thinking_fallback(
-            gemini_client, prompt, model, gemini_conv_id, attachments,
+            generation_client, prompt, model, gemini_conv_id, attachments,
             gem_id=gem_id, account_id=account_id, extended_thinking=extended_thinking)
 
     gen_task = asyncio.create_task(_run_generate())
@@ -1288,7 +1294,7 @@ async def _stream_response_buffered(prompt: str, model: str, has_tools: bool, ge
 
         # 此刻只发过 role 首帧 + keepalive，还没发任何 content 块，重试是安全的。
         async def _regenerate_for_tools() -> str:
-            r = await gemini_client.generate(prompt, model, gemini_conv_id, attachments,
+            r = await generation_client.generate(prompt, model, gemini_conv_id, attachments,
                                              gem_id=gem_id, account_id=account_id)
             regenerated["result"] = r
             return r.get("text", "")

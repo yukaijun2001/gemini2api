@@ -18,6 +18,7 @@ from app.core.access_context import scoped_conversation_id
 from app.core.browser_worker_client import MAX_WORKER_PROMPT_CHARS
 from app.core.response_history import response_history
 from app.core.responses_protocol import parse_responses_input
+from app.core.tool_index import IndexedToolClient, ToolIndex
 from app.utils.prompt import build_prompt_from_messages
 from app.utils.tools import build_tool_prompt
 
@@ -56,6 +57,10 @@ class AgentContext:
     threshold: int
     folded: int = 0
     tools_shortened: bool = False
+    tool_index: ToolIndex | None = None
+
+    def bind(self, client):
+        return IndexedToolClient(client, self.tool_index) if self.tool_index else client
 
     def headers(self) -> dict[str, str]:
         return {
@@ -64,6 +69,7 @@ class AgentContext:
             "X-Context-Compact-Threshold": str(self.threshold),
             "X-Context-Compacted": "true" if self.folded or self.tools_shortened else "false",
             "X-Context-Folded-Items": str(self.folded),
+            "X-Context-Tool-Mode": "indexed" if self.tool_index else "inline",
         }
 
 
@@ -267,13 +273,22 @@ def prepare_context(
     before = context_tokens(prefix + history)
     original_prefix = prefix
     folded = 0
+    index = None
     if force or (threshold and (before >= threshold or len(prefix) + len(history) > MAX_WORKER_PROMPT_CHARS)):
         # Hysteresis: target ~60% so the next short turn needn't compress again.
         target = max(256, (threshold or 32_000) * 3 // 5)
         if force:
             target = min(target, max(256, before // 2))
+        # A named choice already tells us which one of the schemas is needed.
+        if tools and isinstance(choice, dict) and len(prefix) + len(history) > MAX_WORKER_PROMPT_CHARS:
+            fn = choice.get('function')
+            name = fn.get('name') if isinstance(fn, dict) else None
+            selected = [t for t in tools if t.get('function', t).get('name') == name]
+            if name and len(selected) == 1:
+                tools = selected
         if tools:
             prefix = build_tool_prompt("", tools, choice, max_chars=max(2048, target * 2))
+        original_items = items
         reserved = context_tokens(prefix) + context_tokens(instructions or "")
         items, folded = _fold(items, max(0, target - reserved), responses)
         if folded:
@@ -284,17 +299,34 @@ def prepare_context(
                 smaller = build_tool_prompt("", tools, choice, max_chars=room)
                 if len(smaller) < len(prefix):
                     prefix = smaller
+                if len(prefix) > room:
+                    index = ToolIndex.create(tools, history, choice, target * 2)
+                    if index:
+                        prefix = index.prefix
+                        # An impossible inline catalog left no budget for old
+                        # turns. Restore the recent history that now fits.
+                        if folded:
+                            available = target - context_tokens(prefix) - context_tokens(instructions or '')
+                            restored, count = _fold(original_items, max(0, available), responses)
+                            richer = render(restored)
+                            if len(prefix) + len(richer) <= MAX_WORKER_PROMPT_CHARS:
+                                items, folded, history = restored, count, richer
+                                index.history = history
     prompt = prefix + history
     after = context_tokens(prompt)
     if folded or prefix != original_prefix:
         logger.info(
-            "Agent context compacted: estimated_tokens=%d effective_tokens=%d folded_items=%d tools=%d",
+            "Agent context compacted: estimated_tokens=%d effective_tokens=%d folded_items=%d tools=%d "
+            "messages_chars=%d tool_prefix_chars=%d indexed=%s",
             before,
             after,
             folded,
             len(tools or []),
+            len(history),
+            len(prefix),
+            bool(index),
         )
-    return AgentContext(items, prompt, before, after, threshold, folded, prefix != original_prefix)
+    return AgentContext(items, prompt, before, after, threshold, folded, prefix != original_prefix, index)
 
 
 def history_scope(protocol: str, model: str, user: str = "") -> str:

@@ -12,6 +12,7 @@ from app.config import settings
 from app.core.request_timing import claude_has_content, track_first_content
 from app.core.account_pool import account_pool as gemini_client
 from app.core.agent_context import prepare_context
+from app.core.context_diagnostics import context_overflow
 from app.core.access_context import (
     ensure_model_allowed, filter_models_for_access_key, record_token_usage,
     with_retired_models_for_access_key,
@@ -217,17 +218,20 @@ async def create_message(req: ClaudeRequest, request: Request, response: Respons
     prompt = context.prompt
     prompt_error = gemini_client.browser_prompt_error(prompt, attachments, gem_id)
     if prompt_error:
+        prompt_error = context_overflow(prompt_error, prompt=prompt, items=context.items, tools=tools_raw,
+                                        instructions=req.system, threshold=context.threshold)
         return JSONResponse(status_code=422, headers=context.headers(), content={
             'type': 'error', 'error': {'type': 'invalid_request_error', 'message': prompt_error},
         })
     response.headers.update(context.headers())
+    generation_client = context.bind(gemini_client)
 
     if req.stream:
         return StreamingResponse(
             track_first_content(
                 _stream_claude(prompt, resolved_model, has_tools, attachments, req.model, gem_id,
                                gem_account_id, request=request, extended_thinking=extended_thinking,
-                               show_thinking=show_thinking),
+                               show_thinking=show_thinking, generation_client=generation_client),
                 claude_has_content),
             media_type="text/event-stream",
             headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no", **context.headers()},
@@ -235,7 +239,7 @@ async def create_message(req: ClaudeRequest, request: Request, response: Respons
 
     result = None
     try:
-        result = await gemini_client.generate(prompt, resolved_model, "", attachments,
+        result = await generation_client.generate(prompt, resolved_model, "", attachments,
                                               gem_id=gem_id, account_id=gem_account_id,
                                               extended_thinking=extended_thinking)
     except GENERATION_ERRORS as e:
@@ -250,7 +254,7 @@ async def create_message(req: ClaudeRequest, request: Request, response: Respons
             extended_thinking = False
             show_thinking = False
             try:
-                result = await gemini_client.generate(prompt, resolved_model, "", attachments,
+                result = await generation_client.generate(prompt, resolved_model, "", attachments,
                                                       gem_id=gem_id, account_id=gem_account_id)
             except GENERATION_ERRORS as e2:
                 err = e2
@@ -268,7 +272,7 @@ async def create_message(req: ClaudeRequest, request: Request, response: Respons
 
     if has_tools:
         async def _regenerate_for_tools() -> str:
-            r = await gemini_client.generate(prompt, resolved_model, "", attachments,
+            r = await generation_client.generate(prompt, resolved_model, "", attachments,
                                              gem_id=gem_id, account_id=gem_account_id)
             return r.get("text", "")
 
@@ -335,7 +339,7 @@ async def count_tokens(req: ClaudeRequest):
     return {"input_tokens": context.before}
 
 
-async def _stream_claude(prompt: str, model: str, has_tools: bool, attachments=None, display_model: str = "", gem_id=None, account_id=None, request=None, extended_thinking=False, show_thinking=False) -> AsyncGenerator[str, None]:
+async def _stream_claude(prompt: str, model: str, has_tools: bool, attachments=None, display_model: str = "", gem_id=None, account_id=None, request=None, extended_thinking=False, show_thinking=False, generation_client=None) -> AsyncGenerator[str, None]:
     msg_id = f"msg_{uuid.uuid4().hex[:24]}"
     model_name = display_model or model
 
@@ -346,7 +350,7 @@ async def _stream_claude(prompt: str, model: str, has_tools: bool, attachments=N
     if has_tools:
         async for sse in _stream_claude_buffered(prompt, model, has_tools, attachments, msg_id, model_name, gem_id, account_id,
                                                  request=request, extended_thinking=extended_thinking,
-                                                 show_thinking=show_thinking):
+                                                 show_thinking=show_thinking, generation_client=generation_client):
             yield sse
         return
 
@@ -627,13 +631,14 @@ async def _stream_claude(prompt: str, model: str, has_tools: bool, attachments=N
     yield _claude_sse({"type": "message_stop"})
 
 
-async def _stream_claude_buffered(prompt: str, model: str, has_tools: bool, attachments, msg_id: str, display_model: str = "", gem_id=None, account_id=None, request=None, extended_thinking=False, show_thinking=False) -> AsyncGenerator[str, None]:
+async def _stream_claude_buffered(prompt: str, model: str, has_tools: bool, attachments, msg_id: str, display_model: str = "", gem_id=None, account_id=None, request=None, extended_thinking=False, show_thinking=False, generation_client=None) -> AsyncGenerator[str, None]:
     """非流式收集 + 切片：用于有工具调用/附件的场景。"""
     model_name = display_model or model
     # 思考路径失败时在同一个 task 里退回不思考重试一次（keepalive 照常覆盖）。退回后
     # 结果里没有思考，_thinking_blocks 自然为空。
+    generation_client = generation_client or gemini_client
     gen_task = asyncio.create_task(generate_with_thinking_fallback(
-        gemini_client, prompt, model, "", attachments,
+        generation_client, prompt, model, "", attachments,
         gem_id=gem_id, account_id=account_id, extended_thinking=extended_thinking))
     try:
         async for ping in sse_keepalive_during(gen_task):
@@ -681,7 +686,7 @@ async def _stream_claude_buffered(prompt: str, model: str, has_tools: bool, atta
     if has_tools:
         # message_start 已发出，但还没发任何 content 块，此处重试是安全的。
         async def _regenerate_for_tools() -> str:
-            r = await gemini_client.generate(prompt, model, "", attachments,
+            r = await generation_client.generate(prompt, model, "", attachments,
                                              gem_id=gem_id, account_id=account_id)
             return r.get("text", "")
 

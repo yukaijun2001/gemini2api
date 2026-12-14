@@ -228,7 +228,7 @@ app.add_middleware(
     allow_methods=["*"],
     allow_headers=["*"],
     expose_headers=["X-Context-Estimated-Tokens", "X-Context-Effective-Tokens", "X-Context-Compact-Threshold",
-                    "X-Context-Compacted", "X-Context-Folded-Items"],
+                    "X-Context-Compacted", "X-Context-Folded-Items", "X-Context-Tool-Mode"],
     allow_credentials=settings.cors_allow_credentials,
 )
 
