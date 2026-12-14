@@ -2401,12 +2401,16 @@ class BrowserWorker:
             while time.monotonic() < deadline:
                 current_count, candidate = await self._model_snapshot(page, text_selectors)
                 if (not resume_cid and not text and not candidate
+                        and current_count <= before_count
                         and time.monotonic() - answer_started >= 15
                         and not self._conversation_cid(page.url)):
                     # A healthy new chat gets an /app/<cid> URL immediately
-                    # after sending. Still sitting on /app with no text means
-                    # the page never started the conversation; fail fast so the
-                    # gateway can switch accounts instead of waiting 60s.
+                    # after sending. Sitting on /app with no new message
+                    # containers and no text means the conversation never
+                    # started; fail fast so the gateway can switch accounts.
+                    # When containers *do* appear, Gemini is rendering (often
+                    # with placeholders) and the URL may lag behind, so keep
+                    # waiting for the text instead of failing at 15s.
                     raise RuntimeError(
                         "Gemini did not start a conversation (URL still /app)"
                     )
