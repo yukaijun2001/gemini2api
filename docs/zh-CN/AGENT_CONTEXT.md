@@ -69,6 +69,7 @@ Responses 第二轮可用下面的请求，`previous_response_id` 是上一轮�
 - 浏览器后端的 Chat Completions 在准备阶段暂缓发送角色帧。网页明确禁用所选模型或思考等级时，不提交消息、不改成 Auto，也不能据此推断订阅等级。响应头尚未发出时，即使 `stream: true` 也会收到 HTTP 422 JSON，`error.code` 为 `model_unavailable` 或 `thinking_level_unavailable`，`error.param` 指明对应参数。`context_length_exceeded` 则是输入超限，原因不同。
 - 收到 worker 就绪信号或首个内容后按 SSE 发送。冷启动、旧 worker 等迟迟未确认时，网关最多暂扣前 25 秒内的心跳，之后到达的心跳会开启流。若已开启 SSE，后续错误仍用流内错误事件。Chat 和 Responses 直连路径不会把空白、仅思考或空工具文本当成成功的正文；有效工具调用和生成图片除外。
 - 非流式超时返回 `504 timeout_error`。SSE 建立后 HTTP 状态仍可能是 `200`，要检查流内的 `error` 或 `response.failed`，不能只看 `[DONE]`。在实时日志里可搜索 `stream_error` 或 `stream_incomplete`；`worker_attempts:N` 表示网关实际发起的生成次数，不含排队和开页。
+- Chat 准备期间若明确收到客户端断开事件且尚未发出响应头，内部日志记为 `499`。这表示连接已断开，不表示用户一定手动取消，也不表示模型不可用。此时不自动重发。
 - 请求携带工具时，需要先拿到完整结果以检查工具调用参数。角色帧和心跳都不是模型正文，`ttft_ms` 为空表示尚未发出内容帧。超长输入会在提交前校验；不匹配时停止，不把整段文本再追加一次。
 
 ## 离线验收

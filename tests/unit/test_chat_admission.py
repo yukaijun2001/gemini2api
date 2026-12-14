@@ -179,7 +179,7 @@ def test_real_worker_sse_transport_rejects_or_commits_once(browser, gem_client, 
         assert store.query()["records"][0]["error"] == "HTTP 422: model_unavailable"
 
 
-def test_disconnect_during_preparation_does_not_send_status_or_leak_task():
+def test_disconnect_during_preparation_does_not_commit_success_or_leak_task():
     from app.core.chat_admission import BrowserChatResponse
     from app.core.stream import pending_chat_admission
 
@@ -202,7 +202,9 @@ def test_disconnect_during_preparation_does_not_send_status_or_leak_task():
         response = BrowserChatResponse(frames(), media_type="text/event-stream")
         scope = {"type": "http", "asgi": {"spec_version": "2.3"}}
         await asyncio.wait_for(response(scope, receive, send), timeout=1)
-        send.assert_not_awaited()
+        assert [c.args[0]["status"] for c in send.await_args_list if c.args[0]["type"] == "http.response.start"] == [
+            499
+        ]
         assert closed.is_set() and pending_chat_admission() is None
 
     asyncio.run(run())
@@ -219,3 +221,65 @@ def test_rejected_chat_nonstream_returns_same_parameter_and_error_code(browser, 
     assert result.status_code == 422 and result.json()["error"]["param"] == "model"
     assert result.json()["error"]["code"] == "model_unavailable"
     assert store.query()["records"][0]["error"] == "HTTP 422: model_unavailable" and not slot.active_requests
+
+
+@pytest.mark.parametrize("tools", [False, True])
+def test_asgi_disconnect_before_worker_ready_is_logged_without_no_response_returned(browser, app_main, tools):
+    worker, slot, store = browser
+
+    async def run():
+        entered, cancelled = asyncio.Event(), asyncio.Event()
+
+        async def wait(*args, **kwargs):
+            entered.set()
+            try:
+                await asyncio.Event().wait()
+            finally:
+                cancelled.set()
+
+        async def stream_response(*args, **kwargs):
+            yield {"type": "start"}
+            await wait()
+
+        worker.generate, worker.generate_stream = wait, stream_response
+        body = json.dumps({**BODY, "tools": TOOLS if tools else []}).encode()
+        first = [body]
+
+        async def receive():
+            if first:
+                return {"type": "http.request", "body": first.pop(), "more_body": False}
+            await entered.wait()
+            return {"type": "http.disconnect"}
+
+        sent = []
+
+        async def send(message):
+            if message["type"] == "http.response.start":
+                sent.append(message["status"])
+
+        scope = {
+            "type": "http",
+            "asgi": {"version": "3.0", "spec_version": "2.3"},
+            "method": "POST",
+            "path": CHAT,
+            "raw_path": CHAT.encode(),
+            "root_path": "",
+            "scheme": "http",
+            "http_version": "1.1",
+            "query_string": b"",
+            "client": ("testclient", 54321),
+            "server": ("testserver", 80),
+            "headers": [
+                (b"host", b"testserver"),
+                (b"content-type", b"application/json"),
+                (b"authorization", HEADERS["Authorization"].encode()),
+                (b"content-length", str(len(body)).encode()),
+            ],
+        }
+        await asyncio.wait_for(app_main.app(scope, receive, send), timeout=1.5)
+        await asyncio.wait_for(cancelled.wait(), timeout=0.5)
+        assert not slot.active_requests and sent == [499]
+        [log] = store.query()["records"]
+        assert log["status"] == 499 and log["ttft_ms"] is None
+
+    asyncio.run(run())

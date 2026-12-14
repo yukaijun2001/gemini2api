@@ -42,6 +42,32 @@ def _early_error(frame: str, headers: dict[str, str]) -> JSONResponse | None:
 class BrowserChatResponse(StreamingResponse):
     """Wrap only the browser-backed OpenAI chat generator, which emits role first."""
 
+    async def __call__(self, scope, receive, send):
+        # ASGI <2.4 cancels stream_response if receive reports a disconnect.
+        # If no headers were sent yet, BaseHTTPMiddleware would mistake this
+        # expected cancellation for a crashed app ("No response returned").
+        disconnected = started = False
+
+        async def observe_disconnect():
+            nonlocal disconnected
+            message = await receive()
+            if message["type"] == "http.disconnect":
+                disconnected = True
+            return message
+
+        async def observe_start(message):
+            nonlocal started
+            if message["type"] == "http.response.start":
+                started = True
+            await send(message)
+
+        await super().__call__(scope, observe_disconnect, observe_start)
+        if disconnected and not started:
+            # Complete the internal middleware exchange, not a new delivery
+            # attempt to the disconnected client. Never retry generation.
+            error = {"message": "Client disconnected before generation", "type": "client_disconnected"}
+            await JSONResponse({"error": error}, status_code=499)(scope, receive, send)
+
     async def stream_response(self, send):
         # Run in Starlette's response task, not the request handler. Its normal
         # disconnect cancellation now also covers the pre-header wait.
