@@ -1818,7 +1818,7 @@ class BrowserWorker:
             # The menu exists before Angular finishes wiring its click handlers;
             # a click in that window is silently ignored and leaves the model on
             # Auto. Let it settle before selecting.
-            await asyncio.sleep(0.7)
+            await asyncio.sleep(1.0)
             if await page.locator("[role='menuitemradio']").count() == 0:
                 return None
         except PlaywrightError:
@@ -2013,15 +2013,16 @@ class BrowserWorker:
                     ).last
                     if await item.count():
                         await item.focus()
-                        await page.keyboard.press("Enter")
-                        await asyncio.sleep(0.5)
-                        label = (await self._mode_picker(page).get_attribute("aria-label")) or ""
-                        if not short or short.casefold() in label.casefold():
-                            try:
-                                await page.keyboard.press("Escape")
-                            except PlaywrightError:
-                                pass
-                            return True
+                        for key in ("Space", "Enter"):
+                            await page.keyboard.press(key)
+                            await asyncio.sleep(0.5)
+                            label = (await self._mode_picker(page).get_attribute("aria-label")) or ""
+                            if not short or short.casefold() in label.casefold():
+                                try:
+                                    await page.keyboard.press("Escape")
+                                except PlaywrightError:
+                                    pass
+                                return True
                 except PlaywrightError:
                     pass
             checked = ""
