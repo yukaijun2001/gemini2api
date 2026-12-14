@@ -52,7 +52,7 @@ _HARNESS = textwrap.dedent("""
     function escapeHtml(s) { return String(s); }
     async function apiCall(method, path) { calls.push(method + ' ' + path); if (status === 'FAIL') throw new Error('boom'); return status; }
     function makeSelect(options, value) {
-      const sel = { _opts: options.map(([v, txt]) => ({ value: v, textContent: txt })), value };
+      const sel = { _opts: options.map(([v, txt]) => ({ value: v, textContent: txt })), value, dataset: {} };
       Object.defineProperty(sel, 'innerHTML', {
         set(html) {
           sel._opts = [...html.matchAll(/<option value="([^"]*)">([^<]*)<\\/option>/g)].map(m => ({ value: m[1], textContent: m[2] }));
@@ -106,10 +106,30 @@ def test_dashboard_refresh_keeps_the_chosen_model():
 
 
 @_needs_node
-def test_chosen_model_gone_falls_back_to_first():
+def test_chosen_model_gone_requires_an_explicit_choice():
     r = _run([["gemini-4-carbon", "gemini-4-carbon"]], "gemini-4-carbon",
              "updatePlaygroundModels(new Set(['gemini-auto', 'gemini-4-hydrogen']));")
-    assert r["value"] == "gemini-auto"
+    assert r["value"] == "" and 'gemini-auto' in r['options']
+
+
+@_needs_node
+def test_automatic_refresh_does_not_replace_a_missing_model_even_after_empty_results():
+    r = _run([["gemini-4-carbon", "gemini-4-carbon"]], "gemini-4-carbon", """
+        updatePlaygroundModels(new Set());
+        updatePlaygroundModels(new Set(['gemini-auto']));
+        updatePlaygroundModels(new Set(['gemini-auto', 'gemini-4-hydrogen']));
+    """)
+    assert r['value'] == ''
+
+
+@_needs_node
+def test_new_explicit_model_wins_when_old_option_returns():
+    r = _run([["gemini-4-carbon", "gemini-4-carbon"]], "gemini-4-carbon", """
+        updatePlaygroundModels(new Set(['gemini-auto', 'gemini-4-neon']));
+        select.value = 'gemini-4-neon';
+        updatePlaygroundModels(new Set(['gemini-auto', 'gemini-4-carbon', 'gemini-4-neon']));
+    """)
+    assert r['value'] == 'gemini-4-neon'
 
 
 @_needs_node

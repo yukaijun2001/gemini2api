@@ -33,6 +33,15 @@ def editor_limit_error(prompt: str) -> str | None:
             "compact earlier messages or reduce the current instructions and tool definitions")
 
 
+def safe_admission_code(status: int, code: Any) -> str | None:
+    """Only these explicit status/code pairs prove no user input was sent."""
+    if status == 422 and _selection_message(code):
+        return code
+    if status == 504 and code == 'browser_not_ready':
+        return 'browser_not_ready'
+    return None
+
+
 class BrowserWorkerError(RuntimeError):
     """Worker could not open an account or complete a browser generation."""
 
@@ -47,7 +56,13 @@ class BrowserWorkerError(RuntimeError):
         else:
             message = f"browser-worker HTTP {status_code}: {message}"
         self.status_code = status_code or 502
-        self.selection_code = code if self.status_code == 422 and _selection_message(code) else None
+        self.admission_code = safe_admission_code(self.status_code, code)
+        self.selection_code = self.admission_code if self.status_code == 422 else None
+        if self.status_code == 504:
+            # Unlike a generic timeout, this signal comes from the preparation
+            # stage itself. Never infer it from arbitrary error text.
+            message = ('browser-worker HTTP 504: browser_not_ready: 网页尚未就绪，未发送消息，请稍后再试。'
+                       if self.admission_code else 'browser-worker HTTP 504: worker request timed out')
         super().__init__(message)
 
     @property
@@ -116,20 +131,24 @@ class BrowserWorkerClient:
     def _raise(response: httpx.Response) -> None:
         if response.is_success:
             return
-        if response.status_code == 504:
-            raise BrowserWorkerError("worker request timed out", status_code=504)
         try:
             data = response.json()
         except ValueError:
             data = None
         detail = data.get("detail") if isinstance(data, dict) else None
+        code = detail.get('code') if isinstance(detail, dict) else None
+        if response.status_code == 504:
+            raise BrowserWorkerError("worker request timed out", status_code=504, code=code)
         if response.status_code == 422:
             message = _validation_message(detail)
         elif response.status_code == 413:
             message = "request body too large; reduce the message history or tool definitions"
+        elif isinstance(detail, dict) and 'code' in detail:
+            # Unknown structured errors aren't legacy plaintext diagnostics;
+            # their fields must not trigger renderer/identity heuristics.
+            message = "browser-worker request failed"
         else:
             message = str(detail if detail is not None else response.text)[:500]
-        code = detail.get('code') if isinstance(detail, dict) else None
         raise BrowserWorkerError(message, status_code=response.status_code, code=code)
 
     async def _post(self, path: str, payload: dict[str, Any], timeout: float | None = None) -> dict[str, Any]:
@@ -233,12 +252,14 @@ class BrowserWorkerClient:
                         status = event.get("status_code")
                         if isinstance(status, str) and re.fullmatch(r"[45]\d{2}", status):
                             status = int(status)
-                        if status == 504:
-                            raise BrowserWorkerError("worker request timed out", status_code=504)
+                        if type(status) is int and status == 504:
+                            raise BrowserWorkerError("worker request timed out", status_code=504, code=event.get('code'))
                         if isinstance(status, int) and 400 <= status < 500:
                             message = _selection_message(event.get("code")) if status == 422 else None
                             raise BrowserWorkerError(message or "worker request rejected", status_code=status,
                                                      code=event.get('code'))
+                        if 'code' in event:
+                            raise BrowserWorkerError("browser-worker request failed")
                         raise BrowserWorkerError(
                             str(event.get("error") or "browser stream error")
                         )

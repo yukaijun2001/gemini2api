@@ -258,19 +258,19 @@ def test_google_captcha_and_error_markers_are_detected(worker_module):
 def test_degraded_gemini_page_markers_are_detected(worker_module):
     module, _ = worker_module
 
-    class _BodyPage:
-        def __init__(self, text):
-            self.text = text
+    class _NoticePage:
+        def __init__(self, notice):
+            self.notice = notice
 
-        async def inner_text(self, selector, timeout=0):
-            return self.text
+        async def evaluate(self, script):
+            return self.notice
 
+    # The DOM filter and actual English/Chinese markers are exercised in
+    # test_worker_connection_ui.py. Only a classification crosses the boundary.
     check = module.BrowserWorker._page_has_generation_error
-    assert asyncio.run(check(_BodyPage("Couldn’t connect\nReload"))) is True
-    assert asyncio.run(check(_BodyPage(
-        "I seem to be encountering an error. Can I try something else for you?"
-    ))) is True
-    assert asyncio.run(check(_BodyPage("Hello there"))) is False
+    assert asyncio.run(check(_NoticePage("connection"))) is True
+    assert asyncio.run(check(_NoticePage("generation"))) is True
+    assert asyncio.run(check(_NoticePage("clear"))) is False
 
 
 def test_credential_login_session_does_not_expose_secrets_in_snapshot(worker_module):

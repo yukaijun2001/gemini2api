@@ -374,15 +374,21 @@ function updatePlaygroundModels(modelsSet) {
     document.getElementById('pg-model-field')?.classList?.remove('is-loading');
 
     const models = Array.from(modelsSet);
+    // Status lists pool-wide candidates, not the live options for this chat.
+    // A background refresh must not silently substitute the first model.
+    const previous = select.value || select.dataset?.missingModel;
+    const missing = previous && !models.includes(previous);
+    if (select.dataset) {
+        if (missing) select.dataset.missingModel = previous;
+        else delete select.dataset.missingModel;
+    }
     if (models.length === 0) {
         select.innerHTML = `<option value="">${t('accounts.noModels')}</option>`;
         return;
     }
 
-    // 仪表盘每次刷新都会重填列表：记住当前选中的模型，还在列表里就选回去（否则回到第一个）
-    const previous = select.value;
-    // 安全：model 转义后再拼入 option 的 value 属性与文本内容，防止属性逸出/标签注入
-    select.innerHTML = models.map(model =>
+    const prompt = missing ? `<option value="">${escapeHtml(t('playground.chooseModel'))}</option>` : '';
+    select.innerHTML = prompt + models.map(model =>
         `<option value="${escapeAttr(model)}">${escapeHtml(model)}</option>`
     ).join('');
     if (previous && models.includes(previous)) select.value = previous;
@@ -1438,7 +1444,8 @@ function _pgClassifyChunk(chunk) {
             kind: 'error',
             message: chunk.error.message == null ? '' : String(chunk.error.message),
             // responses/gemini/claude 路由的 error 帧没有 code，必须容忍 undefined/null
-            code: chunk.error.code == null ? null : chunk.error.code
+            code: chunk.error.code == null ? null : chunk.error.code,
+            ...(chunk.error.reason ? { reason: chunk.error.reason } : {})
         };
     }
     const delta = chunk?.choices?.[0]?.delta;
@@ -1517,7 +1524,7 @@ function _pgThinkingEffort(value) {
 // 设置页「默认思考档位」（含 off）在生产上的真实速度，思考内容按规定不回传。
 function _pgBuildChatRequest(model, messages, conversationId, thinkingLevel) {
     const body = {
-        model: model || 'gemini-flash',
+        model,
         messages: [...messages],
         stream: true
     };
@@ -1535,9 +1542,15 @@ async function sendPlaygroundRequest() {
     const pgSend = document.getElementById('pg-send');
     if (pgSend?.disabled) return;
 
-    const message = document.getElementById('pg-message')?.value.trim();
+    const input = document.getElementById('pg-message');
+    const draftText = input?.value ?? '';
+    const message = draftText.trim();
     const model = document.getElementById('pg-model')?.value;
     const chatContainer = document.getElementById('pg-chat');
+    if (!model) {
+        showToast(t('playground.chooseModel'), 'warning');
+        return;
+    }
 
     if (!message && _pgImages.length === 0) {
         showToast(t('playground.emptyMessage'), 'warning');
@@ -1585,8 +1598,28 @@ async function sendPlaygroundRequest() {
         _pgShowGeneratingWait(aiMsg, aiBubble, chatContainer);
     }
 
-    document.getElementById('pg-message').value = '';
+    const conversationId = _pgConversationId;
+    const draftImages = _pgImages;
+    input.value = '';
     _pgImages = [];
+    // Restore only a confirmed pre-submit rejection. Keep later edits and
+    // attachments together, and never carry a draft into a new conversation.
+    let edited = false;
+    const markEdited = () => { edited = true; };
+    input.addEventListener?.('input', markEdited, { once: true });
+    const preSubmitError = (status, code) => {
+        let key;
+        if (status === 422 && code === 'model_unavailable') key = 'playground.modelUnavailable';
+        else if (status === 422 && code === 'thinking_level_unavailable') key = 'playground.thinkingLevelUnavailable';
+        else if (status === 504 && code === 'browser_not_ready') key = 'playground.browserNotReady';
+        else return '';
+        if (!edited && !input.value && !_pgImages.length && conversationId === _pgConversationId) {
+            input.value = draftText;
+            _pgImages = draftImages;
+            _renderPgImagePreview();
+        }
+        return t(key).replace('{model}', () => model);
+    };
     _renderPgImagePreview();
     _pgSetSendBusy(true);
 
@@ -1700,10 +1733,16 @@ async function sendPlaygroundRequest() {
             body: JSON.stringify(reqBody)
         });
 
+        if (conversationId !== _pgConversationId) {
+            await resp.body?.cancel();
+            return;
+        }
         if (!resp.ok) {
-            _pgMessages.pop();
             const err = await resp.json().catch(() => null);
-            const msg = err?.error?.message || _pgFormatPlaygroundError(null, resp.status);
+            if (conversationId !== _pgConversationId) return;
+            _pgMessages.pop();
+            const msg = preSubmitError(resp.status, err?.error?.code) || err?.error?.message
+                || _pgFormatPlaygroundError(null, resp.status);
             _pgClearGeneratingState(aiMsg, aiBubble);
             aiBubble.innerHTML = `<span class="text-danger">${escapeHtml(msg)}</span>`;
             return;
@@ -1735,6 +1774,10 @@ async function sendPlaygroundRequest() {
 
         while (true) {
             const { done, value } = await reader.read();
+            if (conversationId !== _pgConversationId) {
+                await reader.cancel();
+                return;
+            }
             if (done) break;
 
             buffer += decoder.decode(value, { stream: true });
@@ -1782,6 +1825,10 @@ async function sendPlaygroundRequest() {
             }
         }
 
+        if (!content && !reasoningBody && streamError) {
+            const explanation = preSubmitError(streamError.code, streamError.reason);
+            if (explanation) streamError.message = explanation;
+        }
         const outcome = _pgStreamOutcome(content, streamError);
         _pgClearGeneratingState(aiMsg, aiBubble);
         if (outcome.mode === 'error') {
@@ -1805,10 +1852,12 @@ async function sendPlaygroundRequest() {
             _pgMessages.push({ role: 'assistant', content: outcome.content });
         }
     } catch (error) {
+        if (conversationId !== _pgConversationId) return;
         _pgMessages.pop();
         _pgClearGeneratingState(aiMsg, aiBubble);
         aiBubble.innerHTML = `<span class="text-danger">${escapeHtml(_pgFormatPlaygroundError(error))}</span>`;
     } finally {
+        input.removeEventListener?.('input', markEdited);
         aiMsg._pgTiming?.stopTimer();
         aiMsg._pgTiming?.renderMetrics();
         _pgSetSendBusy(false);

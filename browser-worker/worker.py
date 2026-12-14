@@ -66,6 +66,9 @@ MAX_CONVERSATION_CACHE = max(32, int(os.getenv("BROWSER_WORKER_MAX_CONVERSATIONS
 PREPARATION_TIMEOUT = 20.0
 NAVIGATION_TIMEOUT_MS = 5500
 NEW_CHAT_SETTLE_SECONDS = 1.5
+# Menu options can be disabled while the shell rebuilds its picker. Re-read
+# the visible controls; never activate a disabled option or change the model.
+PICKER_SETTLE_DELAYS = (0.12, 0.18, 0.30, 0.45, 0.60, 0.75)
 
 # Selectors for a rendered assistant message, spanning current and older Gemini
 # DOM revisions. They are matched inside one page.evaluate call.
@@ -168,6 +171,10 @@ def _cookie(name: str, value: str) -> dict[str, Any]:
     }
 
 
+class BrowserNotReady(TimeoutError):
+    """Only raised before any user input has been sent."""
+
+
 class PickerUnavailable(RuntimeError):
     """An explicitly disabled option is not a browser crash or an expired account."""
 
@@ -192,7 +199,7 @@ async def _preparation_stage(stage: str, deadline: float):
         raise
     except (TimeoutError, PlaywrightTimeout):
         code = "timeout"
-        raise TimeoutError("browser preparation timed out") from None
+        raise BrowserNotReady("browser preparation timed out") from None
     except asyncio.CancelledError:
         code = "cancelled"
         raise
@@ -1689,64 +1696,71 @@ class BrowserWorker:
         return False
 
     @staticmethod
-    async def _recover_connection(page: Page) -> bool:
-        """Dismiss Gemini's "Couldn't connect" banner by reloading the app.
+    async def _ui_notice(page: Page) -> str:
+        """Read only visible status widgets. Never classify chat text as UI state."""
+        try:
+            state = await page.evaluate(r"""() => {
+              if (!document.body || document.readyState === 'loading') return 'loading';
+              const notices = '[role=alert], [role=alertdialog], [role=status], [aria-live=assertive], '
+                + 'mat-snack-bar-container, [class*="connection-banner" i], [class*="network-banner" i], '
+                + '[class*="snackbar" i], [class*="snack-bar" i], [class*="error-banner" i], '
+                + '[class*="connection-error" i], [class*="network-error" i]';
+              const content = 'user-query, model-response, message-content, [data-message-author-role], '
+                + '.model-response-text, .user-query-text, [role=log], '
+                + 'rich-textarea, textarea, [contenteditable=true], [role=textbox], pre, code';
+              let result = 'clear';
+              for (const el of document.querySelectorAll(notices)) {
+                if (!el.isConnected || el.closest('[hidden], [inert], [aria-hidden=true]') ||
+                    el.closest(content) || el.querySelector(content)) continue;
+                const style = window.getComputedStyle(el);
+                const box = el.getBoundingClientRect();
+                if (!box.width || !box.height || style.display === 'none' || style.visibility !== 'visible' ||
+                    style.opacity === '0' || box.right <= 0 || box.bottom <= 0 || box.left >= window.innerWidth ||
+                    box.top >= window.innerHeight) continue;
+                const text = (el.innerText || '').replace(/\s+/g, ' ').replace(/’/g, "'");
+                if (/couldn't connect|unable to connect|connection failed|you(?:'re| are) offline|无法连接|连接失败|网络连接已断开/i.test(text))
+                  return 'connection';
+                if (/i seem to be encountering an error|can i try something else for you|遇到错误/i.test(text))
+                  result = 'generation';
+              }
+              return result;
+            }""")
+        except PlaywrightError as exc:
+            if BrowserWorker._page_error(exc):
+                raise
+            raise TimeoutError("could not verify connection notices") from None
+        if state not in ("clear", "connection", "generation"):
+            raise TimeoutError("connection state is not ready")
+        return state
 
-        A degraded page still accepts the prompt and emits processSession, but
-        the response stream never renders, which looks like an empty answer.
-        """
-        try:
-            body = await page.inner_text("body", timeout=3000)
-        except PlaywrightError:
+    @staticmethod
+    async def _connection_banner(page: Page) -> bool:
+        return await BrowserWorker._ui_notice(page) == "connection"
+
+    @staticmethod
+    async def _recover_connection(page: Page) -> bool:
+        """One ordinary reload; a failed DOM read is never evidence of recovery."""
+        if not await BrowserWorker._connection_banner(page):
             return False
-        markers = (
-            "Couldn't connect", "Couldn’t connect", "无法连接", "连接失败", "重新加载",
-        )
-        if not any(marker in body for marker in markers):
-            return False
-        button = page.locator(
-            "button:has-text('Reload'), a:has-text('Reload'), "
-            "[role='button']:has-text('Reload'), button:has-text('重新加载'), "
-            "a:has-text('重新加载'), [role='button']:has-text('重新加载'), "
-            "button[aria-label*='Reload'], button[aria-label*='重新加载']"
-        ).first
-        clicked = False
-        try:
-            if await button.count():
-                await button.click(timeout=3000)
-                clicked = True
-        except PlaywrightError:
-            pass
-        if clicked:
-            await asyncio.sleep(0.8)
-            try:
-                body = await page.inner_text("body", timeout=2000)
-            except PlaywrightError:
-                body = ""
-            if not any(marker in body for marker in markers):
-                logger.info("reloaded Gemini after a connection banner")
-                return True
-        # The banner link did not clear it; force a fresh document.
         try:
             await page.reload(wait_until="domcontentloaded", timeout=NAVIGATION_TIMEOUT_MS)
-        except PlaywrightTimeout:
-            raise TimeoutError("connection recovery timed out") from None
-        except PlaywrightError:
-            return False
-        await asyncio.sleep(0.8)
-        try:
-            body = await page.inner_text("body", timeout=3000)
-        except PlaywrightError:
-            body = ""
-        if any(marker in body for marker in markers):
-            raise RuntimeError(
-                "Gemini page is not ready: connection banner did not clear"
-            )
-        logger.info("reloaded Gemini after a connection banner")
-        await asyncio.sleep(0.5)
-        return True
+            await BrowserWorker._wait_composer(page)
+        except (PlaywrightError, RuntimeError, TimeoutError) as exc:
+            if BrowserWorker._page_error(exc):
+                raise
+            raise TimeoutError("connection recovery did not reach the editor") from None
+        clear = False
+        for _ in range(8):
+            await asyncio.sleep(0.25)
+            previous, clear = clear, await BrowserWorker._ui_notice(page) == "clear"
+            if previous and clear:
+                logger.info("Gemini connection banner cleared after reload")
+                return True
+        raise TimeoutError("connection banner did not clear")
 
-    async def _open_new_chat(self, account: AccountBrowser) -> None:
+    _FRESH_CHAT_SELECTORS = (*MODEL_TEXT_SELECTORS, 'user-query', '[data-message-author-role="user"]')
+
+    async def _open_new_chat(self, account: AccountBrowser, *, direct: bool = False) -> None:
         """Open an empty Gemini chat, verified to carry no previous messages.
 
         This is the isolation boundary for requests without a conversation id:
@@ -1771,20 +1785,19 @@ class BrowserWorker:
         # Consume the one-use hint even if verification fails. A URL alone
         # must never permit a subsequent turn to use an earlier conversation.
         just_opened, account.unused_home = account.unused_home, False
-        if just_opened and account.identity_verified and is_home():
+        if not direct and just_opened and account.identity_verified and is_home():
             await self._wait_composer(page)
             self._check_page(account)
-            selectors = (*MODEL_TEXT_SELECTORS, 'user-query', '[data-message-author-role="user"]')
-            count, _ = await self._model_snapshot(page, selectors, strict=True)
+            count, _ = await self._model_snapshot(page, self._FRESH_CHAT_SELECTORS, strict=True)
             if count == 0 and is_home():
                 logger.info("new chat: verified empty landing page")
                 return
 
         # Try the SPA action once. A swallowed click gets exactly one direct
         # navigation; a missing link goes straight to that navigation.
-        for direct in (False, True):
+        for navigate in ((True,) if direct else (False, True)):
             try:
-                if direct:
+                if navigate:
                     await page.goto(base, wait_until="domcontentloaded", timeout=NAVIGATION_TIMEOUT_MS)
                 else:
                     link = page.locator(
@@ -1800,7 +1813,7 @@ class BrowserWorker:
                 self._check_page(account)
                 if self._page_error(exc):
                     raise
-                if not direct:
+                if not navigate:
                     continue
                 if isinstance(exc, (PlaywrightTimeout, TimeoutError)):
                     raise TimeoutError("fresh conversation navigation timed out") from None
@@ -1813,8 +1826,8 @@ class BrowserWorker:
             while True:
                 self._check_page(account)
                 if is_home():
-                    count, _ = await self._model_snapshot(page, MODEL_TEXT_SELECTORS, strict=True)
-                    if count == 0:
+                    count, _ = await self._model_snapshot(page, self._FRESH_CHAT_SELECTORS, strict=True)
+                    if count == 0 and is_home():
                         return
                 if time.monotonic() >= deadline:
                     break
@@ -1871,8 +1884,6 @@ class BrowserWorker:
         page = account.page
         if page is None:
             raise RuntimeError("browser page is not available")
-        await self._recover_connection(page)
-        await self._ensure_persistent_chat(page)
         key = str(key or "").strip()
         cid = self._conversation_cid(key)
         target = ""
@@ -1886,12 +1897,22 @@ class BrowserWorker:
             target = account.conversation_urls.get(key, "")
         if target:
             account.unused_home = False
+            await self._recover_connection(page)
+            await self._ensure_persistent_chat(page)
             await self._open_conversation(account, cid or self._conversation_cid(target), target)
         else:
-            await self._open_new_chat(account)
+            # Don't press a retry button on the previous turn or refresh it
+            # and then navigate again. Only the destination is relevant.
+            disconnected = await self._connection_banner(page)
+            if disconnected:
+                logger.info("new chat: connection notice on prior view, loading home once")
+            await self._ensure_persistent_chat(page)
+            await self._open_new_chat(account, direct=disconnected)
         if account.page is None:
             raise RuntimeError("Gemini browser page closed while switching conversations")
         await self._dismiss_gemini_overlays(account.page)
+        if await self._connection_banner(account.page):
+            raise BrowserNotReady("connection notice on destination")
         account.current_conversation_key = cid or key
         account.last_activity = time.monotonic()
 
@@ -1988,18 +2009,24 @@ class BrowserWorker:
             return None
         try:
             await opener.click(timeout=3000)
-            await page.wait_for_selector(
-                "[role='menuitemradio']", state="visible", timeout=3000,
-            )
+            await page.wait_for_selector(self._visible_menu_selector('menuitemradio'), state="visible", timeout=3000)
             # The menu exists before Angular finishes wiring its click handlers;
             # a click in that window is silently ignored and leaves the model on
             # Auto. Let it settle before selecting.
             await asyncio.sleep(1.0)
-            if await page.locator("[role='menuitemradio']").count() == 0:
+            if await self._connection_banner(page):
+                raise BrowserNotReady("connection lost during model selection")
+            if await page.locator(self._visible_menu_selector('menuitemradio')).count() == 0:
                 return None
-        except PlaywrightError:
+        except PlaywrightError as exc:
+            if self._page_error(exc):
+                raise
             return None
         return opener
+
+    @staticmethod
+    def _visible_menu_selector(role: str) -> str:
+        return f"[role='{role}']:visible:not([aria-hidden='true']):not([aria-hidden='true'] *):not([inert] *)"
 
     @staticmethod
     async def _enabled_menu_item(page: Page, text: str, role: str):
@@ -2008,23 +2035,35 @@ class BrowserWorker:
         if not wanted:
             return None
         name = re.compile(r"\s+".join(map(re.escape, wanted.split())), re.I)
-        item = page.locator(f"[role='{role}']:visible").filter(has_text=name).last
-        if not await item.count():
-            item = page.get_by_role(role, name=name).last
+        selector = BrowserWorker._visible_menu_selector(role)
+        for attempt, delay in enumerate((0.0, *PICKER_SETTLE_DELAYS)):
+            if delay:
+                await asyncio.sleep(delay)
+            # The UI sometimes replaces the entire item between two reads.
+            item = page.locator(selector).filter(has_text=name).last
             if not await item.count():
-                return None
+                item = page.get_by_role(role, name=name).last
+                if not await item.count():
+                    if not attempt:
+                        return None
+                    state = 'remounting'
+                    continue
+            if await item.get_attribute('aria-busy', timeout=750) == 'true':
+                state = 'loading'
+                continue
+            if await item.get_attribute('aria-disabled', timeout=750) == 'true' or await item.is_disabled(timeout=750):
+                state = 'disabled'
+                continue
+            if attempt:
+                if await BrowserWorker._connection_banner(page):
+                    raise BrowserNotReady('connection lost during picker hydration')
+                logger.info('picker ready after settling samples=%d', attempt + 1)
+            return item
 
-        async def disabled():
-            return (await item.get_attribute("aria-disabled", timeout=1000) == "true"
-                    or await item.is_disabled(timeout=1000))
-
-        if await disabled():
-            # Allow a just-mounted menu to hydrate. Never click a disabled item.
-            await asyncio.sleep(0.3)
-            if await disabled():
-                await page.keyboard.press("Escape")
-                raise PickerUnavailable(wanted)
-        return item
+        await page.keyboard.press('Escape')
+        if state != 'disabled' or await BrowserWorker._connection_banner(page):
+            raise BrowserNotReady('model picker not ready')
+        raise PickerUnavailable(wanted)
 
     @staticmethod
     async def _click_menu_item(page: Page, text: str, role: str = "menuitemradio") -> bool:
@@ -2040,31 +2079,8 @@ class BrowserWorker:
             return False
 
     @staticmethod
-    async def _checked_menu_text(page: Page, role: str = "menuitemradio") -> str:
-        try:
-            return await page.evaluate("""(role) => {
-              const items = [...document.querySelectorAll(`[role='${role}']`)];
-              const checked = items.find((n) => n.getAttribute('aria-checked') === 'true');
-              return checked ? ((checked.innerText || '').replace(/\\s+/g, ' ').trim()) : '';
-            }""", role)
-        except PlaywrightError:
-            return ""
-
-    @staticmethod
     async def _page_has_generation_error(page: Page) -> bool:
-        try:
-            body = await page.inner_text("body", timeout=2000)
-        except PlaywrightError:
-            return False
-        text = str(body or "").replace("\u2019", "'").casefold()
-        return any(marker in text for marker in (
-            "couldn't connect",
-            "i seem to be encountering an error",
-            "can i try something else for you",
-            "无法连接",
-            "连接失败",
-            "遇到错误",
-        ))
+        return await BrowserWorker._ui_notice(page) in ("connection", "generation")
 
     async def _reload_picker(self, page: Page) -> None:
         """Reloading the picker must not invalidate the verified chat boundary."""
@@ -2074,8 +2090,13 @@ class BrowserWorker:
         current = urlsplit(page.url)
         if (current.scheme, current.netloc, current.path) != (previous.scheme, previous.netloc, previous.path):
             raise RuntimeError("conversation changed while preparing model picker")
-        count, text = await self._model_snapshot(page, MODEL_TEXT_SELECTORS, strict=True)
-        if self._conversation_cid(page.url):
+        cid = self._conversation_cid(page.url)
+        selectors = MODEL_TEXT_SELECTORS if cid else self._FRESH_CHAT_SELECTORS
+        count, text = await self._model_snapshot(page, selectors, strict=True)
+        after = urlsplit(page.url)
+        if (after.scheme, after.netloc, after.path) != (previous.scheme, previous.netloc, previous.path):
+            raise RuntimeError("conversation changed while checking picker history")
+        if cid:
             if not count or not text:
                 raise RuntimeError("conversation not restored while preparing model picker")
         elif count:
@@ -2106,74 +2127,34 @@ class BrowserWorker:
             opener = await self._wait_mode_picker(page)
         if opener is None:
             raise TimeoutError("model picker did not become available")
-        try:
-            label = (await opener.get_attribute("aria-label")) or ""
-        except PlaywrightError:
-            return False
-        short = wanted.replace("4 ", "").strip()
-        if short and short.casefold() in label.casefold():
-            return True
+        # The opener can retain a label from the previous chat. Inspect the
+        # actual, currently enabled radio even when that label looks correct.
+        short = wanted.removeprefix("4 ").strip()
+        name = re.compile(r"(?<!\w)" + re.escape(short) + r"(?!\w)", re.I)
         for attempt in range(2):
-            try:
-                label = (await self._mode_picker(page).get_attribute("aria-label")) or ""
-            except PlaywrightError:
-                label = ""
-            if short and short.casefold() in label.casefold():
-                return True
             if await self._open_mode_picker(page) is None:
                 continue
-            selected = await self._click_menu_item(page, wanted, "menuitemradio")
-            if not selected:
-                try:
-                    await page.keyboard.press("Escape")
-                except PlaywrightError:
-                    pass
+            item = await self._enabled_menu_item(page, wanted, "menuitemradio")
+            if item is None:
+                await page.keyboard.press("Escape")
                 continue
-            # Fast path: the picker label updates in place after a DOM click.
-            # Only reopen the menu when the label still disagrees.
-            for _ in range(8):
-                try:
-                    label = (await self._mode_picker(page).get_attribute("aria-label")) or ""
-                except PlaywrightError:
-                    label = ""
-                if not short or short.casefold() in label.casefold():
-                    try:
-                        await page.keyboard.press("Escape")
-                    except PlaywrightError:
-                        pass
-                    return True
-                await asyncio.sleep(0.15)
-            # The menu may still be open with a swallowed first click. Retry the
-            # DOM click in place before paying for a full reopen.
+            if await item.get_attribute("aria-checked", timeout=750) == "true":
+                await page.keyboard.press("Escape")
+                return True
             try:
-                still_open = await page.locator("[role='menuitemradio']").count()
-            except PlaywrightError:
-                still_open = 0
-            if still_open:
-                await self._click_menu_item(page, wanted, "menuitemradio")
-                await asyncio.sleep(0.5)
-                for _ in range(6):
-                    try:
-                        label = (await self._mode_picker(page).get_attribute("aria-label")) or ""
-                    except PlaywrightError:
-                        label = ""
-                    if not short or short.casefold() in label.casefold():
-                        try:
-                            await page.keyboard.press("Escape")
-                        except PlaywrightError:
-                            pass
+                await item.click(timeout=2000)
+                for _ in range(8):
+                    current = await self._mode_picker(page).get_attribute("aria-label", timeout=750)
+                    if name.search(current or ""):
+                        await page.keyboard.press("Escape")
                         return True
                     await asyncio.sleep(0.15)
-            checked = ""
-            if await self._open_mode_picker(page) is not None:
-                checked = await self._checked_menu_text(page)
-            try:
-                await page.keyboard.press("Escape")
-            except PlaywrightError:
-                pass
-            if wanted.casefold() in checked.casefold():
-                return True
-            logger.warning("model selection not confirmed attempt=%d", attempt + 1)
+            except PlaywrightError as exc:
+                if self._page_error(exc):
+                    raise
+            # A late menu transition can swallow a click. Reopening also
+            # checks the actual radio when the opener's label did not change.
+            logger.info("model picker confirmation pending attempt=%d", attempt + 1)
         return False
 
     async def _select_thinking_level(self, page: Page, level: str, model: str = "") -> bool:
@@ -2206,29 +2187,26 @@ class BrowserWorker:
                 continue
             # The thinking submenu animates in beside the model menu.
             await asyncio.sleep(0.5)
-            current = await page.evaluate("""() => {
-              const items = [...document.querySelectorAll("[role='menuitemradio']")];
-              const checked = items.find((n) =>
-                n.getAttribute('aria-checked') === 'true' &&
-                /^(Low|Medium|High)\\b/i.test((n.innerText || '').trim()));
-              return checked ? ((checked.innerText || '').trim()) : '';
-            }""")
-            if current.casefold().startswith(label.casefold()):
-                try:
-                    await page.keyboard.press("Escape")
-                except PlaywrightError:
-                    pass
-                return True
-            selected = await self._click_menu_item(page, label, "menuitemradio")
-            try:
+            option = await self._enabled_menu_item(page, label, "menuitemradio")
+            if option is None:
                 await page.keyboard.press("Escape")
-            except PlaywrightError:
-                pass
-            if not selected:
-                logger.warning("thinking level option not found (wanted %s)", label)
                 continue
-            logger.info("thinking select: wanted=%s (applied)", label)
-            return True
+            if await option.get_attribute("aria-checked", timeout=750) == "true":
+                await page.keyboard.press("Escape")
+                return True
+            try:
+                await option.click(timeout=2000)
+            except PlaywrightError as exc:
+                if self._page_error(exc):
+                    raise
+                continue
+            await page.keyboard.press("Escape")
+            # Check before accepting a click: an option can disappear between
+            # hydration and activation, or the UI can retain the prior level.
+            confirmed = await self._checked_thinking(page)
+            if confirmed.casefold().startswith(wanted):
+                logger.info("thinking selection confirmed")
+                return True
         if missing_controls == 2:
             raise PickerUnavailable(label)
         return False
@@ -2240,13 +2218,12 @@ class BrowserWorker:
             if not await self._click_menu_item(page, "Thinking level", "menuitem"):
                 return ""
             await asyncio.sleep(0.35)
-            return await page.evaluate("""() => {
-              const items = [...document.querySelectorAll("[role='menuitemradio']")];
-              const checked = items.find((n) =>
-                n.getAttribute('aria-checked') === 'true' &&
-                /^(Low|Medium|High)\\b/i.test((n.innerText || '').trim()));
-              return checked ? ((checked.innerText || '').trim()) : '';
-            }""")
+            checked = page.locator(self._visible_menu_selector("menuitemradio") + "[aria-checked='true']").filter(
+                has_text=re.compile(r"^\s*(Low|Medium|High)\b", re.I)
+            )
+            if await checked.count() != 1:
+                return ""
+            return (await checked.first.inner_text(timeout=750)).strip()
         except PlaywrightError:
             return ""
         finally:
@@ -3020,6 +2997,8 @@ async def generate_account(account_id: str, request: GenerateRequest, http_reque
         raise
     except PickerUnavailable as exc:
         raise HTTPException(status_code=422, detail={"code": exc.code}) from None
+    except BrowserNotReady:
+        raise HTTPException(status_code=504, detail={"code": "browser_not_ready"}) from None
     except asyncio.TimeoutError:
         raise HTTPException(status_code=504, detail="browser generation timed out")
     except Exception as exc:
@@ -3060,6 +3039,9 @@ async def generate_account_stream(account_id: str, request: GenerateRequest):
             raise
         except PickerUnavailable as exc:
             payload = {"type": "error", "status_code": 422, "code": exc.code}
+            yield f"data: {json.dumps(payload)}\n\n"
+        except BrowserNotReady:
+            payload = {"type": "error", "status_code": 504, "code": "browser_not_ready"}
             yield f"data: {json.dumps(payload)}\n\n"
         except TimeoutError:
             payload = {"type": "error", "status_code": 504, "error": "browser generation timed out"}

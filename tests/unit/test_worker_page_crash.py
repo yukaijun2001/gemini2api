@@ -303,7 +303,7 @@ def test_worker_generation_timeout_has_504_and_releases_runtime(runtime, stream)
             response = await runtime.generate_account_stream("a", request)
             events = [json.loads(frame.removeprefix("data: ")) async for frame in response.body_iterator]
             assert [event["type"] for event in events] == ["start", "error"]
-            assert events[-1]["status_code"] == 504 and "internal" not in events[-1]["error"]
+            assert events[-1] == {'type': 'error', 'status_code': 504, 'code': 'browser_not_ready'}
         else:
             with pytest.raises(runtime.HTTPException) as raised:
                 await runtime.generate_account("a", request, SimpleNamespace(receive=asyncio.Event().wait))
@@ -322,18 +322,20 @@ def test_worker_generation_timeout_has_504_and_releases_runtime(runtime, stream)
     ],
 )
 @pytest.mark.parametrize("stream", [True, False])
-def test_disabled_option_is_not_clicked_or_retried(runtime, label, role, code, stream):
+def test_disabled_option_is_not_clicked_or_retried(runtime, label, role, code, stream, monkeypatch):
+    monkeypatch.setattr(runtime, 'PICKER_SETTLE_DELAYS', (0.01, 0.01))
     async def run():
         worker = runtime.worker
         slot = await worker.get_or_open("a", runtime.OpenRequest(expected_email="test@example.invalid"))
         item = SimpleNamespace(
             count=AsyncMock(return_value=1),
             click=AsyncMock(),
-            get_attribute=AsyncMock(return_value="true"),
+            get_attribute=AsyncMock(side_effect=lambda attr, **kw: 'true' if attr == 'aria-disabled' else 'false'),
             is_disabled=AsyncMock(return_value=True),
         )
         slot.page.locator = lambda _: SimpleNamespace(filter=lambda **kw: SimpleNamespace(last=item))
         slot.page.keyboard = SimpleNamespace(press=AsyncMock())
+        slot.page.evaluate = AsyncMock(return_value='clear')
 
         async def select(*args):
             return await worker._click_menu_item(slot.page, label, role)

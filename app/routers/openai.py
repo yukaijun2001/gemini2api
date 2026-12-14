@@ -783,15 +783,15 @@ async def chat_completions(req: ChatRequest, request: Request, response: Respons
                     logger.warning(f"full-history retry failed: {e3}")
                     err = e3
             if result is None:
-                fb = None if is_request_validation_error(err) else await _fallback()
+                fb = None if _stop_before_submit(err) else await _fallback()
                 if fb is not None:
                     return JSONResponse(content=fb)
                 status, err_type, retry_after = classify_error(err)
                 headers = {"Retry-After": str(retry_after)} if retry_after else {}
                 error = {"message": str(err), "type": err_type}
-                if isinstance(err, BrowserWorkerError) and err.selection_code:
-                    headers["X-Gateway-Error"] = err.selection_code
-                    error.update(code=err.selection_code, param=SELECTION_PARAMS[err.selection_code])
+                if isinstance(err, BrowserWorkerError) and err.admission_code:
+                    headers["X-Gateway-Error"] = err.admission_code
+                    error.update(code=err.admission_code, param=SELECTION_PARAMS.get(err.admission_code))
                 return JSONResponse(status_code=status, content={"error": error}, headers=headers)
     finally:
         # 谷歌这一轮的调用（含退回不思考、完整历史重试）结束了：探测位必须在 finally 里释放（规格 C.3）
@@ -1059,8 +1059,8 @@ async def _stream_response(prompt: str, model: str, has_tools: bool, gemini_conv
                 new_account_id = evt.get("account_id") or ""
                 final_images = evt.get("images") or []
     except Exception as e:
-        if is_request_validation_error(e):
-            yield _err_chunk(e)
+        if _stop_before_submit(e):
+            yield _err_chunk(e, request)
             return
         # 尚未流出任何正文时，非流式不思考重试一次：
         #   - 会话ID 过期等场景：用完整 prompt、开新会话重试（原有逻辑）；
@@ -1101,7 +1101,7 @@ async def _stream_response(prompt: str, model: str, has_tools: bool, gemini_conv
                 final_images = result.get("images") or []
             except Exception as e2:
                 # 尚未流出任何内容（只发过 role 首帧）→ 可安全改用第三方兜底（流式）
-                if not streamed_any and not is_request_validation_error(e2):
+                if not streamed_any and not _stop_before_submit(e2):
                     emitted = False
                     async for chunk in _fallback_stream(conv, request, req, messages_raw, model, completion_id, model_name,
                                                         breaker=breaker):
@@ -1109,7 +1109,7 @@ async def _stream_response(prompt: str, model: str, has_tools: bool, gemini_conv
                         yield chunk
                     if emitted:
                         return
-                yield _err_chunk(e2)
+                yield _err_chunk(e2, request)
                 return
             # 重试拿到的正文要真的发出去。过去这里只赋值给 full_text（只进了持久化），
             # 客户端看到的是 role 首帧 + finish_reason=stop 的空回答。
@@ -1129,7 +1129,7 @@ async def _stream_response(prompt: str, model: str, has_tools: bool, gemini_conv
                     yield chunk
                 if emitted:
                     return
-            yield _err_chunk(e)
+            yield _err_chunk(e, request)
             return
 
     # Gemini 真流式整条为空（只发过 role 首帧，未流出任何内容）→ 第三方兜底
@@ -1184,6 +1184,14 @@ async def _stream_response(prompt: str, model: str, has_tools: bool, gemini_conv
         yield frame
 
 
+def _stop_before_submit(exc: Exception) -> bool:
+    # A structured preparation failure is neither a payload failure to retry
+    # with different options nor a reason to hand the prompt to a fallback.
+    return is_request_validation_error(exc) or (
+        isinstance(exc, BrowserWorkerError) and exc.admission_code == 'browser_not_ready'
+    )
+
+
 def _empty_answer(result) -> bool:
     return not isinstance(result, dict) or (not result.get("images") and not has_visible_text(result.get("text")))
 
@@ -1192,7 +1200,7 @@ def _empty_answer_chunk() -> str:
     return _err_chunk(BrowserWorkerError("Upstream returned no visible answer, image or tool call"))
 
 
-def _err_chunk(exc: Exception) -> str:
+def _err_chunk(exc: Exception, request=None) -> str:
     """真实上游失败不能伪装成正常回答（与 v1.6.35 在 Claude 侧修的 defect ② 同类，
     这里补 OpenAI 协议的残留）：此前发 content:"Error: ..." + finish_reason="stop"，
     官方 SDK 看不到异常，会把错误文本当成模型说的话，client 的重试/故障转移/退避永远
@@ -1203,9 +1211,11 @@ def _err_chunk(exc: Exception) -> str:
     兜底也未命中时才会被触达；已流出的内容不受影响（不回退已发内容）。"""
     status, err_type, _retry_after = classify_error(exc)
     chunk = {"error": {"message": str(exc), "type": err_type, "code": status}}
-    if isinstance(exc, BrowserWorkerError) and exc.selection_code:
-        chunk["error"]["reason"] = exc.selection_code
-        chunk["error"]["param"] = SELECTION_PARAMS[exc.selection_code]
+    if isinstance(exc, BrowserWorkerError) and exc.admission_code:
+        chunk["error"]["reason"] = exc.admission_code
+        chunk["error"]["param"] = SELECTION_PARAMS.get(exc.admission_code)
+        if exc.admission_code == 'browser_not_ready' and getattr(request, 'state', None) is not None:
+            request.state.browser_not_ready = True
     return format_sse(chunk) + "data: [DONE]\n\n"
 
 
@@ -1256,8 +1266,8 @@ async def _stream_response_buffered(prompt: str, model: str, has_tools: bool, ge
     try:
         result = gen_task.result()
     except Exception as e:
-        if is_request_validation_error(e):
-            yield _err_chunk(e)
+        if _stop_before_submit(e):
+            yield _err_chunk(e, request)
             return
         # 续接失败 → 用完整 prompt 重试；超时不重试（预算已经花完），直接兜底 / 报错。
         if gemini_conv_id and messages_raw and should_retry_full_history(e):
@@ -1285,8 +1295,8 @@ async def _stream_response_buffered(prompt: str, model: str, has_tools: bool, ge
             try:
                 result = retry_task.result()
             except Exception as e2:
-                if is_request_validation_error(e2):
-                    yield _err_chunk(e2)
+                if _stop_before_submit(e2):
+                    yield _err_chunk(e2, request)
                     return
                 emitted = False
                 async for chunk in _fallback_stream(conv, request, req, messages_raw, model, completion_id, model_name,
@@ -1295,7 +1305,7 @@ async def _stream_response_buffered(prompt: str, model: str, has_tools: bool, ge
                     yield chunk
                 if emitted:
                     return
-                yield _err_chunk(e2)
+                yield _err_chunk(e2, request)
                 return
             # 后面的工具 JSON 重试跟着这一轮的新会话走，别再拿旧的续接参数去敲原来的账号
             prompt, gemini_conv_id, account_id = full_prompt, "", gem_account_id
@@ -1307,7 +1317,7 @@ async def _stream_response_buffered(prompt: str, model: str, has_tools: bool, ge
                 yield chunk
             if emitted:
                 return
-            yield _err_chunk(e)
+            yield _err_chunk(e, request)
             return
 
     # Gemini 返回空响应（无文本、无图）→ 第三方兜底（此前只发过 role 首帧 + keepalive，可安全改流）

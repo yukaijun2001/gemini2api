@@ -67,6 +67,8 @@ Responses 第二轮可用下面的请求，`previous_response_id` 是上一轮�
 - 页面崩溃时，worker 回收出错的页面和运行上下文，保留持久化目录，下次请求再打开。网关不会把这次输入自动发遍其他槽位，也不会把崩溃当成账号过期。
 - 浏览器 worker 接到生成请求后，排队、准备对话和确认选项共用 20 秒，且不超过本次请求的剩余预算。日志 `browser preparation stage=... elapsed_ms=... code=...` 区分 `queue`、`conversation`、`thinking`、`model`、`composer`；不包含输入内容。该阶段不包括网关上游的账号池排队及冷启动开页。
 - 浏览器后端的 Chat Completions 在准备阶段暂缓发送角色帧。网页明确禁用所选模型或思考等级时，不提交消息、不改成 Auto，也不能据此推断订阅等级。响应头尚未发出时，即使 `stream: true` 也会收到 HTTP 422 JSON，`error.code` 为 `model_unavailable` 或 `thinking_level_unavailable`，`error.param` 指明对应参数。`context_length_exceeded` 则是输入超限，原因不同。
+- 面板的模型列表是网关目录，不是某个页面此刻的可用性承诺。切换对话时只检查可见的连接提示，不把聊天里的“重新加载”等文字当作网络故障。菜单加载中或重绘时会短暂等候，计入原有准备预算；仍被禁用的选项不会被点击。确认网页准备失败会返回 `504 browser_not_ready`，不同于提交后的生成超时。
+- 模型测试页只在明确未提交的上述两种选项错误或 `browser_not_ready` 下恢复原草稿，不覆盖已经编辑的内容和新对话。刷新目录不会擅自替换所选模型。若模型确实不可用，请检查服务端网页的可用选项，或手动选择另一个可用模型；不会自动改用其它模型、账号或重发。
 - 收到 worker 就绪信号或首个内容后按 SSE 发送。冷启动、旧 worker 等迟迟未确认时，网关最多暂扣前 25 秒内的心跳，之后到达的心跳会开启流。若已开启 SSE，后续错误仍用流内错误事件。Chat 和 Responses 直连路径不会把空白、仅思考或空工具文本当成成功的正文；有效工具调用和生成图片除外。
 - 非流式超时返回 `504 timeout_error`。SSE 建立后 HTTP 状态仍可能是 `200`，要检查流内的 `error` 或 `response.failed`，不能只看 `[DONE]`。在实时日志里可搜索 `stream_error` 或 `stream_incomplete`；`worker_attempts:N` 表示网关实际发起的生成次数，不含排队和开页。
 - Chat 准备期间若明确收到客户端断开事件且尚未发出响应头，内部日志记为 `499`。这表示连接已断开，不表示用户一定手动取消，也不表示模型不可用。此时不自动重发。

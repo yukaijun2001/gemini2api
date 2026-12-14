@@ -19,6 +19,7 @@ from slowapi.middleware import SlowAPIMiddleware
 from app.config import settings, APP_VERSION, mask_secret, APPLIED_OVERRIDES
 from app.core.settings_overrides import OVERRIDES_PATH
 from app.core.account_pool import account_pool
+from app.core.browser_worker_client import safe_admission_code
 from app.core.auth import verify_api_key, verify_admin_key, routed_path
 from app.core.limiter import limiter
 from app.core.managed_chats import managed_chats
@@ -439,8 +440,8 @@ async def log_capture_middleware(request: Request, call_next):
     error_msg = None
     if status >= 400:
         error_msg = f"HTTP {status}"
-        reason = response.headers.get("x-gateway-error")
-        if status == 422 and reason in ("model_unavailable", "thinking_level_unavailable"):
+        reason = safe_admission_code(status, response.headers.get("x-gateway-error"))
+        if reason:
             error_msg += f": {reason}"
 
     # 流式响应：call_next 返回时只是拿到了 StreamingResponse，生成还没开始（东京实测 neon 流式
@@ -501,6 +502,8 @@ async def log_capture_middleware(request: Request, call_next):
                 record.tags.append(outcome.partition(":")[0])
                 if outcome != "stream_completed" and not record.error:
                     record.error = outcome
+                    if outcome == 'stream_error:504' and getattr(request.state, 'browser_not_ready', False):
+                        record.error += ':browser_not_ready'
             _save(record)
         except Exception as e:
             logger.warning(f"[log] 流式请求日志写入失败，已跳过: {e}")

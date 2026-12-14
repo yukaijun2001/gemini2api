@@ -13,6 +13,7 @@ from contextlib import aclosing
 
 from fastapi.responses import JSONResponse, StreamingResponse
 
+from app.core.browser_worker_client import safe_admission_code
 from app.core.request_timing import openai_chat_has_content, track_first_content
 from app.core.stream import SSE_KEEPALIVE_FRAME, chat_admission
 
@@ -32,9 +33,9 @@ def _early_error(frame: str, headers: dict[str, str]) -> JSONResponse | None:
     status = error.get("code")
     if type(status) is not int or not 400 <= status < 600:
         status = 502
-    code = error.pop("reason", None)
-    if status == 422 and code in SELECTION_PARAMS:
-        error.update(code=code, param=SELECTION_PARAMS[code])
+    code = safe_admission_code(status, error.pop("reason", None))
+    if code:
+        error.update(code=code, param=SELECTION_PARAMS.get(code))
         headers["X-Gateway-Error"] = code
     return JSONResponse({"error": error}, status_code=status, headers=headers)
 
