@@ -1048,17 +1048,39 @@ async def test_account_connection(account_id: str, req: TestAccountRequest):
             status_code=404,
             content={"ok": False, "error": "Account not found", "type": "not_found"},
         )
+    # A worker restart (deploy) can leave the pool's status momentarily at
+    # "expired" while the cookies are still fine. Heal once before pinning the
+    # test, otherwise the caller sees the misleading
+    # "Pinned account unavailable (expired/busy/cooldown)" message.
+    status_value = str(getattr(account.status, "value", account.status))
+    healthy = bool(account.client is not None and account.client.is_healthy)
+    if status_value != "active" or not healthy:
+        try:
+            await account_pool.check_account(account_id)
+        except Exception as exc:
+            logger.warning("Account %s: pre-test recovery failed: %s", account_id, exc)
+    status_value = str(getattr(account.status, "value", account.status))
+    if status_value != "active":
+        return JSONResponse(
+            status_code=409,
+            content={
+                "ok": False,
+                "error": f"account is {status_value}; click 检测 or re-import it first",
+                "type": "account_unavailable",
+                "account_id": account_id,
+            },
+        )
     level = req.thinking_level.strip().lower()
     extended = level if level in ("low", "medium", "high") else False
     started = time.time()
     # The browser path can otherwise wait through several 60s render windows.
     # A diagnostic must return something within a bounded time.
-    timeout_seconds = 60.0
+    timeout_seconds = 66.0
     try:
         result = await asyncio.wait_for(
             account_pool.generate(
                 req.prompt, req.model, account_id=account_id, extended_thinking=extended,
-                browser_timeout_ms=45000,
+                browser_timeout_ms=55000,
             ),
             timeout=timeout_seconds,
         )

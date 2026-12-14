@@ -1716,8 +1716,30 @@ class BrowserWorker:
             await self._open_new_chat(account)
         if account.page is None:
             raise RuntimeError("Gemini browser page closed while switching conversations")
+        await self._dismiss_gemini_overlays(account.page)
         account.current_conversation_key = cid or key
         account.last_activity = time.monotonic()
+
+    async def _dismiss_gemini_overlays(self, page: Page) -> None:
+        """Dismiss first-run cards that keep a fresh profile from rendering chat.
+
+        A newly imported account can land on "Keep in mind" / "Connect Google
+        apps" onboarding. Those cards overlay the conversation area; the send
+        request still goes out, but the answer DOM never appears, which looks
+        like an empty generation for 45 seconds.
+        """
+        for _ in range(3):
+            clicked = await self._click_first(page, (
+                'button:has-text("Got it")',
+                'button:has-text("知道了")',
+                'button:has-text("No thanks")',
+                'button:has-text("Not now")',
+                'button:has-text("不用了")',
+                'button:has-text("暂不")',
+            ))
+            if not clicked:
+                return
+            await asyncio.sleep(0.25)
 
     @staticmethod
     def _model_display(model: str) -> str:
@@ -2155,6 +2177,7 @@ class BrowserWorker:
                 except PlaywrightError:
                     pass
                 await asyncio.sleep(0.12)
+            await self._dismiss_gemini_overlays(page)
             await asyncio.sleep(0.15)
             composer = page.get_by_role(
                 "textbox", name=re.compile(r"Enter a prompt for Gemini|Ask Gemini|输入", re.I)
