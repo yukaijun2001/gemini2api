@@ -2516,7 +2516,13 @@ class BrowserWorker:
             result["text"] = text
             result["model_requested"] = request.model
             result["model_selected"] = model_selected
-            result["model_active"] = model_active_after or model_active
+            # `model_active_after` is the picker label after the turn; Gemini
+            # resets it to Auto once the request is sent, so it is not a
+            # reliable description of the model that answered. Keep the value
+            # verified by `_select_model` and expose the post-turn label only
+            # as a separate diagnostic field.
+            result["model_active"] = model_active
+            result["model_label_after"] = model_active_after
             result["thinking_level_selected"] = thinking_selected
             result["conversation_id"] = browser_conversation_id or conversation_key
             result["conversation_url"] = page.url
