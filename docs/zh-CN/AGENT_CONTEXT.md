@@ -1,0 +1,58 @@
+# 智能体长对话与主动压缩
+
+使用网关签发的业务访问密钥。Base URL 填到 `/v1` 为止，例如 `https://gateway.example.com/v1`，不要重复拼接 `/v1`。模型名以 `GET /v1/models` 为准。不同用户应使用不同访问密钥。
+
+| 客户端 | 协议 | 多轮方式 |
+| --- | --- | --- |
+| DeepSeek Harness 等 OpenAI 兼容客户端 | `POST /v1/chat/completions` | 每轮发送完整 `messages`，或固定 `conversation_id` 只发新一轮。流式客户端可请求 `stream_options.include_usage=true`。 |
+| Codex CLI | `POST /v1/responses`，HTTP SSE | 默认由客户端维护历史。自有客户端可用 `previous_response_id` 携带上轮 ID，只发新输入或工具结果。 |
+| Anthropic 兼容智能体 | `POST /v1/messages` | 每轮发送完整 `messages`，支持 `tool_use` 和 `tool_result`。 |
+
+## 让客户端先压缩
+
+Codex CLI 0.177.3 支持独立命名配置。将 [示例](../../examples/gemini-gateway.config.toml) 另存为 `${CODEX_HOME:-$HOME/.codex}/gemini-gateway.config.toml`，不要覆盖已有的 `config.toml`。在示例里修改 `base_url` 和 `model`，通过环境变量 `GEMINI2API_API_KEY` 提供访问密钥，然后启动：
+
+```sh
+codex --profile gemini-gateway
+```
+
+`model_context_window = 48000` 是提供给客户端的规划值，不是上游容量承诺。`model_auto_compact_token_limit = 24000` 让 Codex 在需要继续工作时主动整理历史。自定义提供商可能会走普通 `/responses` 请求生成摘要，并在下一轮回传摘要，而不是调用独立的 `/responses/compact`。客户端整理可能多一次模型调用。
+
+DeepSeek Harness 若有自动压缩选项，建议也设为 24,000 token。没有该选项时仍可用网关兜底。网关不会修改客户端的本地配置、对话列表或界面计数。客户端只需正常传递历史，不要把工具描述重复塞入每条消息。
+
+## 网关兜底
+
+管理面板 → **设置 → 性能 → Agent 上下文自动压缩阈值**。默认 `32000`，可填 `1024`–`50000` 或 `0` 关闭，保存后即时生效。计数是最终提示词的 UTF-8 字节数除以 4 向上取整，包括工具和指令，不是提供商的精确分词。独立转发的第三方模型不经过这层改写。
+
+- 超过阈值时，网关以约 60% 为目标，优先保留系统/开发者指令、当前问题、最近记录、媒体和待处理的工具调用。已完成的调用及其结果按组折叠。大工具目录先移除 JSON 冗余空白，必要时缩短说明文字，保留工具名、参数结构、枚举、约束和必填字段。
+- 旧轮次使用本地摘录，优先保留初始任务、与当前问题相关的标识符和最近决策。不额外请求上游，也不把摘录当指令。**摘录会丢失细节**；需精确逐字引用时请重传原文。当前任务本身过大等不可压缩情况不会被强行裁剪；浏览器后端最终输入超过 200,000 字符时仍返回 422，不计入账号失败次数。
+- Chat / Responses 可传 `context_management: [{"type":"compaction","compact_threshold":16000}]` 提前触发，或 `truncation: "disabled"` 禁止自动压缩。面板设为 0 时禁止自动压缩，显式请求 `/responses/compact` 仍可用。
+- `X-Context-Compacted` 表示网关是否改写本次输入，`X-Context-Folded-Items` 是折叠的历史条目数；`X-Context-Estimated-Tokens` 与 `X-Context-Effective-Tokens` 分别给出压缩前后估算，`X-Context-Compact-Threshold` 是本次阈值。客户端自己已压缩的请求，这里的 `Compacted` 可能仍是 `false`。
+
+## 多轮与工具
+
+Chat 完整历史以客户端为准，不重复追加。同一 `conversation_id` 只传一条新用户消息或一批工具结果时，会尝试恢复缓存。`user` 或 `safety_identifier` 是额外的命名空间，不能替代独立访问密钥。流式第一轮就要提供稳定、唯一的 `conversation_id`。同一对话按顺序提交，不要并发写入。
+
+Responses 第二轮可用下面的请求，`previous_response_id` 是上一轮的 `id`，工具调用结果使用上一轮的 `call_id`，不是输出项 `id`。第二轮重新传入需要的 `instructions` 和 `tools`；如果已传完整历史，不要再带 `previous_response_id`。
+
+```json
+{
+  "model": "gemini-4-neon",
+  "previous_response_id": "resp_...",
+  "input": [{"type":"function_call_output", "call_id":"call_...", "output":"42"}],
+  "stream": true
+}
+```
+
+历史快照按访问密钥、模型、用户和会话标识隔离。缓存限本进程，保留 1 小时，最多 256 条、合计 32 MiB，单快照 2 MiB / 2,048 个条目。超限时优先存压缩后的快照；内存淘汰、服务重启或请求落到其他进程后，应重传历史。Responses 的 `store: false` 不保存本轮快照，不可用本轮 ID 继续。未知 ID 返回 400。该开关不控制独立的网关日志或上游留存策略。
+
+`POST /v1/responses/input_tokens` 返回输入规模估算，`POST /v1/responses/compact` 返回 `response.compaction` 和可重传的 `output` 数组。两个端点都接收 `model` 与 `input`，都不调用生成模型。这里的压缩结果是可读摘录和原始条目，不是 OpenAI 的加密 compaction item，不接受外部不透明引用。
+
+## 离线验收
+
+```sh
+.venv/bin/python -m pytest -q tests/unit/test_agent_context.py tests/unit/test_agent_tool_budget.py
+.venv/bin/python scripts/smoke_codex_agent.py --try-compact
+```
+
+第二条使用已安装的 Codex CLI、临时配置和仅限回环的模拟模型。测试把客户端阈值降到 4,096，检查工具往返、客户端压缩请求及摘要复用。它不评估真实模型的答案质量或耗时。

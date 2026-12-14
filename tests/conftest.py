@@ -95,6 +95,15 @@ def _fresh_managed_chats(monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def _fresh_agent_history():
+    from app.core.response_history import response_history
+
+    response_history.clear()
+    yield
+    response_history.clear()
+
+
+@pytest.fixture(autouse=True)
 def _fresh_model_breaker():
     """每个测试一个空的全局模型熔断器（v1.6.46 规格 I.13）。
 

@@ -5,12 +5,13 @@ import asyncio
 import logging
 from typing import AsyncGenerator
 
-from fastapi import APIRouter, Request
+from fastapi import APIRouter, Request, Response
 from fastapi.responses import JSONResponse, StreamingResponse
 
 from app.config import settings
 from app.core.request_timing import claude_has_content, track_first_content
 from app.core.account_pool import account_pool as gemini_client
+from app.core.agent_context import prepare_context
 from app.core.access_context import (
     ensure_model_allowed, filter_models_for_access_key, record_token_usage,
     with_retired_models_for_access_key,
@@ -26,8 +27,8 @@ from app.models.claude import (
     ClaudeModelInfo, ClaudeModelList,
 )
 from app.routers.openai import _images_to_markdown
-from app.utils.tools import build_tool_prompt, parse_tool_response_with_retry, estimate_tokens, is_image_generation_intent
-from app.utils.prompt import build_prompt_from_messages, extract_attachments, last_user_text
+from app.utils.tools import parse_tool_response_with_retry, estimate_tokens, is_image_generation_intent
+from app.utils.prompt import extract_attachments, last_user_text
 from app.core.limiter import limiter, dynamic_rate_limit, rate_limit_exempt
 
 logger = logging.getLogger(__name__)
@@ -156,11 +157,10 @@ async def get_model(model_id: str):
 
 @router.post("/messages")
 @limiter.limit(dynamic_rate_limit, exempt_when=rate_limit_exempt)
-async def create_message(req: ClaudeRequest, request: Request):
+async def create_message(req: ClaudeRequest, request: Request, response: Response):
     # 模型名后缀 @think=档位（见 gemini_client.split_think_suffix），档位优先于 thinking / output_config
     req.model, think_from_suffix = split_think_suffix(req.model)
     messages_raw = [m.model_dump() for m in req.messages]
-    prompt = build_prompt_from_messages(messages_raw, system=req.system)
     attachments = extract_attachments(messages_raw)
 
     # gem 模型解析：命中则取出 gem_id/account_id，并把对话模型换成 base_model
@@ -191,7 +191,8 @@ async def create_message(req: ClaudeRequest, request: Request):
     extended_thinking = _plan.upstream
     show_thinking = _plan.show
 
-    has_tools = bool(req.tools)
+    tools_raw, choice = [], None
+    has_tools = bool(req.tools) and (req.tool_choice or {}).get('type') != 'none'
     # 生图意图优先：带 tools 但明确生图意图时跳过工具模拟，直接生图（否则生图被压制）。
     # 只看最后一轮用户消息：整段 prompt 含 system 提示词与 tool_result 正文，
     # 拿它判断会把引用到的图片字样当成用户要图，从而静默丢掉客户端 tools 并改走真流式。
@@ -203,7 +204,6 @@ async def create_message(req: ClaudeRequest, request: Request):
             {"name": t.name, "description": t.description, "parameters": t.input_schema}
             for t in req.tools
         ]
-        choice = None
         if req.tool_choice:
             tc_type = req.tool_choice.get("type", "auto")
             if tc_type == "any":
@@ -212,7 +212,15 @@ async def create_message(req: ClaudeRequest, request: Request):
                 choice = {"function": {"name": req.tool_choice.get("name", "")}}
             else:
                 choice = tc_type
-        prompt = build_tool_prompt(prompt, tools_raw, choice)
+    context = prepare_context(messages_raw, instructions=req.system, tools=tools_raw, choice=choice,
+                              threshold=settings.agent_compact_threshold)
+    prompt = context.prompt
+    prompt_error = gemini_client.browser_prompt_error(prompt, attachments, gem_id)
+    if prompt_error:
+        return JSONResponse(status_code=422, headers=context.headers(), content={
+            'type': 'error', 'error': {'type': 'invalid_request_error', 'message': prompt_error},
+        })
+    response.headers.update(context.headers())
 
     if req.stream:
         return StreamingResponse(
@@ -222,7 +230,7 @@ async def create_message(req: ClaudeRequest, request: Request):
                                show_thinking=show_thinking),
                 claude_has_content),
             media_type="text/event-stream",
-            headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+            headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no", **context.headers()},
         )
 
     result = None
@@ -322,9 +330,9 @@ async def count_tokens(req: ClaudeRequest):
     req.model, _ = split_think_suffix(req.model)
     ensure_model_allowed(req.model)
     messages_raw = [m.model_dump() for m in req.messages]
-    prompt = build_prompt_from_messages(messages_raw, system=req.system)
-    count = estimate_tokens(prompt)
-    return {"input_tokens": count}
+    context = prepare_context(messages_raw, instructions=req.system,
+                              tools=[t.model_dump() for t in req.tools or []], threshold=0)
+    return {"input_tokens": context.before}
 
 
 async def _stream_claude(prompt: str, model: str, has_tools: bool, attachments=None, display_model: str = "", gem_id=None, account_id=None, request=None, extended_thinking=False, show_thinking=False) -> AsyncGenerator[str, None]:

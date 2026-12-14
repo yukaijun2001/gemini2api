@@ -31,6 +31,11 @@ class ChatRequest(BaseModel):
     tools: list[ToolDef] | None = None
     tool_choice: Any = None
     conversation_id: str | None = None
+    user: str | None = None
+    safety_identifier: str | None = None
+    store: bool | None = None
+    context_management: list[dict] | None = None
+    truncation: str | None = None
     reasoning_effort: str | None = None
     # 下面这些 Gemini 网页版用不上，只原样转给第三方模型 / 兜底（过去模型里没有字段，被直接丢弃）
     top_p: float | None = None

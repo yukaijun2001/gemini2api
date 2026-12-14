@@ -322,7 +322,7 @@ curl -X POST http://localhost:5918/openai/v1/responses \
 - `{"type":"function_call_output","call_id","output"}` (or `"tool_result"`) — a tool's result you're sending back
 - When the requested model is a third-party model (configured under API management), `function_call` / `function_call_output` items are forwarded in native OpenAI form (`assistant.tool_calls` plus `tool` messages carrying `tool_call_id`; consecutive calls share one assistant message). Only `function` tools are forwarded; built-in tools such as `web_search` are skipped. Tool calls returned by the third party, streaming included, become `function_call` output items (since v1.6.48).
 
-**Not supported (explicit, not silent):** `previous_response_id` — this server does not keep server-side conversation state. Sending it returns a 400 `invalid_request_error` rather than silently ignoring it. Resend the full conversation in `input` on every request (this is what Codex CLI already does).
+**Continuations**: For Gemini, send `previous_response_id` with only the new input, or resend the entire conversation without it. `store: false` disables caching for this turn. Unknown or expired IDs return 400. History is process-local and does not survive a restart.
 
 **Response (Non-Streaming):**
 ```json

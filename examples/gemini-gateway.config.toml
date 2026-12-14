@@ -1,0 +1,15 @@
+# A separate Codex profile. Replace base_url with your gateway's HTTPS URL.
+# These are client-side estimates, not a promise of model capacity.
+model = "gemini-4-neon"
+model_provider = "gemini_gateway"
+model_reasoning_effort = "medium"
+model_context_window = 48000
+model_auto_compact_token_limit = 24000
+
+[model_providers.gemini_gateway]
+name = "Gemini Gateway"
+base_url = "http://127.0.0.1:10006/v1"
+wire_api = "responses"
+env_key = "GEMINI2API_API_KEY"
+requires_openai_auth = false
+supports_websockets = false

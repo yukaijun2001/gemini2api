@@ -36,7 +36,7 @@ def overrides_path(tmp_path, monkeypatch):
 @pytest.fixture(autouse=True)
 def _restore_settings():
     """settings 是模块级单例，POST 会直接 setattr 且不还原。"""
-    keys = ("log_bodies_enabled", "chat_cleanup_keep_hours", "max_retries")
+    keys = ("log_bodies_enabled", "chat_cleanup_keep_hours", "max_retries", "agent_compact_threshold")
     old = {k: getattr(settings, k) for k in keys}
     yield
     for k, v in old.items():
@@ -520,3 +520,46 @@ def test_happy_path_still_writes_all_three_layers(client, disk_layers):
     assert settings.log_bodies_enabled is True
     assert json.loads(disk_layers.overrides.read_text(encoding="utf-8"))["log_bodies_enabled"] is True
     assert "LOG_BODIES_ENABLED=True" in disk_layers.env.read_text(encoding="utf-8")
+
+
+def test_agent_compact_threshold_default_and_environment(monkeypatch):
+    monkeypatch.delenv("AGENT_COMPACT_THRESHOLD", raising=False)
+    assert Settings(_env_file=None).agent_compact_threshold == 32000
+    for raw, expected in [
+        ("0", 0), ("1024", 1024), ("50000", 50000), ("0.5", 32000), ("bad", 32000), ("50001", 32000),
+    ]:
+        monkeypatch.setenv("AGENT_COMPACT_THRESHOLD", raw)
+        assert Settings(_env_file=None).agent_compact_threshold == expected
+
+
+@pytest.mark.parametrize("threshold", [0, 1024, 24680, 50000])
+def test_agent_compact_threshold_live_update_and_restart(client, disk_layers, monkeypatch, threshold):
+    monkeypatch.setenv("AGENT_COMPACT_THRESHOLD", "32000")
+    update = {"agent_compact_threshold": threshold}
+    resp = client.post("/admin/settings", json={"settings": update}, headers=_AUTH)
+    assert resp.status_code == 200, resp.text
+    assert resp.json()["performance"]["agent_compact_threshold"] == threshold
+    assert settings.agent_compact_threshold == threshold
+    assert type(settings.agent_compact_threshold) is int
+    assert client.get("/admin/settings", headers=_AUTH).json()["performance"]["agent_compact_threshold"] == threshold
+    assert f"AGENT_COMPACT_THRESHOLD={threshold}" in disk_layers.env.read_text(encoding="utf-8")
+
+    restarted = Settings()
+    assert restarted.agent_compact_threshold == 32000
+    assert so.apply_overrides(restarted) == update
+    assert restarted.agent_compact_threshold == threshold
+
+
+@pytest.mark.parametrize("invalid", [-1, 1, 1023, 50001, True, False, None, "0", 0.5, 1024.0])
+def test_agent_compact_threshold_rejects_bad_values_on_save_and_replay(client, disk_layers, invalid):
+    before = settings.agent_compact_threshold
+    update = {"agent_compact_threshold": invalid}
+    resp = client.post("/admin/settings", json={"settings": update}, headers=_AUTH)
+    assert resp.status_code == 400, resp.text
+    assert "agent_compact_threshold" in resp.json()["detail"]
+    assert settings.agent_compact_threshold == before
+    assert not disk_layers.overrides.exists()
+    assert not disk_layers.env.exists()
+
+    disk_layers.overrides.write_text(json.dumps(update), encoding="utf-8")
+    assert so.apply_overrides(Settings()) == {}

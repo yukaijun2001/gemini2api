@@ -63,6 +63,7 @@ def _get_grouped_settings() -> Dict[str, Dict[str, Any]]:
             "refresh_interval": settings.refresh_interval,
             "max_retries": settings.max_retries,
             "jitter_enabled": settings.jitter_enabled,
+            "agent_compact_threshold": settings.agent_compact_threshold,
         },
         "rate_limiting": {
             "rate_limit_enabled": settings.rate_limit_enabled,

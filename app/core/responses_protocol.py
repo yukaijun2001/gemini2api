@@ -36,17 +36,33 @@ def _message_item_to_internal(item: dict) -> dict:
     return {"role": role, "content": ""}
 
 
-def _input_item_to_internal(item: dict) -> dict | None:
+_TOOL_CALL_TYPES = ("function_call", "custom_tool_call")
+_TOOL_OUTPUT_TYPES = ("function_call_output", "custom_tool_call_output", "tool_result")
+
+
+def _input_item_to_internal(item: dict, *, correlate_calls: bool) -> dict | None:
     itype = item.get("type")
     if itype in (None, "message"):
         return _message_item_to_internal(item)
-    if itype == "function_call":
+    # Gemini 只看到拍平后的 content，不能靠输出顺序给并行工具的结果配对。
+    call_id = item.get("call_id") or item.get("tool_use_id")
+    label = f"[call_id={call_id}] " if correlate_calls and call_id else ""
+    if itype in _TOOL_CALL_TYPES:
         name = item.get("name", "")
-        arguments = item.get("arguments", "")
-        return {"role": "assistant",
-                "content": f"(called tool {name} with arguments {arguments})"}
-    if itype in ("function_call_output", "tool_result"):
+        field = "input" if itype == "custom_tool_call" else "arguments"
+        value = item.get(field, "")
+        if correlate_calls and not isinstance(value, str):
+            value = json.dumps(value, ensure_ascii=False)
+        return {"role": "assistant", "content": f"{label}(called tool {name} with {field} {value})"}
+    if itype in _TOOL_OUTPUT_TYPES:
         output = item.get("output", item.get("content", ""))
+        if correlate_calls and isinstance(output, list):
+            # 保留工具返回的图片；不要为加标签把整个内容块数组转成字符串。
+            output = [_content_part_to_chat_shape(p) or p for p in output if isinstance(p, dict)]
+            if label:
+                output.insert(0, {"type": "text", "text": label.rstrip()})
+        elif label:
+            output = label + _tool_output_text(output)
         return {"role": "tool", "content": output}
     return None
 
@@ -70,7 +86,7 @@ def _flat_text(content) -> str | None:
 
 
 def _append_native_tool_item(messages: list[dict], item: dict) -> bool:
-    """第三方路径：function_call / function_call_output 转成 OpenAI chat 的原生形态
+    """第三方路径：工具调用与结果转成 OpenAI chat 的原生形态
     （assistant.tool_calls + 带 tool_call_id 的 tool 消息）。处理了返回 True。
 
     严格按 OpenAI SDK 校验的上游（书生端砚的 deepseek / glm / kimi / qwen 等）不认「assistant 纯文本
@@ -78,8 +94,8 @@ def _append_native_tool_item(messages: list[dict], item: dict) -> bool:
     工具调用）、以及紧跟在 assistant 文本后面的调用，并进同一条 assistant 消息。
     """
     itype = item.get("type")
-    if itype == "function_call":
-        args = item.get("arguments", "")
+    if itype in _TOOL_CALL_TYPES:
+        args = {"input": item.get("input", "")} if itype == "custom_tool_call" else item.get("arguments", "")
         if not isinstance(args, str):
             args = json.dumps(args, ensure_ascii=False)
         call = {"id": item.get("call_id") or item.get("id") or f"call_{uuid.uuid4().hex[:24]}",
@@ -92,7 +108,7 @@ def _append_native_tool_item(messages: list[dict], item: dict) -> bool:
         else:
             messages.append({"role": "assistant", "content": None, "tool_calls": [call]})
         return True
-    if itype in ("function_call_output", "tool_result"):
+    if itype in _TOOL_OUTPUT_TYPES:
         call_id = item.get("call_id") or item.get("tool_use_id") or item.get("id") or ""
         messages.append({"role": "tool", "tool_call_id": call_id,
                          "content": _tool_output_text(item.get("output", item.get("content", "")))})
@@ -101,10 +117,11 @@ def _append_native_tool_item(messages: list[dict], item: dict) -> bool:
 
 
 def parse_responses_input(input_data, instructions: str | None = None, *,
-                          native_tool_calls: bool = False) -> list[dict]:
+                          native_tool_calls: bool = False, correlate_calls: bool = False) -> list[dict]:
     """Responses 的 input → 内部 chat 形态的 messages。
 
     native_tool_calls=False（Gemini 路径，默认）：工具调用与结果拍成文本，Gemini 的 prompt 拼装不变。
+    correlate_calls=True：在上述文本中标明 call_id，匹配可能乱序返回的并行工具结果。
     native_tool_calls=True（第三方路径）：转成 OpenAI chat 原生的 tool_calls / tool_call_id。
     """
     messages: list[dict] = []
@@ -121,7 +138,7 @@ def parse_responses_input(input_data, instructions: str | None = None, *,
             continue
         if native_tool_calls and _append_native_tool_item(messages, item):
             continue
-        converted = _input_item_to_internal(item)
+        converted = _input_item_to_internal(item, correlate_calls=correlate_calls)
         if converted and native_tool_calls:
             # 严格的 chat 上游不认 developer 角色（Codex 会发），assistant / system 也只收字符串
             if converted.get("role") == "developer":
@@ -158,9 +175,12 @@ def build_responses_object(*, model: str, status: str, output: list[dict],
                            request_params: dict, usage: dict | None = None,
                            previous_response_id: str | None = None,
                            instructions: str | None = None,
-                           error: dict | None = None) -> dict:
+                           error: dict | None = None,
+                           response_id: str | None = None) -> dict:
+    if previous_response_id is None:
+        previous_response_id = request_params.get("previous_response_id")
     obj = {
-        "id": new_response_id(),
+        "id": response_id or new_response_id(),
         "object": "response",
         "created_at": int(time.time()),
         "status": status,
@@ -183,9 +203,9 @@ class ResponsesStreamEncoder:
     且不发送 [DONE]（新协议完成信号是 response.completed）。"""
 
     def __init__(self, response_id: str, model: str, request_params: dict):
-        self._response_id = response_id
-        self._model = model
-        self._request_params = request_params
+        # 各阶段是同一条响应的快照，即使流跨秒，id / created_at 也不能变。
+        self._initial = build_responses_object(model=model, status="in_progress", output=[],
+                                               request_params=request_params, response_id=response_id)
         self._seq = 0
 
     def _send(self, event_type: str, payload: dict) -> str:
@@ -196,16 +216,25 @@ class ResponsesStreamEncoder:
         return f"event: {event_type}\ndata: {json.dumps(body)}\n\n"
 
     def created(self) -> str:
-        obj = build_responses_object(model=self._model, status="in_progress", output=[],
-                                     request_params=self._request_params)
-        obj["id"] = self._response_id
-        return self._send("response.created", {"response": obj})
+        return self._send("response.created", {"response": self._initial})
 
     def in_progress(self) -> str:
-        obj = build_responses_object(model=self._model, status="in_progress", output=[],
-                                     request_params=self._request_params)
-        obj["id"] = self._response_id
-        return self._send("response.in_progress", {"response": obj})
+        return self._send("response.in_progress", {"response": self._initial})
+
+    def reasoning_summary(self, item: dict, output_index: int) -> list[str]:
+        """只编码调用方提供的 summary，最终项与 response.completed.output 中的项一致。"""
+        added = {"id": item["id"], "type": "reasoning", "status": "in_progress", "summary": []}
+        frames = [self._send("response.output_item.added", {"output_index": output_index, "item": added})]
+        for index, part in enumerate(item.get("summary") or []):
+            ref = {"item_id": item["id"], "output_index": output_index, "summary_index": index}
+            text = part.get("text", "")
+            frames.append(self._send("response.reasoning_summary_part.added",
+                                     {**ref, "part": {"type": "summary_text", "text": ""}}))
+            frames.append(self._send("response.reasoning_summary_text.delta", {**ref, "delta": text}))
+            frames.append(self._send("response.reasoning_summary_text.done", {**ref, "text": text}))
+            frames.append(self._send("response.reasoning_summary_part.done", {**ref, "part": part}))
+        frames.append(self._send("response.output_item.done", {"output_index": output_index, "item": item}))
+        return frames
 
     def text_message_start(self, item_id: str, output_index: int) -> list[str]:
         item = {"id": item_id, "type": "message", "role": "assistant",
@@ -239,31 +268,32 @@ class ResponsesStreamEncoder:
 
     def function_call(self, item_id: str, output_index: int, call_id: str,
                       name: str, arguments_json: str) -> list[str]:
-        added_item = {"id": item_id, "type": "function_call", "status": "in_progress",
-                     "call_id": call_id, "name": name, "arguments": ""}
-        frames = [self._send("response.output_item.added",
-                             {"output_index": output_index, "item": added_item})]
-        frames.append(self._send("response.function_call_arguments.delta",
-                                 {"item_id": item_id, "output_index": output_index,
-                                  "delta": arguments_json}))
-        frames.append(self._send("response.function_call_arguments.done",
-                                 {"item_id": item_id, "output_index": output_index,
-                                  "arguments": arguments_json}))
-        done_item = {"id": item_id, "type": "function_call", "status": "completed",
-                    "call_id": call_id, "name": name, "arguments": arguments_json}
-        frames.append(self._send("response.output_item.done",
-                                 {"output_index": output_index, "item": done_item}))
-        return frames
+        return self._tool_call(item_id, output_index, call_id, name, "function_call", "arguments", arguments_json)
 
-    def completed(self, output: list[dict], usage: dict) -> str:
-        obj = build_responses_object(model=self._model, status="completed", output=output,
-                                     request_params=self._request_params, usage=usage)
-        obj["id"] = self._response_id
+    def custom_tool_call(self, item_id: str, output_index: int, call_id: str,
+                         name: str, input_text: str) -> list[str]:
+        return self._tool_call(item_id, output_index, call_id, name, "custom_tool_call", "input", input_text)
+
+    def _tool_call(self, item_id: str, output_index: int, call_id: str, name: str,
+                   call_type: str, field: str, value: str) -> list[str]:
+        added = {"id": item_id, "type": call_type, "status": "in_progress",
+                 "call_id": call_id, "name": name, field: ""}
+        done = {**added, "status": "completed", field: value}
+        ref = {"item_id": item_id, "output_index": output_index}
+        event = f"response.{call_type}_{field}"
+        return [
+            self._send("response.output_item.added", {"output_index": output_index, "item": added}),
+            self._send(f"{event}.delta", {**ref, "delta": value}),
+            self._send(f"{event}.done", {**ref, field: value}),
+            self._send("response.output_item.done", {"output_index": output_index, "item": done}),
+        ]
+
+    def completed(self, output: list[dict], usage: dict, *, stored: bool | None = None) -> str:
+        obj = {**self._initial, "status": "completed", "output": output, "usage": _nested_usage(usage)}
+        if stored is not None:
+            obj['store'] = stored
         return self._send("response.completed", {"response": obj})
 
     def failed(self, message: str, code: str = "internal_error") -> str:
-        obj = build_responses_object(model=self._model, status="failed", output=[],
-                                     request_params=self._request_params,
-                                     error={"code": code, "message": message})
-        obj["id"] = self._response_id
+        obj = {**self._initial, "status": "failed", "error": {"code": code, "message": message}}
         return self._send("response.failed", {"response": obj})

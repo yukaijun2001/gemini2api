@@ -152,6 +152,7 @@ def _extract_js_const(source: str, name: str) -> str:
 def _settings_hint_harness() -> str:
     src = _SETTINGS_JS.read_text(encoding="utf-8")
     pieces = [
+        _extract_js_function(src, "escapeAttr"),
         _extract_js_const(src, "GROUP_ICONS"),
         _extract_js_function(src, "getGroupTitle"),
         _extract_js_function(src, "getFieldLabel"),
@@ -193,6 +194,7 @@ def _settings_hint_harness() -> str:
             setLanguage(lang);
             _container.innerHTML = '';
             renderSettings({
+                performance: { agent_compact_threshold: 0 },
                 chat_cleanup: {
                     chat_cleanup_enabled: false,
                     chat_cleanup_keep_hours: 24,
@@ -224,9 +226,10 @@ def test_chat_cleanup_enabled_is_registered_in_field_hints():
     assert hints.get("chat_cleanup_enabled") == "settings.hint.chatCleanupEnabled"
 
 
-@pytest.mark.skipif(_NODE is None, reason="node 不可用，跳过前端行为测试")
-def test_chat_cleanup_enabled_renders_localized_hint(tmp_path):
-    """真跑 settings.js + i18n.js：renderSettings 必须渲染 <small class="form-hint"> 并含译文。"""
+@pytest.fixture
+def rendered_settings(tmp_path):
+    if _NODE is None:
+        pytest.skip("node 不可用，跳过前端行为测试")
     runner = tmp_path / "settings_hint.mjs"
     runner.write_text(_settings_hint_harness(), encoding="utf-8")
     payload = {"i18nPath": str(_I18N_JS), "langs": list(_LANGS)}
@@ -237,7 +240,12 @@ def test_chat_cleanup_enabled_renders_localized_hint(tmp_path):
         timeout=60,
     )
     assert proc.returncode == 0, f"node 执行失败:\n{proc.stderr}"
-    results = json.loads(proc.stdout)
+    return json.loads(proc.stdout)
+
+
+def test_chat_cleanup_enabled_renders_localized_hint(rendered_settings):
+    """真跑 settings.js + i18n.js：renderSettings 必须渲染 <small class="form-hint"> 并含译文。"""
+    results = rendered_settings
 
     zh_hint = results["zh-CN"]["directHint"]
     assert "默认关闭" in zh_hint
@@ -256,3 +264,48 @@ def test_chat_cleanup_enabled_renders_localized_hint(tmp_path):
             assert entry["renderedHints"][other_field] is None
         if lang != "zh-CN":
             assert hint != zh_hint, f"{lang} 提示未翻译，仍与 zh-CN 相同"
+
+
+def test_agent_compact_threshold_renders_zero_and_localized_range(rendered_settings):
+    assert _field_hint_map()["agent_compact_threshold"] == "settings.hint.agentCompactThreshold"
+    hints = set()
+    for lang in _LANGS:
+        html = rendered_settings[lang]["html"]
+        field = next(block for block in html.split('<div class="setting-field">')
+                     if 'data-key="performance.agent_compact_threshold"' in block)
+        assert 'type="number"' in field and 'step="1"' in field and 'value="0"' in field
+        assert 'min="0"' in field and 'max="50000"' in field
+        hint = re.search(r'<small class="form-hint">(.*?)</small>', field).group(1)
+        assert all(number in hint for number in ("1024", "50000", "32000"))
+        hints.add(hint)
+    assert len(hints) == len(_LANGS)
+
+
+@pytest.mark.skipif(_NODE is None, reason="node 不可用，跳过前端行为测试")
+def test_agent_compact_threshold_save_never_truncates_or_disables_on_empty_input(tmp_path):
+    src = _SETTINGS_JS.read_text(encoding="utf-8")
+    # 只替换模块依赖；实际跑 collectFormValues、差异比较、校验和保存逻辑。
+    runner = tmp_path / "settings_save.mjs"
+    runner.write_text(re.sub(r"^import .*;$", "", src, flags=re.M) + textwrap.dedent("""
+        const posts = [];
+        const key = 'performance.agent_compact_threshold';
+        const input = { type: 'number', dataset: { key }, focus() {} };
+        const document = {
+            querySelectorAll() { return [input]; }, querySelector() { return input; }, getElementById() { return null; }
+        };
+        function t(k) { return k; }
+        function showToast() {}
+        async function apiCall(method, path, body) {
+            if (method === 'POST') posts.push(body.settings);
+            return {};
+        }
+        for (const raw of ['', '0.5', '1e-999', '1024.5', '-1', '1', '1023', '50001', '0', '1024', '50000']) {
+            originalSettings = { [key]: 32000 };
+            input.value = raw;
+            await saveSettings();
+        }
+        process.stdout.write(JSON.stringify(posts));
+    """), encoding="utf-8")
+    proc = subprocess.run([_NODE, str(runner)], capture_output=True, text=True, timeout=60)
+    assert proc.returncode == 0, proc.stderr
+    assert json.loads(proc.stdout) == [{"agent_compact_threshold": n} for n in (0, 1024, 50000)]

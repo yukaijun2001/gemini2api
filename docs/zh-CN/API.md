@@ -225,7 +225,9 @@ curl http://localhost:5918/openai/v1/models \
 
 **转给第三方模型的参数**（v1.6.49 起）：`temperature`、`top_p`、`stop`、`presence_penalty`、`frequency_penalty`、`seed`、`response_format`、`max_tokens` / `max_completion_tokens`、`parallel_tool_calls`、`stream_options`（只在流式时带）原样转给 OpenAI 兼容的第三方模型与第三方兜底（空值不带，`parallel_tool_calls` 只在带了工具时才带；Anthropic 类上游只转 `stop`，`temperature` / `top_p` 不转，新版 Claude 不接受两者同时出现）；Gemini 网页版没有这些开关，Gemini 路径忽略它们。`developer` 角色按 `system` 处理（Gemini 路径拼进提示词，转第三方时改成 `system`）。
 
-**多轮续接（`conversation_id`）**：同一个 `conversation_id` 的后续轮次接着上游 Gemini 的同一个会话往下聊，只发最新一条用户消息，并带上上一轮记下的续接元数据（`[cid, rid, rcid]`）。网页版的会话属于具体某个账号，所以后续轮次**钉在服务上一轮的那个账号上**。流式请求同样续接，但流式响应里不回传 `conversation_id`，要由客户端自己带上（非流式不带时服务端会生成一个，在响应的 `conversation_id` 字段里回给你）。下面任一情况都**自动改发完整历史、新开一个会话**（成功后记下新会话与账号，下一轮照常续接），绝不只发最后一句而悄悄丢掉上下文：
+**多轮续接（`conversation_id`）**：浏览器后端会从网关快照恢复增量输入，或接收客户端提供的完整历史；不直接复用上次浏览器对话。详见[智能体上下文](AGENT_CONTEXT.md)。
+
+**支持上游原生续接的其他路径**：同一个 `conversation_id` 的后续轮次接着上游 Gemini 的同一个会话往下聊，只发最新一条用户消息，并带上上一轮记下的续接元数据（`[cid, rid, rcid]`）。网页版的会话属于具体某个账号，所以后续轮次**钉在服务上一轮的那个账号上**。流式请求同样续接，但流式响应里不回传 `conversation_id`，要由客户端自己带上（非流式不带时服务端会生成一个，在响应的 `conversation_id` 字段里回给你）。下面任一情况都**自动改发完整历史、新开一个会话**（成功后记下新会话与账号，下一轮照常续接），绝不只发最后一句而悄悄丢掉上下文：
 
 - 那个账号不可用：已过期、被删除、不在本次访问密钥绑定的账号里，或（池里有多个账号时）正好满载；
 - 记下的续接元数据用不了（含升级前存下、没记账号的旧会话：第一轮发完整历史，之后恢复续接）；
@@ -387,11 +389,11 @@ curl -X POST http://localhost:5918/openai/v1/responses \
 
 **`input` 数组条目类型**：
 - `{"type":"message","role":"user"|"assistant"|"system","content":[...]}` —— 内容块：`{"type":"input_text","text":...}`、`{"type":"input_image","image_url":"..."}`、`{"type":"output_text","text":...}`
-- `{"type":"function_call","call_id","name","arguments"}` —— 历史里助手调用工具的那一轮（多轮续聊需要客户端自己重发完整历史）
+- `{"type":"function_call","call_id","name","arguments"}` —— 历史里助手调用工具的那一轮
 - `{"type":"function_call_output","call_id","output"}`（或 `"tool_result"`）—— 客户端回传的工具执行结果
 - 请求的是第三方模型（通过管理 API 配置的）时，`function_call` / `function_call_output` 按 OpenAI 原生格式转发（`assistant.tool_calls` + 带 `tool_call_id` 的 `tool` 消息，连续的调用并进同一条 assistant 消息）；只转发 `function` 类型的工具，`web_search` 等内置工具会被略过；第三方返回的工具调用（含流式）会变成 `function_call` 输出项（v1.6.48 起）。
 
-**明确不支持（会报错，不会假装支持）**：`previous_response_id`——本服务不保存服务端对话状态，传了这个字段会返回 400 `invalid_request_error`，而不是悄悄忽略。请每次请求都在 `input` 里带上完整对话历史（Codex CLI 本身就是这么做的）。
+**多轮续接**：Gemini 后端支持 `previous_response_id`（发送上轮 ID 和本轮新增 `input`）或完整历史重传。`store: false` 不缓存本轮；服务重启、缓存过期或 ID 不匹配时返回 400。详见[主动压缩和工具往返](AGENT_CONTEXT.md)。
 
 **响应（非流式）**：
 ```json

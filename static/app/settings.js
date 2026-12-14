@@ -43,6 +43,7 @@ function getFieldLabel(key) {
     refresh_interval: 'settings.field.refreshInterval',
     max_retries: 'settings.field.maxRetries',
     jitter_enabled: 'settings.field.jitterEnabled',
+    agent_compact_threshold: 'settings.field.agentCompactThreshold',
     rate_limit_enabled: 'settings.field.rateLimitEnabled',
     rate_limit_window: 'settings.field.rateLimitWindow',
     rate_limit_max: 'settings.field.rateLimitMax',
@@ -70,6 +71,7 @@ function getFieldLabel(key) {
 // 字段级补充说明（可选）。只有出现在这里的字段才会多渲染一行提示，
 // 未登记的字段渲染结果与之前逐字节一致。
 const FIELD_HINTS = {
+  agent_compact_threshold: 'settings.hint.agentCompactThreshold',
   model_probe_enabled: 'settings.hint.modelProbeEnabled',
   log_bodies_enabled: 'settings.hint.logBodies',
   default_thinking_level: 'settings.hint.defaultThinkingLevel',
@@ -142,7 +144,10 @@ function createFieldInput(key, value) {
     // parseFloat 的依据：后端把 chat_cleanup_* 声明为 float，允许 0.5 这样的小时数，
     // 一律 parseInt 会把它静默截断成 0。整数字段仍是 step=1，行为与之前完全一致。
     const step = isFloatField(key) ? 'any' : '1';
-    return `<input type="number" class="form-control" data-key="${key}" step="${step}" value="${value}">`;
+    const bounds = field === 'agent_compact_threshold'
+      ? ` min="0" max="50000" required aria-label="${escapeAttr(getFieldLabel(field))}"`
+      : '';
+    return `<input type="number" class="form-control" data-key="${key}" step="${step}" value="${value}"${bounds}>`;
   }
 
   return `<input type="text" class="form-control" data-key="${key}" value="${value}">`;
@@ -312,6 +317,9 @@ function collectFormValues() {
     let value;
     if (input.type === 'checkbox') {
       value = input.checked;
+    } else if (key === 'performance.agent_compact_threshold') {
+      // 0 是明确的关闭指令，不能把空输入、小数或下溢的科学计数法误当成 0。
+      value = /^\d+$/.test(input.value) ? Number(input.value) : NaN;
     } else if (input.type === 'number') {
       // 后端声明为 float 的字段必须用 parseFloat，否则 0.5 会被截断成 0：0 能通过
       // ">= 0" 的取值域校验，于是静默保存成 0 并落进 settings-overrides.json（优先级
@@ -379,6 +387,14 @@ async function saveSettings() {
   for (const [key, value] of Object.entries(changedSettings)) {
     const fieldName = key.split('.').pop();
     apiSettings[fieldName] = value;
+  }
+
+  const threshold = apiSettings.agent_compact_threshold;
+  if (threshold !== undefined && threshold !== 0 &&
+      (!Number.isInteger(threshold) || threshold < 1024 || threshold > 50000)) {
+    showToast(getFieldHint('agent_compact_threshold'), 'warning');
+    document.querySelector('[data-key="performance.agent_compact_threshold"]')?.focus();
+    return;
   }
 
   const button = document.getElementById('settings-save-btn');

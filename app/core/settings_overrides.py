@@ -35,6 +35,7 @@ OVERRIDES_PATH = Path("data/settings-overrides.json")
 EDITABLE_FIELDS = {
     "refresh_interval",
     "max_retries",
+    "agent_compact_threshold",
     "rate_limit_enabled",
     "rate_limit_window",
     "rate_limit_max",
@@ -68,6 +69,7 @@ PERSISTED_FIELDS = EDITABLE_FIELDS | EXTRA_PERSISTED_FIELDS
 FIELD_TYPES = {
     "refresh_interval": int,
     "max_retries": int,
+    "agent_compact_threshold": int,
     "rate_limit_enabled": bool,
     "rate_limit_window": int,
     "rate_limit_max": int,
@@ -163,6 +165,10 @@ def check_domain(key: str, value: Any) -> Optional[str]:
     # 从此静默停摆，而且改环境变量也救不回来。
     if isinstance(value, float) and not math.isfinite(value):
         return f"Setting '{key}' must be a finite number"
+    if key == "agent_compact_threshold" and (
+        type(value) is not int or (value != 0 and not 1024 <= value <= 50000)
+    ):
+        return "Setting 'agent_compact_threshold' must be 0 (disabled) or an integer between 1024 and 50000"
     if key in NON_NEGATIVE_FIELDS and value < 0:
         return f"Setting '{key}' must be >= 0"
     if key in POSITIVE_FIELDS and value < 1:

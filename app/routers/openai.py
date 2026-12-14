@@ -6,13 +6,15 @@ from pathlib import PurePosixPath
 import logging
 from typing import AsyncGenerator
 
-from fastapi import APIRouter, Request
+from fastapi import APIRouter, Request, Response
 from fastapi.responses import JSONResponse, StreamingResponse
 
 from app.core.auth import STATIC_EXTENSIONS
 
 from app.config import settings
 from app.core.account_pool import account_pool as gemini_client
+from app.core.agent_context import chat_history, compact_threshold, context_tokens, history_scope, prepare_context, save_turn
+from app.core.response_history import response_history
 from app.core.access_context import (
     ensure_model_allowed, filter_models_for_access_key, record_token_usage,
     with_retired_models_for_access_key,
@@ -170,8 +172,9 @@ async def _emit_openai_data_sse(data: dict, completion_id: str, model_name: str)
         message = {}
     tool_calls = message.get("tool_calls")
     if tool_calls:
-        for tc in tool_calls:
+        for idx, tc in enumerate(tool_calls):
             clean_tc = {
+                "index": idx,
                 "id": tc.get("id"),
                 "type": tc.get("type", "function"),
                 "function": tc.get("function", {}),
@@ -208,6 +211,16 @@ async def _maybe_fallback_stream(request, req: ChatRequest, messages_raw: list, 
         yield sse
 
 
+def _chat_user(req):
+    return getattr(req, 'safety_identifier', None) or getattr(req, 'user', None) or ''
+
+
+def _invalidate_fallback_history(req):
+    # An answer supplied by a different backend invalidates a cached transcript.
+    if getattr(req, 'conversation_id', None) and getattr(req, 'store', None) is not False:
+        response_history.discard(history_scope('chat', req.model, _chat_user(req)), req.conversation_id)
+
+
 async def _conversation_for_stream(conv, req, model: str):
     """流式路径记续接点用的会话记录：已有就用它；客户端自带了 conversation_id、存储里还没有时
     新建一条（与非流式同口径，键同样按访问密钥隔离）。
@@ -216,6 +229,8 @@ async def _conversation_for_stream(conv, req, model: str):
     完整历史、新开会话，永远续接不上。没带 conversation_id 时不建：流式响应里没有地方把服务端
     生成的 id 回给客户端（非流式会在响应体里回 conversation_id）。
     """
+    if getattr(req, 'store', None) is False or _chat_user(req):
+        return None
     if conv is not None:
         return conv
     conv_id = getattr(req, "conversation_id", None) if req is not None else None
@@ -279,6 +294,7 @@ async def _fallback_stream(conv, request, req: ChatRequest, messages_raw: list, 
         emitted = True
         yield chunk
     if emitted:
+        _invalidate_fallback_history(req)
         await _forget_resume_point(conv)
 
 
@@ -371,6 +387,7 @@ async def _bypass_fallback_stream(breaker: "_BreakerGate", conv, request, req: C
         return
     breaker.answered = True
     breaker.log_answered()
+    _invalidate_fallback_history(req)
     async for sse in _emit_openai_data_sse(data, completion_id, model_name):
         yield sse
     await _forget_resume_point(conv)
@@ -545,7 +562,7 @@ async def retrieve_model(model_id: str, request: Request):
 
 @router.post("/chat/completions")
 @limiter.limit(dynamic_rate_limit, exempt_when=rate_limit_exempt)
-async def chat_completions(req: ChatRequest, request: Request):
+async def chat_completions(req: ChatRequest, request: Request, response: Response):
     # 模型名后缀 @think=档位：先剥掉（之后的映射、白名单、回显都用不带后缀的名字），档位优先于请求体
     req.model, think_from_suffix = split_think_suffix(req.model)
     model_mapping = request.app.state.model_mapping
@@ -574,14 +591,27 @@ async def chat_completions(req: ChatRequest, request: Request):
 
     # 对话上下文持久化：检查是否有 conversation_id
     conv = None
-    if req.conversation_id:
+    if req.conversation_id and req.store is not False and not _chat_user(req):
         # 存储键按访问密钥隔离；回给客户端的仍是它自己给的那个 id（见 _conv_echo_id）
         conv = await conversation_store.get(scoped_conversation_id(req.conversation_id))
+        if conv and getattr(conv, 'model', '') not in ('', resolved_model):
+            conv = None
     # 续接（只发最后一句）的前提：存储里有有效的 [cid, rid, rcid]、新的一轮恰好是一条用户消息
     # （带工具结果的不算），且钉得回记录的那个账号。否则 gemini_conv_id 为空、发完整历史；
     # account_id 是这一轮钉的账号（续接 = 会话的账号，否则 = Gem 绑定的账号，没有就不钉）。
     # 完整历史重试一律只钉 Gem 的账号（gem_account_id）。
     gemini_conv_id, account_id = _resume_target(conv, gem_account_id, messages_raw)
+
+    scope = history_scope('chat', req.model, _chat_user(req))
+    try:
+        threshold = compact_threshold(req.context_management, req.truncation)
+    except ValueError as exc:
+        return JSONResponse(status_code=400, content={'error': {
+            'type': 'invalid_request_error', 'message': str(exc), 'param': 'context_management',
+        }})
+    # Full-history replay takes place inside this gateway, not by reusing a
+    # browser tab. Keep the original request separate from any provider fallback.
+    history = chat_history(scope, req.conversation_id if req.store is not False else None, messages_raw)
 
     async def _fallback():
         """第三方兜底；兜到了就清掉会话的续接点（见 _forget_resume_point）。
@@ -594,8 +624,30 @@ async def chat_completions(req: ChatRequest, request: Request):
             return None
         fb = await _fallback_result(request, req, messages_raw, resolved_model)
         if fb is not None:
+            _invalidate_fallback_history(req)
             await _forget_resume_point(conv)
         return fb
+
+    has_tools = bool(req.tools) and req.tool_choice != 'none'
+    if has_tools and is_image_generation_intent(last_user_text(messages_raw)):
+        has_tools = False
+    tools_raw = [t.model_dump() for t in req.tools] if has_tools else []
+    context = prepare_context(history, tools=tools_raw, choice=req.tool_choice, threshold=threshold)
+    # Once compacted, start with the reduced history. Native continuation would
+    # keep the very transcript we are trying to retire in the model's window.
+    if context.folded:
+        gemini_conv_id, account_id = '', gem_account_id
+
+    def remember(completion_id, text, calls=None):
+        if req.store is False or (req.stream and not req.conversation_id):
+            return
+        if not text and not calls:
+            return
+        answer = {'role': 'assistant', 'content': text or None}
+        if calls:
+            answer['tool_calls'] = calls
+        key = req.conversation_id or completion_id
+        save_turn(scope, key, history, [answer], context.items)
 
     # 如果有有效的 gemini_conv_id，只发最新一条用户消息
     if gemini_conv_id and messages_raw:
@@ -614,30 +666,21 @@ async def chat_completions(req: ChatRequest, request: Request):
                 last_user_msg = content
                 break
         prompt = last_user_msg if last_user_msg else build_prompt_from_messages(messages_raw)
+        if has_tools:
+            prompt = build_tool_prompt(prompt, tools_raw, req.tool_choice,
+                                       max_chars=threshold * 4 if threshold else None)
     else:
-        prompt = build_prompt_from_messages(messages_raw)
-
-    has_tools = bool(req.tools)
-    # 生图意图优先：即使带 tools（agent 每请求都带），只要是明确生图意图就跳过工具模拟，
-    # 直接走生图，否则工具 prompt 会压制 Gemini 的图片生成能力。
-    # 只看最后一轮用户消息：prompt 可能是整段历史（含 system 与 tool_result 正文），
-    # 拿它判断会误判成生图并静默丢掉客户端 tools。
-    if has_tools and is_image_generation_intent(last_user_text(messages_raw)):
-        has_tools = False
-        logger.info("检测到生图意图，跳过工具调用模拟，直接生图")
-    if has_tools:
-        tools_raw = [t.model_dump() for t in req.tools]
-        prompt = build_tool_prompt(prompt, tools_raw, req.tool_choice)
+        prompt = context.prompt
 
     # 提取图片/文件附件（多模态），纯文本时为空列表
-    attachments = extract_attachments(messages_raw)
+    attachments = extract_attachments(context.items)
     # Validate the final size, including tool schemas, before starting SSE.
-    # Never truncate a schema or discard messages to fit the worker limit.
+    # The pinned current turn and schema may still exceed the hard limit.
     prompt_error = gemini_client.browser_prompt_error(prompt, attachments, gem_id)
     if prompt_error:
         return JSONResponse(status_code=422, content={"error": {
             "message": prompt_error, "type": "invalid_request_error", "code": "context_length_exceeded",
-        }})
+        }}, headers=context.headers())
 
     # reasoning_effort → 思考档位：low/medium/high 各走各的档，minimal 夹到 low、xhigh 夹到
     # high，none = 不思考，认不出的非空值 → 跟随"默认思考档位"；
@@ -658,13 +701,18 @@ async def chat_completions(req: ChatRequest, request: Request):
         # 两条流式路径在各自的 SSE 生成器里判断（role 首帧之后、调谷歌之前，规格 I.8）
         return StreamingResponse(
             track_first_content(_released_after(
-                _stream_response(prompt, resolved_model, has_tools, gemini_conv_id, conv, messages_raw, req.model, attachments, _image_base(request), request, req, gem_id, account_id, extended_thinking=extended_thinking, show_thinking=show_thinking, gem_account_id=gem_account_id, breaker=breaker),
+                _stream_response(prompt, resolved_model, has_tools, gemini_conv_id, conv, messages_raw, req.model,
+                                 attachments, _image_base(request), request, req, gem_id, account_id,
+                                 extended_thinking=extended_thinking, show_thinking=show_thinking,
+                                 gem_account_id=gem_account_id, breaker=breaker, remember=remember,
+                                 full_prompt=context.prompt),
                 breaker,
             ), openai_chat_has_content),
             media_type="text/event-stream",
-            headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+            headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no", **context.headers()},
         )
 
+    response.headers.update(context.headers())
     if breaker.check():
         # 这个族谷歌侧故障中、又有兜底可走：先走兜底，不再先白等一个预算
         fb = await _fallback()
@@ -701,10 +749,7 @@ async def chat_completions(req: ChatRequest, request: Request):
             if gemini_conv_id and not is_timeout_error(err) and not is_request_validation_error(err):
                 # 同一个客户端请求的改写重试：熔断沿用第一次尝试的指纹，一个请求只 +1（规格 I.3）
                 first_attempt = (prompt, gemini_conv_id)
-                prompt = build_prompt_from_messages(messages_raw)
-                if has_tools:
-                    tools_raw = [t.model_dump() for t in req.tools]
-                    prompt = build_tool_prompt(prompt, tools_raw, req.tool_choice)
+                prompt = context.prompt
                 try:
                     # 新开会话：历史里的附件（图片 / 文件）也要一起发（真流式 / buffered 同口径）
                     with same_request_as(*first_attempt):
@@ -751,7 +796,7 @@ async def chat_completions(req: ChatRequest, request: Request):
     completion_id = f"chatcmpl-{uuid.uuid4().hex[:24]}"
 
     # 持久化对话
-    if new_conv_id:
+    if new_conv_id and req.store is not False and not _chat_user(req):
         if not conv:
             conv_store_id = scoped_conversation_id(req.conversation_id or completion_id)
             conv = await conversation_store.create(conv_store_id, resolved_model)
@@ -793,6 +838,7 @@ async def chat_completions(req: ChatRequest, request: Request):
                         "arguments": json.dumps(tc.get("arguments", {})),
                     },
                 })
+            remember(completion_id, None, tool_calls)
             return ChatResponse(
                 id=completion_id,
                 model=req.model,
@@ -801,10 +847,11 @@ async def chat_completions(req: ChatRequest, request: Request):
                     finish_reason="tool_calls",
                 )],
                 usage=_usage_and_record(resolved_model, prompt, text, result),
-                conversation_id=req.conversation_id or (completion_id if conv else None),
+                conversation_id=req.conversation_id or (completion_id if req.store is not False else None),
             )
         text = parsed.get("content", text)
 
+    remember(completion_id, text)
     return ChatResponse(
         id=completion_id,
         model=req.model,
@@ -815,7 +862,7 @@ async def chat_completions(req: ChatRequest, request: Request):
             finish_reason="stop",
         )],
         usage=_usage_and_record(resolved_model, prompt, text, result),
-        conversation_id=req.conversation_id or (completion_id if conv else None),
+        conversation_id=req.conversation_id or (completion_id if req.store is not False else None),
     )
 
 
@@ -838,14 +885,25 @@ def _usage_and_record(model: str, prompt: str, text: str, result: dict | None = 
     协议里的 completion_tokens 口径一个字不改（仍只算正文），落账那份另算思考链。
     """
     _record_usage(model, prompt, text, (result or {}).get("thoughts") or "")
-    return UsageInfo(
-        prompt_tokens=estimate_tokens(prompt),
-        completion_tokens=estimate_tokens(text),
-        total_tokens=estimate_tokens(prompt) + estimate_tokens(text),
-    )
+    inputs, outputs = context_tokens(prompt), estimate_tokens(text)
+    return UsageInfo(prompt_tokens=inputs, completion_tokens=outputs, total_tokens=inputs + outputs)
 
 
-async def _stream_response(prompt: str, model: str, has_tools: bool, gemini_conv_id: str = "", conv=None, messages_raw=None, display_model: str = "", attachments=None, base_url: str = "", request=None, req=None, gem_id=None, account_id=None, extended_thinking=False, show_thinking: bool = False, gem_account_id=None, breaker: "_BreakerGate | None" = None) -> AsyncGenerator[str, None]:
+def _finish_stream(req, chunk, prompt, text):
+    yield format_sse(chunk.model_dump())
+    if (getattr(req, 'stream_options', None) or {}).get('include_usage'):
+        inputs, outputs = context_tokens(prompt), estimate_tokens(text)
+        yield format_sse({**chunk.model_dump(), 'choices': [], 'usage': {
+            'prompt_tokens': inputs, 'completion_tokens': outputs, 'total_tokens': inputs + outputs,
+        }})
+    yield 'data: [DONE]\n\n'
+
+
+async def _stream_response(prompt: str, model: str, has_tools: bool, gemini_conv_id: str = "", conv=None,
+                           messages_raw=None, display_model: str = "", attachments=None, base_url: str = "",
+                           request=None, req=None, gem_id=None, account_id=None, extended_thinking=False,
+                           show_thinking: bool = False, gem_account_id=None, breaker: "_BreakerGate | None" = None,
+                           remember=None, full_prompt=None) -> AsyncGenerator[str, None]:
     """account_id = 这一轮钉的账号（续接 = 会话的账号）；gem_account_id = 改发完整历史时还要钉的
     账号（只有 Gem 绑定，没有就不钉）。breaker = 这个请求的熔断交互（见 _BreakerGate；None = 不管熔断）。"""
     completion_id = f"chatcmpl-{uuid.uuid4().hex[:24]}"
@@ -868,6 +926,7 @@ async def _stream_response(prompt: str, model: str, has_tools: bool, gemini_conv
             prompt, model, has_tools, gemini_conv_id, conv, messages_raw,
             model_name, completion_id, attachments, base_url, request, req, gem_id, account_id,
             extended_thinking=extended_thinking, gem_account_id=gem_account_id, breaker=breaker,
+            remember=remember, full_prompt=full_prompt,
         ):
             yield sse
         return
@@ -976,7 +1035,7 @@ async def _stream_response(prompt: str, model: str, has_tools: bool, gemini_conv
             # 超时两种重试都不做（预算已经花完，再试会让客户端再等一整轮）：直接兜底 / 报错。
             # 会话重试是新开会话：完整历史、不带续接参数、不钉会话的账号（只钉 Gem 的）。
             if gemini_conv_id and messages_raw and not is_timeout_error(e):
-                retry_args = (build_prompt_from_messages(messages_raw), "", gem_account_id,
+                retry_args = (full_prompt or build_prompt_from_messages(messages_raw), "", gem_account_id,
                               _full_history_thinking(e, extended_thinking))
             elif should_retry_without_thinking(e, extended_thinking):
                 logger.warning(f"extended-thinking stream failed, retrying normal: {e}")
@@ -1070,17 +1129,17 @@ async def _stream_response(prompt: str, model: str, has_tools: bool, gemini_conv
         # Gemini 答了这一轮却没给出可用的续接点：旧的续接点已经落后，作废
         await _forget_resume_point(conv)
 
-    # 按-key 用量落账。OpenAI 流式过去从头到尾不出现 usage/estimate_tokens（四个协议里
-    # 唯一的真空区）。这里**只在内部记账**，绝不往 SSE 里加 usage 帧 —— 那是线上协议的
-    # 实际变更（客户端会突然开始收到 usage chunk）。
+    if remember:
+        remember(completion_id, full_text)
+    # Only clients requesting stream_options.include_usage receive the extra frame.
     _record_usage(model, prompt, full_text, emitted_thoughts if show_thinking else hidden.text)
 
     done_chunk = StreamChunk(
         id=completion_id, model=model_name,
         choices=[StreamChoice(delta=StreamDelta(), finish_reason="stop")],
     )
-    yield format_sse(done_chunk.model_dump())
-    yield "data: [DONE]\n\n"
+    for frame in _finish_stream(req, done_chunk, prompt, full_text):
+        yield frame
 
 
 def _err_chunk(exc: Exception) -> str:
@@ -1097,7 +1156,11 @@ def _err_chunk(exc: Exception) -> str:
     return format_sse(chunk) + "data: [DONE]\n\n"
 
 
-async def _stream_response_buffered(prompt: str, model: str, has_tools: bool, gemini_conv_id: str = "", conv=None, messages_raw=None, model_name: str = "", completion_id: str = "", attachments=None, base_url: str = "", request=None, req=None, gem_id=None, account_id=None, extended_thinking=False, gem_account_id=None, breaker: "_BreakerGate | None" = None) -> AsyncGenerator[str, None]:
+async def _stream_response_buffered(prompt: str, model: str, has_tools: bool, gemini_conv_id: str = "", conv=None,
+                                    messages_raw=None, model_name: str = "", completion_id: str = "", attachments=None,
+                                    base_url: str = "", request=None, req=None, gem_id=None, account_id=None,
+                                    extended_thinking=False, gem_account_id=None, breaker: "_BreakerGate | None" = None,
+                                    remember=None, full_prompt=None) -> AsyncGenerator[str, None]:
     """非流式收集 + 切片伪流式：用于有工具调用/附件、需要完整文本的场景。
 
     account_id = 这一轮钉的账号（续接 = 会话的账号）；gem_account_id = 改发完整历史时还要钉的
@@ -1145,10 +1208,11 @@ async def _stream_response_buffered(prompt: str, model: str, has_tools: bool, ge
         if gemini_conv_id and messages_raw and not is_timeout_error(e):
             # 新开会话：完整历史（带上工具说明 —— 这条路径就是为工具调用开的，丢了工具说明的
             # 回答不会是工具调用，客户端的工具循环直接断）、不带续接参数、只钉 Gem 的账号。
-            full_prompt = build_prompt_from_messages(messages_raw)
-            if has_tools and req is not None and req.tools:
-                full_prompt = build_tool_prompt(full_prompt, [t.model_dump() for t in req.tools],
-                                                req.tool_choice)
+            if full_prompt is None:
+                full_prompt = build_prompt_from_messages(messages_raw)
+                if has_tools and req is not None and req.tools:
+                    full_prompt = build_tool_prompt(full_prompt, [t.model_dump() for t in req.tools],
+                                                    req.tool_choice)
             # 同一个客户端请求的改写重试：熔断沿用第一次尝试的指纹（规格 I.3），task 要建在块里
             with same_request_as(prompt, gemini_conv_id):
                 retry_task = asyncio.create_task(generate_with_thinking_fallback(
@@ -1244,7 +1308,8 @@ async def _stream_response_buffered(prompt: str, model: str, has_tools: bool, ge
         parsed = parse_task.result()
         await _adopt_regenerated_resume_point(conv, regenerated, parsed)
         if parsed["type"] == "tool_calls":
-            for tc in parsed["tool_calls"]:
+            calls = []
+            for idx, tc in enumerate(parsed["tool_calls"]):
                 call_id = f"call_{uuid.uuid4().hex[:8]}"
                 tool_call_data = {
                     "id": call_id,
@@ -1254,9 +1319,10 @@ async def _stream_response_buffered(prompt: str, model: str, has_tools: bool, ge
                         "arguments": json.dumps(tc.get("arguments", {})),
                     },
                 }
+                calls.append(tool_call_data)
                 chunk = StreamChunk(
                     id=completion_id, model=model_name,
-                    choices=[StreamChoice(delta=StreamDelta(tool_calls=[tool_call_data]))],
+                    choices=[StreamChoice(delta=StreamDelta(tool_calls=[{'index': idx, **tool_call_data}]))],
                 )
                 yield format_sse(chunk.model_dump())
 
@@ -1265,15 +1331,17 @@ async def _stream_response_buffered(prompt: str, model: str, has_tools: bool, ge
                 id=completion_id, model=model_name,
                 choices=[StreamChoice(delta=StreamDelta(), finish_reason="tool_calls")],
             )
-            yield format_sse(final.model_dump())
-            yield "data: [DONE]\n\n"
+            if remember:
+                remember(completion_id, None, calls)
+            for frame in _finish_stream(req, final, prompt, text):
+                yield frame
             return
         text = parsed.get("content", text)
 
     _record_usage(model, prompt, text, result.get("thoughts") or "")
 
     async for sse in _sse_stream_chunks(
-        text, completion_id, model_name, fast=bool(gen_images),
+        text, completion_id, model_name, fast=True,
     ):
         yield sse
 
@@ -1281,8 +1349,10 @@ async def _stream_response_buffered(prompt: str, model: str, has_tools: bool, ge
         id=completion_id, model=model_name,
         choices=[StreamChoice(delta=StreamDelta(), finish_reason="stop")],
     )
-    yield format_sse(done_chunk.model_dump())
-    yield "data: [DONE]\n\n"
+    if remember:
+        remember(completion_id, text)
+    for frame in _finish_stream(req, done_chunk, prompt, text):
+        yield frame
 
 
 

@@ -8,7 +8,7 @@ from pathlib import Path
 from pydantic_settings import BaseSettings
 from pydantic import ValidationInfo, field_validator, model_validator
 
-from app.core.settings_overrides import THINKING_DEFAULT_LEVELS, apply_overrides
+from app.core.settings_overrides import THINKING_DEFAULT_LEVELS, apply_overrides, check_domain
 from app.utils.atomic_io import atomic_write_text
 
 logger = logging.getLogger(__name__)
@@ -125,6 +125,8 @@ class Settings(BaseSettings):
     # gemini_client.MIN_REFRESH_INTERVAL_MINUTES 夹一道下限。
     refresh_interval: int = 30
     max_retries: int = 3
+    # 网关自动压缩 Agent 上下文的阈值（估算 token 数），0 表示关闭。
+    agent_compact_threshold: int = 32000
     # 遇到 5xx（尤其 Google 数据中心 IP 的 503 "Sorry" 限流）时：
     # - 同账号只快速重试 same_account_5xx_retries 次（应对瞬时抖动），不长退避空耗
     # - 仍失败则换下一个 active 账号重试（failover），单账号无可换则报错
@@ -264,6 +266,22 @@ class Settings(BaseSettings):
         if _DEPLOY_API_KEY_FILE:
             return _load_or_create_api_key(Path(_DEPLOY_API_KEY_FILE))
         return _generate_api_key()
+
+    @field_validator("agent_compact_threshold", mode="before")
+    @classmethod
+    def compact_threshold(cls, v) -> int:
+        # 只有环境变量允许字符串形式，面板与覆盖文件始终只收整数。
+        if isinstance(v, str):
+            try:
+                v = int(v)
+            except ValueError:
+                v = None
+        reason = check_domain("agent_compact_threshold", v)
+        if reason is not None:
+            default = cls.model_fields["agent_compact_threshold"].default
+            logger.warning("%s; falling back to %d", reason, default)
+            return default
+        return v
 
     @field_validator("default_thinking_level", mode="before")
     @classmethod

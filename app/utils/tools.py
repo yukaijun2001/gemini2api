@@ -145,22 +145,98 @@ def maybe_image_generation_intent(text: str) -> bool:
     return has_noun and has_verb
 
 
-def build_tool_prompt(prompt: str, tools: list[dict], tool_choice=None) -> str:
+# 只沿 JSON Schema 的子 schema 位置递归。examples / enum / const / default 等
+# 含的是数据；properties / $defs 里的键（哪怕叫 description）也是标识符。
+_SCHEMA_MAPS = {"properties", "patternProperties", "$defs", "definitions", "dependentSchemas", "dependencies"}
+_SUBSCHEMAS = {
+    "items",
+    "prefixItems",
+    "additionalItems",
+    "contains",
+    "unevaluatedItems",
+    "additionalProperties",
+    "unevaluatedProperties",
+    "propertyNames",
+    "contentSchema",
+    "oneOf",
+    "anyOf",
+    "allOf",
+    "not",
+    "if",
+    "then",
+    "else",
+}
+
+
+def _short_description(value, limit: int):
+    if isinstance(value, str) and len(value) > limit:
+        return value[: limit - 1] + "…"
+    return value
+
+
+def _shorten_schema_descriptions(schema, limit: int):
+    if isinstance(schema, list):
+        return [_shorten_schema_descriptions(item, limit) for item in schema]
+    if not isinstance(schema, dict):
+        return schema
+    result = schema.copy()
+    for key, value in schema.items():
+        if key == "description":
+            result[key] = _short_description(value, limit)
+        elif key in _SCHEMA_MAPS and isinstance(value, dict):
+            result[key] = {k: _shorten_schema_descriptions(v, limit) for k, v in value.items()}
+        elif key in _SUBSCHEMAS:
+            result[key] = _shorten_schema_descriptions(value, limit)
+    return result
+
+
+def _render_tool_catalog(tools: list[dict], *, compact=False, desc_limit: int | None = None) -> str:
+    separators = (",", ":") if compact else None
+    lines = []
+    for tool in tools:
+        if not isinstance(tool, dict):
+            continue
+        func = tool.get("function", tool)
+        name = func.get("name", "")
+        desc = func.get("description", "")
+        params = func.get("parameters", func.get("input_schema", {}))
+        if desc_limit is not None:
+            desc = _short_description(desc, desc_limit)
+            params = _shorten_schema_descriptions(params, desc_limit)
+        schema = json.dumps(params, ensure_ascii=False, separators=separators)
+        lines.append(f"- {name}: {desc}\n  Parameters: {schema}")
+    return "\n".join(lines)
+
+
+def _fit_tool_catalog(tools: list[dict], budget: int | None) -> str:
+    text = _render_tool_catalog(tools)
+    if budget is None or budget <= 0 or len(text) <= budget:
+        return text
+    text = _render_tool_catalog(tools, compact=True)
+    if len(text) <= budget:
+        return text
+
+    # 先保留每段说明的有效开头。连这样都装不下时返回完整目录，由路由报超长；
+    # 不能删工具、删参数或截断 JSON。二分用实际序列化长度，计入引号、换行等转义。
+    low = 32
+    best = _render_tool_catalog(tools, compact=True, desc_limit=low)
+    if len(best) > budget:
+        return text
+    high = low + budget - len(best)
+    while low < high:
+        mid = (low + high + 1) // 2
+        candidate = _render_tool_catalog(tools, compact=True, desc_limit=mid)
+        if len(candidate) <= budget:
+            best, low = candidate, mid
+        else:
+            high = mid - 1
+    return best
+
+
+def build_tool_prompt(prompt: str, tools: list[dict], tool_choice=None, *, max_chars: int | None = None) -> str:
+    """预算含工具目录、调用协议和整段输入；仅在超限时压缩目录，不改写输入。"""
     if not tools:
         return prompt
-
-    tool_descriptions = []
-    for tool in tools:
-        if isinstance(tool, dict):
-            func = tool.get("function", tool)
-            name = func.get("name", "")
-            desc = func.get("description", "")
-            params = func.get("parameters", func.get("input_schema", {}))
-            tool_descriptions.append(
-                f"- {name}: {desc}\n  Parameters: {json.dumps(params, ensure_ascii=False)}"
-            )
-
-    tools_text = "\n".join(tool_descriptions)
 
     choice_instruction = ""
     if tool_choice == "required":
@@ -171,8 +247,9 @@ def build_tool_prompt(prompt: str, tools: list[dict], tool_choice=None) -> str:
         forced_name = tool_choice.get("function", {}).get("name", "")
         choice_instruction = f"You MUST use the tool: {forced_name}. "
 
-    system_block = (
-        f"You have access to the following tools:\n{tools_text}\n\n"
+    header = "You have access to the following tools:\n"
+    footer = (
+        "\n\n"
         f"{choice_instruction}\n"
         "To CALL a tool, output a JSON object EXACTLY like this (tool_calls MUST be an array):\n"
         '{"status": "tool_use", "tool_calls": [{"name": "<tool_name>", "arguments": {<args>}}]}\n\n'
@@ -187,9 +264,10 @@ def build_tool_prompt(prompt: str, tools: list[dict], tool_choice=None) -> str:
         '{"status": "tool_use", "tool_calls": [{"name": "run", "arguments": {"command": "ls -la"}}]}\n\n'
         "Example (plain text reply):\n"
         '{"status": "text", "content": "Hello, how can I help?"}'
+        f"\n\nUser message: {prompt}"
     )
-
-    return f"{system_block}\n\nUser message: {prompt}"
+    budget = None if max_chars is None else max_chars - len(header) - len(footer)
+    return header + _fit_tool_catalog(tools, budget) + footer
 
 
 def _strip_code_fence(text: str) -> str:

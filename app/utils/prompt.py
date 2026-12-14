@@ -64,7 +64,7 @@ def last_user_text(messages: list[dict]) -> str:
 
 
 def build_prompt_from_messages(messages: list[dict], system: str | None = None,
-                               tool_prompt: str | None = None) -> str:
+                               tool_prompt: str | None = None, *, correlate_calls: bool = False) -> str:
     parts = []
     if system:
         parts.append(f"System: {system}")
@@ -122,7 +122,8 @@ def build_prompt_from_messages(messages: list[dict], system: str | None = None,
                 name = fn.get("name") or ""
                 args = fn.get("arguments")
                 args_str = args if isinstance(args, str) else ("" if args is None else str(args))
-                call_parts.append(f"[Tool call: {name}({args_str})]")
+                ref = f"[call_id={call['id']}] " if correlate_calls and call.get('id') else ''
+                call_parts.append(f"{ref}[Tool call: {name}({args_str})]")
             if call_parts:
                 content = "\n".join([content, *call_parts]) if content else "\n".join(call_parts)
 
@@ -144,7 +145,8 @@ def build_prompt_from_messages(messages: list[dict], system: str | None = None,
         elif role in ("assistant", "model"):
             parts.append(f"Assistant: {content}")
         elif role in ("tool", "function"):
-            parts.append(f"Tool result: {content}")
+            ref = f"[call_id={msg['tool_call_id']}] " if correlate_calls and msg.get('tool_call_id') else ''
+            parts.append(f"Tool result: {ref}{content}")
 
     if tool_prompt:
         parts.append(tool_prompt)

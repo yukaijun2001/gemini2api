@@ -227,6 +227,8 @@ app.add_middleware(
     allow_origins=_cors_origins,
     allow_methods=["*"],
     allow_headers=["*"],
+    expose_headers=["X-Context-Estimated-Tokens", "X-Context-Effective-Tokens", "X-Context-Compact-Threshold",
+                    "X-Context-Compacted", "X-Context-Folded-Items"],
     allow_credentials=settings.cors_allow_credentials,
 )
 

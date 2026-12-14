@@ -3,6 +3,7 @@ Gemini 路径复用 account_pool + 现有工具模拟机制；第三方模型见
 import asyncio
 import json
 import logging
+import time
 import uuid
 
 from fastapi import APIRouter, Request
@@ -12,6 +13,8 @@ from app.config import settings
 from app.core.request_timing import responses_has_content, track_first_content
 from app.core.account_pool import account_pool as gemini_client
 from app.core.access_context import ensure_model_allowed, record_token_usage
+from app.core.agent_context import compact_threshold, context_tokens, history_scope, prepare_context, save_turn
+from app.core.response_history import response_history
 from app.core.gemini_client import (classify_error, is_request_validation_error,
                                     is_timeout_error, parse_effort_request, resolve_thinking,
                                     split_think_suffix)
@@ -21,8 +24,8 @@ from app.core.responses_protocol import (
 from app.core.thinking_stream import HiddenThoughts, drop_thought_events
 from app.core.stream import iter_with_keepalive, SSE_KEEPALIVE_FRAME, sse_keepalive_during
 from app.routers.openai import _images_to_markdown
-from app.utils.tools import build_tool_prompt, parse_tool_response_with_retry, estimate_tokens
-from app.utils.prompt import build_prompt_from_messages, extract_attachments
+from app.utils.tools import parse_tool_response_with_retry, estimate_tokens
+from app.utils.prompt import extract_attachments
 
 logger = logging.getLogger(__name__)
 router = APIRouter(tags=["Responses"])
@@ -53,7 +56,7 @@ def _stream_failed(enc: ResponsesStreamEncoder, exc: Exception) -> str:
 def _request_params(body: dict) -> dict:
     params = {}
     for key in ("tools", "tool_choice", "temperature", "top_p", "max_output_tokens",
-               "store", "truncation", "parallel_tool_calls", "text"):
+               "store", "truncation", "parallel_tool_calls", "text", "previous_response_id"):
         if key in body and body[key] is not None:
             params[key] = body[key]
     return params
@@ -68,7 +71,65 @@ def _normalize_tool_choice_for_prompt(tool_choice):
     return tool_choice
 
 
-async def _build_output_items(text: str, has_tools: bool, regenerate=None) -> tuple[list[dict], str]:
+def _input_items(body, scope):
+    value = body.get('input')
+    if isinstance(value, str):
+        value = [{'type': 'message', 'role': 'user', 'content': value}] if value else []
+    elif isinstance(value, dict):
+        value = [value]
+    if not isinstance(value, list) or not value or any(not isinstance(i, dict) for i in value):
+        raise ValueError('input must contain at least one message or tool output')
+    if any(i.get('type') in ('compaction', 'item_reference') for i in value):
+        raise ValueError('Send the full output from this gateway’s compact endpoint, not an opaque reference')
+    previous = body.get('previous_response_id')
+    if previous is not None:
+        prior = response_history.get(scope, previous)
+        if not prior:
+            raise ValueError('previous_response_id unavailable or expired; resend the full input')
+        # Only inputs and final output items are stored, never stale request
+        # instructions or a previous tool catalog. Branches get independent lists.
+        return prior + value
+    return value
+
+
+def _client_tools(tools, choice):
+    """Advertise only client functions/custom tools, never server-side builtins."""
+    if choice == 'none':
+        return [], set()
+    if not isinstance(tools, list):
+        raise ValueError('tools must be an array')
+    supported, custom = [], set()
+    for tool in tools:
+        if not isinstance(tool, dict):
+            raise ValueError('invalid tool declaration')
+        kind = tool.get('type', 'function')
+        if kind not in ('function', 'custom'):
+            continue
+        func = tool.get('function', tool)
+        if not isinstance(func, dict) or not isinstance(func.get('name'), str) or not func['name']:
+            raise ValueError('client tools require a name')
+        if kind == 'custom':
+            custom.add(func['name'])
+            fmt = func.get('format') or {}
+            grammar = fmt.get('definition') if isinstance(fmt, dict) else None
+            func = {'name': func['name'], 'description': func.get('description') or '',
+                    'parameters': {'type': 'object', 'required': ['input'],
+                                   'properties': {'input': {'type': 'string'}}, 'additionalProperties': False}}
+            if grammar:
+                func['parameters']['x-input-grammar'] = grammar
+        supported.append(func)
+    if isinstance(choice, dict):
+        fn = choice.get('function')
+        name = fn.get('name') if isinstance(fn, dict) else None
+        supported = [f for f in supported if f['name'] == name]
+        if not supported:
+            raise ValueError('tool_choice must name an available client tool')
+    if choice == 'required' and not supported:
+        raise ValueError('tool_choice=required needs a client tool')
+    return supported, custom
+
+
+async def _build_output_items(text: str, has_tools: bool, regenerate=None, *, custom=()) -> tuple[list[dict], str]:
     """把模型原始回复文本组装成 Responses output 数组。返回 (output_items, 剩余文本估算用)。
 
     ``regenerate`` 为可选的「重新取一次模型文本」闭包：工具调用 JSON 畸形时用它重试
@@ -79,6 +140,14 @@ async def _build_output_items(text: str, has_tools: bool, regenerate=None) -> tu
         parsed = await parse_tool_response_with_retry(text, regenerate)
         if parsed["type"] == "tool_calls":
             for tc in parsed["tool_calls"]:
+                if tc['name'] in custom:
+                    raw = tc.get('arguments', {}).get('input')
+                    if not isinstance(raw, str):
+                        raise ValueError('custom tool input must be a string')
+                    output.append({'id': f'ctc_{uuid.uuid4().hex}', 'type': 'custom_tool_call',
+                                   'call_id': f'call_{uuid.uuid4().hex[:24]}', 'status': 'completed',
+                                   'name': tc['name'], 'input': raw})
+                    continue
                 output.append({
                     "id": f"fc_{uuid.uuid4().hex}", "type": "function_call", "status": "completed",
                     "call_id": f"call_{uuid.uuid4().hex[:24]}", "name": tc["name"],
@@ -94,17 +163,36 @@ async def _build_output_items(text: str, has_tools: bool, regenerate=None) -> tu
     return output, text
 
 
-@router.post("/responses")
+@router.post('/responses/input_tokens')
+@router.post('/responses/compact')
+@router.post('/responses')
 async def create_response(request: Request):
-    body = await request.json()
+    try:
+        body = await request.json()
+    except (ValueError, UnicodeError):
+        return _error(400, 'Expected a JSON request body')
+    if not isinstance(body, dict) or not isinstance(body.get('model'), str) or not body['model'].strip():
+        return _error(400, 'A model is required', param='model')
+    operation = request.scope['path'].rstrip('/').rsplit('/', 1)[-1]
     # 模型名后缀 @think=档位（见 gemini_client.split_think_suffix），档位优先于 reasoning.effort
     model, think_from_suffix = split_think_suffix(body.get("model", ""))
-    input_data = body.get("input")
     instructions = body.get("instructions")
+    if instructions is not None and not isinstance(instructions, str):
+        return _error(400, 'instructions must be a string', param='instructions')
+    if 'store' in body and body['store'] is not None and not isinstance(body['store'], bool):
+        return _error(400, 'store must be a boolean', param='store')
+    for identifier in ('user', 'safety_identifier'):
+        if body.get(identifier) is not None and not isinstance(body[identifier], str):
+            return _error(400, f'{identifier} must be a string', param=identifier)
     stream = bool(body.get("stream", False))
     tools_raw = body.get("tools") or []
     tool_choice = _normalize_tool_choice_for_prompt(body.get("tool_choice"))
-    previous_response_id = body.get("previous_response_id")
+    scope = history_scope('responses', model, body.get('safety_identifier') or body.get('user') or '')
+    try:
+        input_data = _input_items(body, scope)
+        threshold = compact_threshold(body.get('context_management'), body.get('truncation'))
+    except ValueError as exc:
+        return _error(400, str(exc))
 
     _reasoning = body.get("reasoning") or {}
     _eff = ""
@@ -120,16 +208,8 @@ async def create_response(request: Request):
     extended_thinking = _plan.upstream
     show_thinking = _plan.show
 
-    if previous_response_id:
-        return _error(400, "previous_response_id is not supported by this server "
-                          "(no server-side conversation state); resend full history in 'input'.",
-                     param="previous_response_id")
-
-    if input_data is None or (isinstance(input_data, (list, str)) and len(input_data) == 0):
-        return _error(400, "input must contain at least one message", param="input")
-
-    messages_raw = parse_responses_input(input_data, instructions)
-    if not any(m.get("role") == "user" for m in messages_raw):
+    messages_raw = parse_responses_input(input_data, instructions, correlate_calls=True)
+    if operation == 'responses' and not any(m.get("role") == "user" for m in messages_raw):
         return _error(400, "input must contain at least one user message", param="input")
 
     model_mapping = request.app.state.model_mapping
@@ -148,7 +228,9 @@ async def create_response(request: Request):
 
     request_params = _request_params(body)
 
-    if not gemini_client.is_gemini_model(resolved_model):
+    if operation == 'responses' and not gemini_client.is_gemini_model(resolved_model):
+        if body.get('previous_response_id'):
+            return _error(400, 'Cannot forward stored response history to another provider')
         from app.core.responses_thirdparty import dispatch_thirdparty_responses
         # 第三方走 OpenAI chat 原生的 tool_calls / tool_call_id（Gemini 路径仍用拍成文本的 messages_raw）
         result = await dispatch_thirdparty_responses(
@@ -161,24 +243,45 @@ async def create_response(request: Request):
         return _error(400, f"Model '{model}' is not a Gemini model and has no third-party "
                           f"entry configured", param="model")
 
-    prompt = build_prompt_from_messages(messages_raw)
-    has_tools = bool(tools_raw)
-    if has_tools:
-        prompt = build_tool_prompt(prompt, tools_raw, tool_choice)
+    try:
+        tools, custom = _client_tools(tools_raw, tool_choice)
+    except ValueError as exc:
+        return _error(400, str(exc), param='tools')
+    context = prepare_context(input_data, tools=tools, choice=tool_choice, responses=True,
+                              instructions=instructions, threshold=threshold, force=operation == 'compact')
+    if operation == 'input_tokens':
+        return JSONResponse(content={'object': 'response.input_tokens', 'input_tokens': context.before},
+                            headers={'Cache-Control': 'no-store', **context.headers()})
+    if operation == 'compact':
+        # Return ordinary, replayable history, not an invented provider-encrypted token.
+        return JSONResponse(content={
+            'id': f'cmp_{uuid.uuid4().hex}', 'object': 'response.compaction', 'created_at': int(time.time()),
+            'output': context.items, 'usage': {'input_tokens': context.before, 'output_tokens': context.after,
+                                                'total_tokens': context.before + context.after},
+        }, headers={'Cache-Control': 'no-store', **context.headers()})
+    prompt = context.prompt
+    has_tools = bool(tools)
+    # Compaction pins every media item, including images inside tool outputs.
     attachments = extract_attachments(messages_raw)
     prompt_error = gemini_client.browser_prompt_error(prompt, attachments, gem_id)
     if prompt_error:
         return _error(422, prompt_error)
+
+    def remember(response_id, output):
+        if body.get('store') is False:
+            return False
+        visible = [item for item in output if item.get('type') != 'reasoning']
+        return save_turn(scope, response_id, input_data, visible, context.items)
 
     if stream:
         return StreamingResponse(
             track_first_content(
                 _stream_gemini_response(request, prompt, resolved_model, has_tools, attachments,
                                         gem_id, gem_account_id, request_params, extended_thinking,
-                                        show_thinking),
+                                        show_thinking, remember=remember, custom=custom),
                 responses_has_content),
             media_type="text/event-stream",
-            headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+            headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no", **context.headers()},
         )
 
     try:
@@ -212,17 +315,21 @@ async def create_response(request: Request):
                                          extended_thinking=extended_thinking)
         return r.get("text", "")
 
-    output, _ = await _build_output_items(text, has_tools, _regenerate_for_tools)
+    try:
+        output, _ = await _build_output_items(text, has_tools, _regenerate_for_tools, custom=custom)
+    except ValueError as exc:
+        return _generation_error(exc)
     thoughts = result.get("thoughts") or ""
     if show_thinking and thoughts:
         output = [{"type": "reasoning", "id": new_response_id().replace("resp_", "rs_"),
                   "summary": [{"type": "summary_text", "text": thoughts}]}] + output
-    usage = {"input_tokens": estimate_tokens(prompt), "output_tokens": estimate_tokens(text)}
+    usage = {"input_tokens": context.after, "output_tokens": estimate_tokens(text)}
     _record_usage(resolved_model, prompt, text, thoughts)
     obj = build_responses_object(model=resolved_model, status="completed", output=output,
                                  request_params=request_params, usage=usage,
                                  instructions=instructions)
-    return JSONResponse(content=obj)
+    obj['store'] = remember(obj['id'], output)
+    return JSONResponse(content=obj, headers=context.headers())
 
 
 def _record_usage(model: str, prompt: str, text: str, thoughts: str = "") -> None:
@@ -238,7 +345,7 @@ def _record_usage(model: str, prompt: str, text: str, thoughts: str = "") -> Non
 
 async def _stream_gemini_response(request, prompt, model, has_tools, attachments, gem_id,
                                   gem_account_id, request_params, extended_thinking=False,
-                                  show_thinking=False):
+                                  show_thinking=False, *, remember=None, custom=()):
     response_id = new_response_id()
     enc = ResponsesStreamEncoder(response_id, model, request_params)
     yield enc.created()
@@ -291,7 +398,8 @@ async def _stream_gemini_response(request, prompt, model, has_tools, attachments
         # 畸形工具 JSON 的重试要再跑一整轮上游 generate()——这条流早就开了（created/
         # in_progress/keepalive 已发），裸 await 会在已开的连接上制造一次远超单个 keepalive
         # 间隔的死寂（issue #10 followup F2）。用与上面 gen_task 相同的 task + keepalive 续心跳。
-        build_task = asyncio.create_task(_build_output_items(text, has_tools, _regenerate_for_tools))
+        build_task = asyncio.create_task(_build_output_items(text, has_tools, _regenerate_for_tools,
+                                                            custom=custom))
         try:
             async for ping in sse_keepalive_during(build_task):
                 yield ping
@@ -300,9 +408,22 @@ async def _stream_gemini_response(request, prompt, model, has_tools, attachments
             if build_task.done() and not build_task.cancelled():
                 build_task.exception()   # 取回异常，避免 asyncio 在 GC 时打印 "Task exception was never retrieved"
             raise
-        output, _ = build_task.result()
+        try:
+            output, _ = build_task.result()
+        except ValueError as exc:
+            yield _stream_failed(enc, exc)
+            return
+        if show_thinking and thoughts:
+            output.insert(0, {'type': 'reasoning', 'id': f'rs_{uuid.uuid4().hex}', 'status': 'completed',
+                              'summary': [{'type': 'summary_text', 'text': thoughts}]})
         for idx, item in enumerate(output):
-            if item["type"] == "function_call":
+            if item['type'] == 'reasoning':
+                for frame in enc.reasoning_summary(item, idx):
+                    yield frame
+            elif item['type'] == 'custom_tool_call':
+                for frame in enc.custom_tool_call(item['id'], idx, item['call_id'], item['name'], item['input']):
+                    yield frame
+            elif item["type"] == "function_call":
                 for frame in enc.function_call(item["id"], idx, item["call_id"],
                                                item["name"], item["arguments"]):
                     yield frame
@@ -320,13 +441,10 @@ async def _stream_gemini_response(request, prompt, model, has_tools, attachments
                     yield enc.text_delta(msg_id, idx, full_text)
                 for frame in enc.text_message_end(msg_id, idx, full_text):
                     yield frame
-        usage = {"input_tokens": estimate_tokens(prompt), "output_tokens": estimate_tokens(text)}
+        usage = {"input_tokens": context_tokens(prompt), "output_tokens": estimate_tokens(text)}
         _record_usage(model, prompt, text, thoughts)
-        completed_output = output
-        if show_thinking and thoughts:
-            completed_output = [{"type": "reasoning", "id": new_response_id().replace("resp_", "rs_"),
-                                 "summary": [{"type": "summary_text", "text": thoughts}]}] + output
-        yield enc.completed(completed_output, usage)
+        stored = remember(response_id, output) if remember else None
+        yield enc.completed(output, usage, stored=stored)
         return
 
     # 真流式路径：无工具/附件，逐块转发
@@ -403,8 +521,12 @@ async def _stream_gemini_response(request, prompt, model, has_tools, attachments
     output = [{"id": msg_id, "type": "message", "role": "assistant", "status": "completed",
               "content": [{"type": "output_text", "text": full_text, "annotations": []}]}]
     if show_thinking and thoughts:
-        output = [{"type": "reasoning", "id": new_response_id().replace("resp_", "rs_"),
-                  "summary": [{"type": "summary_text", "text": thoughts}]}] + output
-    usage = {"input_tokens": estimate_tokens(prompt), "output_tokens": estimate_tokens(full_text)}
+        summary = {'type': 'reasoning', 'id': f'rs_{uuid.uuid4().hex}', 'status': 'completed',
+                   'summary': [{'type': 'summary_text', 'text': thoughts}]}
+        for frame in enc.reasoning_summary(summary, len(output)):
+            yield frame
+        output.append(summary)
+    usage = {"input_tokens": context_tokens(prompt), "output_tokens": estimate_tokens(full_text)}
     _record_usage(model, prompt, full_text, thoughts)
-    yield enc.completed(output, usage)
+    stored = remember(response_id, output) if remember else None
+    yield enc.completed(output, usage, stored=stored)
