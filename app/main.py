@@ -378,10 +378,12 @@ class _LogWhenStreamEnds(Response):
         self.background = None
 
     async def __call__(self, scope, receive, send) -> None:
+        finished = False
         try:
             await self._inner(scope, receive, send)
+            finished = True
         finally:
-            self._on_end()
+            self._on_end(finished)
 
 
 @app.middleware("http")
@@ -469,20 +471,34 @@ async def log_capture_middleware(request: Request, call_next):
         response_body=response_body,
     )
 
+    def _save(record):
+        if timing.worker_deadline is not None:
+            record.tags.append(f"worker_attempts:{timing.worker_attempts}")
+        log_store.add(record)
+
     if not streaming:
         # 非流式：与改动前一致，当场记（ttft_ms 恒为 None）
-        log_store.add(create_log_record(latency_ms=latency_ms, **fields))
+        _save(create_log_record(latency_ms=latency_ms, **fields))
         return response
 
-    def _record_stream_end() -> None:
+    def _record_stream_end(finished: bool) -> None:
         # latency_ms = 请求进入 → 最后一个字节发出（或断开 / 出错）；ttft_ms = 请求进入 → 第一个
         # 内容帧（正文或思考）发出，一个内容都没有就是 None。日志写失败绝不影响已经发完的响应。
         try:
-            log_store.add(create_log_record(
+            record = create_log_record(
                 latency_ms=(time.perf_counter() - start) * 1000,
                 ttft_ms=timing.ttft_ms(),
                 **fields,
-            ))
+            )
+            # 头部可能已发出 HTTP 200，协议错误只记在 error/tags，不能改写真实状态码。
+            outcome = timing.stream_outcome
+            if outcome is not None:
+                if not finished and outcome == "stream_completed":
+                    outcome = "stream_incomplete"  # 终帧生成了，但发送时异常或取消
+                record.tags.append(outcome.partition(":")[0])
+                if outcome != "stream_completed" and not record.error:
+                    record.error = outcome
+            _save(record)
         except Exception as e:
             logger.warning(f"[log] 流式请求日志写入失败，已跳过: {e}")
 

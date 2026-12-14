@@ -24,12 +24,13 @@ import struct
 import time
 from collections import deque
 from collections.abc import AsyncIterator
-from contextlib import asynccontextmanager
+from contextlib import aclosing, asynccontextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 from urllib.parse import parse_qs, unquote, urlsplit
 
+from anyio import CancelScope
 from fastapi import Depends, FastAPI, Header, HTTPException, Query, Request, WebSocket, WebSocketDisconnect
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse, StreamingResponse
@@ -68,6 +69,26 @@ MODEL_TEXT_SELECTORS = (
     "[class*='model-response']",
     "[class*='response-container']",
 )
+
+# Chromium's innerText inserts *two* line breaks between <p> elements.
+# A rich editor, on the other hand, stores one paragraph per input line.
+# Never read input_value() on a contenteditable or append another copy of the
+# entire prompt to compensate for a layout-dependent difference.
+_COMPOSER_VALUE = r"""el => {
+  if (typeof el.value === 'string') return el.value;
+  const lines = Array.from(el.childNodes);
+  if (lines.length && lines.every(n => n.nodeName === 'P')) {
+    return lines.map(n => n.childNodes.length === 1 && n.firstChild.nodeName === 'BR'
+      ? '' : n.innerText).join('\n');
+  }
+  return el.innerText;
+}"""
+
+
+def _editor_text(text: str) -> str:
+    # Comparison only; pass the unmodified original string to fill().
+    return text.replace('\r\n', '\n').replace('\r', '\n').replace('\u00a0', ' ')
+
 
 # Public gateway model id -> the label Gemini's mode picker actually renders.
 MODEL_DISPLAY_NAMES = {
@@ -158,6 +179,7 @@ class AccountBrowser:
     fingerprint: dict[str, Any] = field(default_factory=dict)
     context: BrowserContext | None = field(default=None, repr=False)
     page: Page | None = field(default=None, repr=False)
+    page_failure: str = ""
     captures: deque[CapturedRequest] = field(default_factory=lambda: deque(maxlen=MAX_CAPTURES), repr=False)
     sequence: int = 0
     lock: asyncio.Lock = field(default_factory=asyncio.Lock, repr=False)
@@ -384,6 +406,52 @@ class BrowserWorker:
         logger.info("captured processSession account=%s sequence=%s bytes=%s",
                     account.account_id, captured.sequence, len(captured.body))
 
+    @staticmethod
+    def _page_error(exc: Exception) -> str:
+        # Playwright may reject an operation before dispatching its event.
+        # A crashed renderer need not report is_closed() at all.
+        # A DOM helper may have wrapped the original Playwright error.
+        source = exc.__cause__ if isinstance(exc.__cause__, PlaywrightError) else exc
+        message = str(source).lower()
+        if "page crashed" in message or "page has crashed" in message:
+            return "Page crashed"
+        if "target page, context or browser has been closed" in message:
+            return "Browser page closed"
+        return ""
+
+    @staticmethod
+    def _page_failure(account: AccountBrowser) -> str:
+        if account.page_failure:
+            return account.page_failure
+        if account.context is not None and (account.page is None or account.page.is_closed()):
+            return "Browser page closed"
+        return ""
+
+    def _check_page(self, account: AccountBrowser) -> None:
+        if failure := self._page_failure(account):
+            raise RuntimeError(failure)
+
+    @asynccontextmanager
+    async def _page_operation(self, account: AccountBrowser, *, opening: bool = False):
+        # A cancelled *waiter* must never reset the active request's page.
+        async with account.lock:
+            if opening and self._page_failure(account):
+                await self._close_context(account)
+            try:
+                self._check_page(account)
+                yield
+                self._check_page(account)
+            except (asyncio.CancelledError, GeneratorExit, TimeoutError):
+                # An interrupted render must not bleed into the following turn.
+                await self._close_context(account)
+                raise
+            except Exception as exc:
+                failure = self._page_failure(account) or self._page_error(exc)
+                if not failure:
+                    raise
+                await self._close_context(account)
+                raise RuntimeError(failure) from None
+
     async def get_or_open(self, account_id: str, options: OpenRequest | None = None) -> AccountBrowser:
         key = str(account_id)
         async with self._lock:
@@ -406,7 +474,7 @@ class BrowserWorker:
         # generation. AccountPool may have several slots for one account; two
         # concurrent /open calls must never race to launch Chromium or reload
         # cookies halfway through another request.
-        async with account.lock:
+        async with self._page_operation(account, opening=True):
             if options:
                 expected = options.expected_email.strip().casefold()
                 if expected != account.expected_email:
@@ -543,14 +611,14 @@ class BrowserWorker:
         for account in list(self._accounts.values()):
             if account.context is None or account.lock.locked():
                 continue
-            if now - account.last_activity < IDLE_TIMEOUT:
+            if not self._page_failure(account) and now - account.last_activity < IDLE_TIMEOUT:
                 continue
             async with account.lock:
                 if account.context is None:
                     continue
-                if time.monotonic() - account.last_activity < IDLE_TIMEOUT:
+                if not self._page_failure(account) and time.monotonic() - account.last_activity < IDLE_TIMEOUT:
                     continue
-                logger.info("reaping idle browser context account=%s idle=%ss",
+                logger.info("reaping browser context account=%s idle=%ss",
                             account.account_id, int(time.monotonic() - account.last_activity))
                 await self._close_context(account)
                 closed += 1
@@ -1387,11 +1455,26 @@ class BrowserWorker:
         )
         account.context.on("request", lambda req: asyncio.create_task(self._on_request(account, req)))
         account.page = account.context.pages[0] if account.context.pages else await account.context.new_page()
+        page = account.page
+
+        def invalidate(reason: str) -> None:
+            # A close event from a retired context can arrive after relaunch.
+            if account.page is not page or account.page_failure:
+                return
+            account.page_failure = reason
+            account.state = "crashed" if reason == "Page crashed" else "closed"
+            account.identity_verified = False
+            account._capture_event.set()
+            logger.warning("browser runtime unavailable account=%s reason=%s", account.account_id, reason)
+
+        page.on("crash", lambda *_: invalidate("Page crashed"))
+        page.on("close", lambda *_: invalidate("Browser page closed"))
+        account.context.on("close", lambda *_: invalidate("Browser page closed"))
         account.state = "ready"
         account.last_activity = time.monotonic()
 
     async def navigate(self, account: AccountBrowser) -> dict[str, Any]:
-        async with account.lock:
+        async with self._page_operation(account):
             if not account.identity_verified or not account.expected_email:
                 raise RuntimeError("Gemini browser account identity has not been verified")
             if account.page is None:
@@ -1615,11 +1698,13 @@ class BrowserWorker:
                     await page.goto(base, wait_until="domcontentloaded", timeout=60000)
                 await self._wait_composer(page)
             except (PlaywrightError, RuntimeError) as exc:
+                self._check_page(account)
                 errors.append(f"attempt {attempt + 1}: {exc}")
                 try:
                     await page.goto(base, wait_until="domcontentloaded", timeout=60000)
                     await self._wait_composer(page)
                 except (PlaywrightError, RuntimeError) as reload_error:
+                    self._check_page(account)
                     errors.append(f"attempt {attempt + 1} reload: {reload_error}")
                     continue
             # Gemini keeps the old messages mounted for a moment while the SPA
@@ -1659,6 +1744,7 @@ class BrowserWorker:
                     await page.goto(target, wait_until="domcontentloaded", timeout=60000)
                 await self._wait_composer(page)
             except (PlaywrightError, RuntimeError) as exc:
+                self._check_page(account)
                 if attempt == 1:
                     await self._reload_quietly(page)
                     raise RuntimeError(f"could not open Gemini conversation {cid}") from exc
@@ -1796,8 +1882,10 @@ class BrowserWorker:
             try:
                 if await opener.count() and await opener.is_enabled():
                     return opener
-            except PlaywrightError:
-                pass
+            except PlaywrightError as exc:
+                # Waiting for picker hydration can't repair a dead renderer.
+                if self._page_error(exc) or page.is_closed():
+                    raise
             await asyncio.sleep(0.2)
         return None
 
@@ -1942,14 +2030,7 @@ class BrowserWorker:
                 pass
             opener = await self._wait_mode_picker(page)
         if opener is None:
-            try:
-                body = (await page.inner_text("body", timeout=1500))[:300].replace("\n", " | ")
-            except PlaywrightError:
-                body = ""
-            logger.warning(
-                "model picker not found (wanted %s) url=%s body=%r",
-                wanted, str(page.url).split("?")[0], body,
-            )
+            logger.warning("model picker not found (wanted %s)", wanted)
             return False
         try:
             label = (await opener.get_attribute("aria-label")) or ""
@@ -2157,6 +2238,33 @@ class BrowserWorker:
             return 0, ""
         return int(value.get("count") or 0), str(value.get("text") or "")
 
+    async def _fill_composer(self, composer, prompt: str) -> None:
+        started = time.monotonic()
+        logger.info('composer fill start chars=%d', len(prompt))
+        try:
+            try:
+                await composer.click(timeout=3000)
+            except PlaywrightError as exc:
+                if self._page_error(exc):
+                    raise
+                await composer.focus(timeout=3000)
+            # fill replaces any pending draft. insert_text appends to a draft
+            # and can duplicate an entire 170k-character tool transcript.
+            await composer.fill(prompt, timeout=15000)
+            expected = _editor_text(prompt)
+            for delay in (0.2, 0.35, 0.5):
+                await asyncio.sleep(delay)
+                actual = _editor_text(await composer.evaluate(_COMPOSER_VALUE, timeout=3000))
+                if actual == expected or actual == expected + '\n':
+                    logger.info('composer verified chars=%d elapsed_ms=%.0f', len(prompt),
+                                (time.monotonic() - started) * 1000)
+                    return
+        except PlaywrightError as exc:
+            if self._page_error(exc):
+                raise
+            raise RuntimeError('Gemini composer is covered or not editable') from None
+        raise RuntimeError(f'Gemini composer input mismatch (expected={len(expected)}, observed={len(actual)})')
+
     async def generate_events(self, account: AccountBrowser,
                               request: GenerateRequest) -> AsyncIterator[dict[str, Any]]:
         """Submit through the real Gemini page and stream the rendered answer.
@@ -2166,7 +2274,7 @@ class BrowserWorker:
         metadata. ``generate`` below joins the deltas for the non-stream route.
         """
         yield {"type": "start"}
-        async with account.lock:
+        async with self._page_operation(account):
             t_start = time.monotonic()
             if not account.expected_email:
                 raise RuntimeError("Gemini browser account identity has not been configured")
@@ -2187,11 +2295,13 @@ class BrowserWorker:
             before = account.sequence
             account._capture_event.clear()
             thinking_selected = await self._select_thinking_level(page, request.thinking_level)
+            self._check_page(account)
             t_thinking = time.monotonic()
             # Gemini's mode picker can reset the model when the thinking
             # submenu is used. Select thinking first, then put the requested
             # model back so the send uses the model the caller asked for.
             model_selected = await self._select_model(page, request.model)
+            self._check_page(account)
             t_model = time.monotonic()
             model_active = ""
             if model_selected:
@@ -2249,33 +2359,7 @@ class BrowserWorker:
                     await asyncio.sleep(0.1)
             if await composer.count() == 0:
                 raise RuntimeError("Gemini composer not found")
-            try:
-                await composer.click(timeout=3000)
-                await composer.fill(request.prompt)
-            except PlaywrightError:
-                # An overlay can cover the composer. Focus it through the DOM
-                # and insert text without a coordinate click.
-                try:
-                    await composer.evaluate("el => el.focus()")
-                    await page.keyboard.insert_text(request.prompt)
-                except PlaywrightError:
-                    raise RuntimeError("Gemini composer is covered or not editable")
-            await asyncio.sleep(0.2)
-            try:
-                current_text = (await composer.inner_text()).strip()
-            except PlaywrightError:
-                current_text = ""
-            if request.prompt.strip() not in current_text:
-                try:
-                    current_text = (await composer.input_value()).strip()
-                except PlaywrightError:
-                    current_text = ""
-            if request.prompt.strip() not in current_text:
-                try:
-                    await composer.click(timeout=3000)
-                    await page.keyboard.insert_text(request.prompt)
-                except PlaywrightError:
-                    pass
+            await self._fill_composer(composer, request.prompt)
             send = page.locator("button[aria-label*='Send'], button[aria-label*='发送']").first
             for _ in range(40):
                 if await send.count():
@@ -2314,33 +2398,28 @@ class BrowserWorker:
             # A submitted prompt clears the composer. On a freshly loaded page
             # the send click can be swallowed (disabled button / lost focus);
             # detect that immediately instead of waiting 60s for an answer.
-            async def _composer_text() -> str:
+            # Give a busy renderer time to clear the input. Do not submit the
+            # same turn again while the first click may still be processing.
+            for delay in (0.5, 0.5, 1.0, 1.0):
+                await asyncio.sleep(delay)
+                self._check_page(account)
                 try:
-                    value = (await composer.inner_text()).strip()
-                except PlaywrightError:
-                    value = ""
-                if request.prompt.strip() not in value:
-                    try:
-                        value = (await composer.input_value()).strip()
-                    except PlaywrightError:
-                        pass
-                return value
-
-            await asyncio.sleep(0.5)
-            if request.prompt.strip() in await _composer_text():
-                try:
-                    await composer.click(timeout=2000)
-                    await page.keyboard.press("Enter")
-                except PlaywrightError:
-                    pass
-                await asyncio.sleep(0.5)
-            if request.prompt.strip() in await _composer_text():
+                    pending = await composer.evaluate(
+                        "el => Boolean((el.value ?? el.innerText ?? '').trim())", timeout=2000)
+                except PlaywrightError as exc:
+                    if self._page_error(exc):
+                        raise
+                    break  # editor replaced after submission
+                if not pending:
+                    break
+            else:
                 raise RuntimeError(
                     "Gemini did not submit the prompt (composer still contains it)"
                 )
-            deadline = time.monotonic() + min(20.0, request.timeout_ms / 1000)
+            submit_text = request.prompt.replace('\r\n', '\n').replace('\r', '\n')
+            generation_deadline = t_start + request.timeout_ms / 1000
+            deadline = min(time.monotonic() + 20.0, generation_deadline)
             capture_started = time.monotonic()
-            nudged = False
             # A page can emit several processSession requests for bootstrap,
             # polling and telemetry. The request carrying the user's message
             # is the one with req0/req1 form fields; do not return the first
@@ -2349,10 +2428,11 @@ class BrowserWorker:
             ignored_captures = 0
             ignored_logged = False
             while time.monotonic() < deadline:
+                self._check_page(account)
                 captures = [
                     item for item in account.captures
                     if item.sequence > before
-                    and self._capture_matches_prompt(item, request.prompt)
+                    and self._capture_matches_prompt(item, submit_text)
                 ]
                 if captures:
                     break
@@ -2367,17 +2447,6 @@ class BrowserWorker:
                             "ignoring %s processSession request(s) without the prompt account=%s",
                             ignored_captures, account.account_id,
                         )
-                if not nudged and time.monotonic() - capture_started >= 4:
-                    nudged = True
-                    try:
-                        remaining_text = (await composer.inner_text()).strip()
-                    except PlaywrightError:
-                        remaining_text = ""
-                    if request.prompt.strip() in remaining_text:
-                        try:
-                            await composer.press("Enter")
-                        except PlaywrightError:
-                            pass
                 account._capture_event.clear()
                 remaining = max(0.05, deadline - time.monotonic())
                 try:
@@ -2385,7 +2454,7 @@ class BrowserWorker:
                 except asyncio.TimeoutError:
                     pass
             if not captures:
-                raise RuntimeError("timed out waiting for user processSession capture")
+                raise TimeoutError("browser submission timed out")
             t_capture = time.monotonic()
             # Gemini renders the answer incrementally.  Read only the latest
             # model message after the network request has been observed; the
@@ -2394,10 +2463,9 @@ class BrowserWorker:
             sent_text = ""
             stable_since: float | None = None
             last_ping = time.monotonic()
-            # Keep the render wait well below the gateway's worker timeout
-            # (120s): open + conversation restore already consumed part of the
-            # budget, and the gateway can still retry with the full history.
-            deadline = time.monotonic() + min(request.timeout_ms / 1000, 60.0)
+            # Allow long answers to finish within the original budget. A partial
+            # answer at the deadline must not become a successful final event.
+            deadline = min(time.monotonic() + 60.0, generation_deadline)
             answer_started = time.monotonic()
             resume_cid = self._conversation_cid(str(request.conversation_id or ""))
             missing_logged = False
@@ -2406,6 +2474,7 @@ class BrowserWorker:
             candidate = ""
             while time.monotonic() < deadline:
                 current_count, candidate = await self._model_snapshot(page, text_selectors)
+                self._check_page(account)
                 if (not resume_cid and not text and not candidate
                         and current_count <= before_count
                         and time.monotonic() - answer_started >= 15
@@ -2417,7 +2486,7 @@ class BrowserWorker:
                     # When containers *do* appear, Gemini is rendering (often
                     # with placeholders) and the URL may lag behind, so keep
                     # waiting for the text instead of failing at 15s.
-                    raise RuntimeError(
+                    raise TimeoutError(
                         "Gemini did not start a conversation (URL still /app)"
                     )
                 # Ignore the previous answer while the new response has not
@@ -2471,7 +2540,11 @@ class BrowserWorker:
                             yield {"type": "delta", "text": delta}
                         text = candidate
                         stable_since = None
+                        deadline = generation_deadline
                 await asyncio.sleep(0.2)
+            else:
+                if text:
+                    raise TimeoutError("browser answer did not finish within the request budget")
             if not text:
                 logger.warning(
                     "empty rendered answer account=%s before_count=%s current_count=%s "
@@ -2479,7 +2552,7 @@ class BrowserWorker:
                     account.account_id, before_count, current_count,
                     len(before_text or ""), len(candidate or ""), page.url.split("?")[0],
                 )
-                raise RuntimeError("Gemini returned no rendered answer")
+                raise TimeoutError("Gemini returned no rendered answer before timeout")
             t_answer = time.monotonic()
             logger.info(
                 "generate timing account=%s model=%s prepare=%.0fms model_pick=%.0fms "
@@ -2537,7 +2610,7 @@ class BrowserWorker:
             result["conversation_id"] = browser_conversation_id or conversation_key
             result["conversation_url"] = page.url
             result["thinking_level"] = request.thinking_level
-            yield {"type": "final", **result}
+        yield {"type": "final", **result}
 
     async def generate(self, account: AccountBrowser, request: GenerateRequest) -> dict[str, Any]:
         """Non-stream wrapper around :meth:`generate_events`."""
@@ -2559,12 +2632,19 @@ class BrowserWorker:
         context = account.context
         account.context = None
         account.page = None
+        account.page_failure = ""
+        account.identity_verified = False
+        account.page_email = ""
+        account.current_conversation_key = ""
+        account.state = "stopped"
         if context is not None:
             try:
-                await context.close()
+                # Starlette cancels the stream on disconnect. Shield only this
+                # bounded cleanup, never the render itself or lock acquisition.
+                with CancelScope(shield=True):
+                    await asyncio.wait_for(context.close(), timeout=5.0)
             except Exception:
                 logger.exception("failed closing browser context %s", account.account_id)
-        account.state = "stopped"
 
     async def close(self, account_id: str) -> bool:
         async with self._lock:
@@ -2791,25 +2871,50 @@ async def navigate_account(account_id: str) -> dict[str, Any]:
 
 
 @app.post("/accounts/{account_id}/generate", dependencies=[Depends(require_key)])
-async def generate_account(account_id: str, request: GenerateRequest) -> dict[str, Any]:
+async def generate_account(account_id: str, request: GenerateRequest, http_request: Request) -> dict[str, Any]:
     account = worker._accounts.get(str(account_id))
     if account is None:
         raise HTTPException(status_code=404, detail="account is not open")
+
+    async def disconnected() -> None:
+        # FastAPI has already consumed the validated body. For a non-stream
+        # handler the ASGI server won't cancel generation on disconnect.
+        while (await http_request.receive())["type"] != "http.disconnect":
+            continue
+
+    generation = asyncio.create_task(worker.generate(account, request))
+    watcher = asyncio.create_task(disconnected())
     try:
-        return await asyncio.wait_for(
-            worker.generate(account, request),
-            timeout=max(30.0, request.timeout_ms / 1000 + 15),
+        done, _ = await asyncio.wait(
+            (generation, watcher), return_when=asyncio.FIRST_COMPLETED,
+            timeout=request.timeout_ms / 1000,
         )
+        if generation in done:
+            return generation.result()
+        if watcher in done:
+            watcher.result()
+            raise HTTPException(status_code=499, detail="browser generation client disconnected")
+        raise asyncio.TimeoutError
+    except HTTPException:
+        raise
     except asyncio.TimeoutError:
-        # The page is holding the account lock; cancel it and reset the slot so
-        # the next request is not queued behind a dead render.
-        try:
-            await worker.close(account_id)
-        except Exception:
-            logger.exception("failed closing timed-out browser slot %s", account_id)
-        raise HTTPException(status_code=504, detail="browser generation timed out; slot reset")
+        raise HTTPException(status_code=504, detail="browser generation timed out")
     except Exception as exc:
         raise HTTPException(status_code=502, detail=str(exc)) from exc
+    finally:
+        # Only the task that owns the account lock may reset that context.
+        for task in (generation, watcher):
+            if not task.done():
+                task.cancel()
+        await asyncio.gather(generation, watcher, return_exceptions=True)
+
+
+class _GenerationStream(StreamingResponse):
+    async def stream_response(self, send) -> None:
+        # A failed ASGI send interrupts Starlette *outside* the generator.
+        # Close it now so its account lock doesn't linger until GC.
+        async with aclosing(self.body_iterator):
+            await super().stream_response(send)
 
 
 @app.post("/accounts/{account_id}/generate_stream", dependencies=[Depends(require_key)])
@@ -2819,17 +2924,26 @@ async def generate_account_stream(account_id: str, request: GenerateRequest):
         raise HTTPException(status_code=404, detail="account is not open")
 
     async def events():
+        deadline = asyncio.get_running_loop().time() + request.timeout_ms / 1000
         try:
-            async for event in worker.generate_events(account, request):
-                yield f"data: {json.dumps(event, ensure_ascii=False)}\n\n"
+            async with aclosing(worker.generate_events(account, request)) as stream:
+                while True:
+                    async with asyncio.timeout_at(deadline):
+                        event = await anext(stream, None)
+                    if event is None:
+                        break
+                    yield f"data: {json.dumps(event, ensure_ascii=False)}\n\n"
         except asyncio.CancelledError:
             raise
+        except TimeoutError:
+            payload = {"type": "error", "status_code": 504, "error": "browser generation timed out"}
+            yield f"data: {json.dumps(payload)}\n\n"
         except Exception as exc:
             logger.exception("streaming generate failed for %s", account_id)
             payload = {"type": "error", "error": str(exc)}
             yield f"data: {json.dumps(payload, ensure_ascii=False)}\n\n"
 
-    return StreamingResponse(
+    return _GenerationStream(
         events(),
         media_type="text/event-stream",
         headers={

@@ -18,7 +18,7 @@ from app.core.context_diagnostics import context_overflow
 from app.core.response_history import response_history
 from app.core.gemini_client import (classify_error, is_request_validation_error,
                                     is_timeout_error, parse_effort_request, resolve_thinking,
-                                    split_think_suffix)
+                                    should_retry_without_thinking, split_think_suffix)
 from app.core.responses_protocol import (
     parse_responses_input, build_responses_object, new_response_id, ResponsesStreamEncoder,
 )
@@ -299,7 +299,7 @@ async def create_response(request: Request):
     except Exception as e:
         # 扩展思维链路径失败：先原样退回非思维链重试一次（同 chat/completions 的兜底策略）。
         # 超时不退回（预算已经花完，再试会让客户端再等一整轮），直接回 504 timeout_error。
-        if extended_thinking and not is_timeout_error(e) and not is_request_validation_error(e):
+        if should_retry_without_thinking(e, extended_thinking):
             logger.warning(f"extended-thinking request failed, retrying normal: {e}")
             show_thinking = False   # 这一轮确实没思考
             try:
@@ -379,7 +379,7 @@ async def _stream_gemini_response(request, prompt, model, has_tools, attachments
             result = gen_task.result()
         except Exception as e:
             # 扩展思维链路径失败：先原样退回非思维链重试一次（超时不退回，见非流式路径）
-            if extended_thinking and not is_timeout_error(e) and not is_request_validation_error(e):
+            if should_retry_without_thinking(e, extended_thinking):
                 logger.warning(f"extended-thinking stream(buffered) failed, retrying normal: {e}")
                 try:
                     result = await generation_client.generate(prompt, model, "", attachments,
@@ -494,7 +494,7 @@ async def _stream_gemini_response(request, prompt, model, has_tools, attachments
                 thoughts = evt.get("thoughts") or ""
     except Exception as e:
         # 扩展思维链路径失败且尚未流出任何内容：退回非流式非思维链重试一次（超时不退回）
-        if extended_thinking and not streamed_any and not is_timeout_error(e) and not is_request_validation_error(e):
+        if not streamed_any and should_retry_without_thinking(e, extended_thinking):
             logger.warning(f"extended-thinking stream failed, retrying normal: {e}")
             # 重试是一整轮非流式生成：用 task + keepalive 续心跳，别制造一段死寂
             retry_task = asyncio.create_task(gemini_client.generate(

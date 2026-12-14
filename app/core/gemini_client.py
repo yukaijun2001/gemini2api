@@ -157,6 +157,8 @@ def is_timeout_error(exc: BaseException) -> bool:
     等不到下一个 chunk 抛的就是它）和 curl 的 code 28。路由用它决定「超时不重试」与
     classify_error 的 504 映射。
     """
+    if isinstance(exc, BrowserWorkerError):
+        return exc.status_code == 504
     if isinstance(exc, (asyncio.TimeoutError, TimeoutError)):
         return True
     return isinstance(exc, RequestsError) and getattr(exc, "code", None) == _CURL_TIMEDOUT
@@ -571,6 +573,20 @@ def parse_gemini_thinking_config(config) -> tuple[int | bool | ThinkingRequest |
     return None, False
 
 
+def _pool_unavailable(exc: BaseException) -> bool:
+    return isinstance(exc, RuntimeError) and any(
+        hint in str(exc) for hint in (*_POOL_EXHAUSTED_HINTS, NO_HEALTHY_ACCOUNT_MSG, BOUND_ACCOUNT_UNAVAILABLE_MSG)
+    )
+
+
+def should_retry_full_history(exc: BaseException) -> bool:
+    # Reconstructing a stale conversation can help, but resending the same
+    # input after a renderer crash can crash every other slot in the pool.
+    if isinstance(exc, BrowserWorkerError) and exc.is_page_failure:
+        return False
+    return not (is_timeout_error(exc) or is_request_validation_error(exc) or _pool_unavailable(exc))
+
+
 def should_retry_without_thinking(exc: BaseException, extended_thinking) -> bool:
     """这次失败是否该退回不思考重试：走了思考路径，且是 THINKING_RETRYABLE_ERRORS。
 
@@ -578,7 +594,9 @@ def should_retry_without_thinking(exc: BaseException, extended_thinking) -> bool
     打上游，跟思考 payload 无关 —— 钉着同一个账号退回不思考再试只会原样失败，还把这一轮白白降成
     不思考。
     """
-    if is_request_validation_error(exc) or isinstance(exc, (PinnedAccountUnavailable, ModelUnavailable)):
+    if (is_request_validation_error(exc) or _pool_unavailable(exc)
+            or isinstance(exc, (BrowserWorkerError, PinnedAccountUnavailable, ModelUnavailable))):
+        # The browser picker, queue and renderer are not the HTTP thinking payload.
         # ModelUnavailable 同理：所有账号都没有这个模型，退回不思考也一样没有
         return False
     return bool(extended_thinking) and isinstance(exc, THINKING_RETRYABLE_ERRORS)
@@ -731,6 +749,8 @@ def classify_error(exc: Exception) -> tuple[int, str, int | None]:
     """
     if isinstance(exc, (HTTPStatusError, BrowserWorkerError)):
         status = exc.status_code
+        if isinstance(exc, BrowserWorkerError) and status == 504:
+            return 504, "timeout_error", None
         if isinstance(exc, BrowserWorkerError) and not 400 <= status < 500:
             return 502, "api_error", None
         if status == 429:

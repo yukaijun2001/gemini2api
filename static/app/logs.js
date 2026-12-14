@@ -156,7 +156,10 @@ function renderTable(records) {
         const time = ts.toLocaleTimeString();
         const dirLabel = t(r.direction === 'ingress' ? 'logs.ingress' : 'logs.egress');
         const dirClass = r.direction === 'ingress' ? 'badge-ingress' : 'badge-egress';
-        const statusClass = getStatusClass(r.status);
+        // 流式响应头已发出后仍可能收到错误帧或断流。保留 HTTP 状态，同时提示流失败。
+        const streamFailure = r.status >= 200 && r.status < 300 && /^stream_(error|incomplete)\b/.test(r.error || '');
+        const statusClass = streamFailure ? 'status-5xx' : getStatusClass(r.status);
+        const statusLabel = streamFailure ? `${r.status} ⚠ ${t('status.error')}` : String(r.status ?? '-');
         const latency = formatLatency(r.latency_ms, r.ttft_ms);
         const selected = r.id === selectedRecordId ? ' selected' : '';
 
@@ -167,7 +170,7 @@ function renderTable(records) {
             + '<td><span class="badge ' + dirClass + '">' + escapeHtml(dirLabel) + '</span></td>'
             + '<td>' + escapeHtml(String(r.method ?? '')) + '</td>'
             + '<td>' + escapeHtml(truncatePath(r.path)) + '</td>'
-            + '<td><span class="status-code ' + statusClass + '">' + escapeHtml(String(r.status ?? '-')) + '</span></td>'
+            + '<td><span class="status-code ' + statusClass + '">' + escapeHtml(statusLabel) + '</span></td>'
             + '<td>' + escapeHtml(latency) + '</td>'
             + '<td>' + escapeHtml(String(r.model ?? '-')) + '</td>'
             + '</tr>';

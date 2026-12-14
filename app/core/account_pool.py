@@ -3,6 +3,7 @@ import time
 import asyncio
 import logging
 import unicodedata
+from contextlib import aclosing
 from enum import Enum
 from pathlib import Path
 from dataclasses import dataclass, field
@@ -21,6 +22,7 @@ from app.core.model_breaker import attempt_fingerprint, model_breaker
 from app.core.access_context import current_bound_account_ids
 from app.core.fallback import is_empty_result
 from app.core.browser_worker_client import BrowserWorkerClient, BrowserWorkerError, MAX_WORKER_PROMPT_CHARS
+from app.core.worker_budget import WorkerBudgetExceeded, next_attempt_ms, within_budget, worker_deadline
 from app.config import settings
 from app.core.usage_metrics import live_metrics
 from app.utils.atomic_io import atomic_write_text
@@ -264,7 +266,7 @@ def _is_retryable(exc: Exception) -> bool:
     # BrowserWorkerError is also a RuntimeError: never interpret echoed input
     # such as "not ready" as health information.
     if isinstance(exc, BrowserWorkerError):
-        return not 400 <= exc.status_code < 500
+        return not (400 <= exc.status_code < 500 or is_timeout_error(exc) or exc.is_page_failure)
     if _is_5xx(exc):
         return True
     if isinstance(exc, RuntimeError) and "not ready" in str(exc).lower():
@@ -1232,6 +1234,12 @@ class AccountPool:
             # failures and previous successes intact; only return the slot.
             await self.release_unused(account)
             return
+        if isinstance(exc, WorkerBudgetExceeded) or (isinstance(exc, BrowserWorkerError) and exc.is_page_failure):
+            # The worker retires crashed pages. Don't mark the account expired
+            # or replay a potentially submitted turn on every other renderer.
+            logger.warning('Browser request stopped: %s', type(exc).__name__)
+            await self.release_disconnected(account)
+            return
         if is_timeout_error(exc):
             await self.release(account, success=False, cooldown=True, error=_error_summary(exc),
                                reason="generation timeout")
@@ -2097,7 +2105,7 @@ class AccountPool:
 
     async def _browser_worker_generate(self, account: Account, prompt: str, model: str,
                                        conversation_id: str, extended_thinking,
-                                       browser_timeout_ms: int | None = None) -> dict | None:
+                                       browser_timeout_ms: int | None = None, *, deadline: float) -> dict | None:
         """Generate through the account's persistent Gemini browser slot.
 
         Returns a client-shaped result dict, or None when the browser worker is
@@ -2116,17 +2124,6 @@ class AccountPool:
             raise BrowserWorkerError("selected Gemini account identity is not verified")
         level = _thinking_level_name(extended_thinking)
 
-        async def _open_page() -> dict:
-            return await self._browser_worker_open(account)
-
-        async def _generate_once() -> dict:
-            return await worker.generate(
-                account.id, prompt,
-                int(browser_timeout_ms or max(1.0, settings.browser_worker_timeout) * 1000),
-                model=model, conversation_id=conversation_id, thinking_level=level,
-            )
-
-        await _open_page()
         last_error: BrowserWorkerError | None = None
         # With more than one active account, let the pool fail over instead of
         # retrying the same degraded page; a single-account pool keeps one
@@ -2136,24 +2133,30 @@ class AccountPool:
         for attempt in range(max_attempts):
             # The first attempt reuses the verified page; a rendered-empty or
             # dropped response gets one clean retry after reopening the slot.
-            if attempt:
-                await _open_page()
+            async with within_budget(deadline, 'open'):
+                await self._browser_worker_open(account)
             try:
-                browser_result = await _generate_once()
+                async with within_budget(deadline, 'generation'):
+                    browser_result = await worker.generate(
+                        account.id, prompt, next_attempt_ms(deadline, browser_timeout_ms),
+                        model=model, conversation_id=conversation_id, thinking_level=level,
+                    )
             except BrowserWorkerError as exc:
-                if is_request_validation_error(exc):
+                if is_request_validation_error(exc) or is_timeout_error(exc) or exc.is_page_failure:
                     raise
                 message = str(exc)
-                if attempt == 0 and any(
+                if attempt + 1 < max_attempts and any(
                         marker in message
                         for marker in ("did not start", "no rendered", "empty")):
                     # A cold/degraded Chromium page can stay on /app with
                     # skeleton cards or render nothing. Reload it once and
                     # retry the same account before bouncing through the pool.
                     try:
-                        await worker.navigate(account.id)
-                    except BrowserWorkerError:
-                        pass
+                        async with within_budget(deadline, 'navigation'):
+                            await worker.navigate(account.id)
+                    except BrowserWorkerError as nav_error:
+                        if nav_error.is_page_failure or is_timeout_error(nav_error):
+                            raise
                     last_error = exc
                     continue
                 if "no rendered" not in message and "empty" not in message:
@@ -2197,6 +2200,7 @@ class AccountPool:
                        browser_timeout_ms: int | None = None) -> dict:
         # failover：某账号被可重试错误（5xx/未就绪/401·403）打回时，换下一个 active 账号重试，
         # 直到成功或无更多账号可试。5xx 限流账号进入冷却，401/403 标 expired。
+        deadline = worker_deadline(self, attachments, gem_id)
         tried: set = set()
         # 绑定账号：排除其他所有账号，使 acquire/failover 只可能选中目标账号
         if account_id:
@@ -2205,7 +2209,8 @@ class AccountPool:
         last_err = None
         while True:
             try:
-                account = await self.acquire(exclude=tried if tried else None)
+                async with within_budget(deadline, 'queue'):
+                    account = await self.acquire(exclude=tried if tried else None)
             except RuntimeError:
                 # 没有（更多）账号可用：抛出最后一次可重试错误（若有），否则抛 acquire 的错
                 if last_err is not None:
@@ -2226,7 +2231,7 @@ class AccountPool:
                         and _browser_proxy_supported(account.proxy)):
                     result = await self._browser_worker_generate(
                         account, prompt, model, conversation_id, extended_thinking,
-                        browser_timeout_ms,
+                        browser_timeout_ms, deadline=deadline,
                     )
                 if result is None:
                     result = await account.client.generate(
@@ -2301,6 +2306,7 @@ class AccountPool:
         failover：仅在「尚未向客户端 yield 任何内容前」遇到可重试错误（5xx/未就绪/401·403）才换账号重试
         （已经吐出部分内容后再换账号会导致重复，故此时只能终止）。
         """
+        deadline = worker_deadline(self, attachments, gem_id)
         tried: set = set()
         # 绑定账号：排除其他所有账号，使 acquire/failover 只可能选中目标账号
         if account_id:
@@ -2309,7 +2315,8 @@ class AccountPool:
         last_err = None
         while True:
             try:
-                account = await self.acquire(exclude=tried if tried else None)
+                async with within_budget(deadline, 'queue'):
+                    account = await self.acquire(exclude=tried if tried else None)
             except RuntimeError:
                 if last_err is not None:
                     self._raise_busy_if_model_holders_wait(last_err, model, tried)
@@ -2341,43 +2348,49 @@ class AccountPool:
                     # The SSE route requires an already-open account; without
                     # this, a cold or reaped slot returns 404 and the request
                     # needlessly fails over.
-                    await self._browser_worker_open(account)
-                    async for event in worker.generate_stream(
-                        account.id, prompt,
-                        int(max(1.0, settings.browser_worker_timeout) * 1000),
+                    async with within_budget(deadline, 'open'):
+                        await self._browser_worker_open(account)
+                    upstream = worker.generate_stream(
+                        account.id, prompt, next_attempt_ms(deadline),
                         model=model, conversation_id=conversation_id,
                         thinking_level=_thinking_level_name(extended_thinking),
-                    ):
-                        event_type = event.get("type")
-                        if event_type == "delta":
-                            delta = str(event.get("text") or "")
-                            if not delta:
-                                continue
-                            emitted_any = True
-                            saw_text = True
-                            if not breaker_recorded:
-                                self._breaker_success(model, attempt_started)
-                                breaker_recorded = True
-                            yield {"type": "delta", "text": delta}
-                        elif event_type == "final":
-                            text = str(event.get("text") or "")
-                            final = {
-                                "type": "final", "text": text,
-                                "conversation_id": event.get("conversation_id") or conversation_id,
-                                "images": [],
-                                "account_id": account.id,
-                                "thinking_level": event.get("thinking_level", ""),
-                                "thinking_level_selected": bool(
-                                    event.get("thinking_level_selected", False)),
-                            }
-                            email = str(getattr(account.client, "email", "") or "").strip()
-                            if email:
-                                final["account_email"] = email
-                            live_metrics.record_request(model, (time.time() - t0) * 1000)
-                            yield final
-                            await self.release(account, success=True)
-                            released = True
-                            return
+                    )
+                    async with aclosing(upstream):
+                        while True:
+                            async with within_budget(deadline, 'stream'):
+                                event = await anext(upstream, None)
+                            if event is None:
+                                break
+                            event_type = event.get("type")
+                            if event_type == "delta":
+                                delta = str(event.get("text") or "")
+                                if not delta:
+                                    continue
+                                emitted_any = True
+                                saw_text = True
+                                if not breaker_recorded:
+                                    self._breaker_success(model, attempt_started)
+                                    breaker_recorded = True
+                                yield {"type": "delta", "text": delta}
+                            elif event_type == "final":
+                                text = str(event.get("text") or "")
+                                final = {
+                                    "type": "final", "text": text,
+                                    "conversation_id": event.get("conversation_id") or conversation_id,
+                                    "images": [],
+                                    "account_id": account.id,
+                                    "thinking_level": event.get("thinking_level", ""),
+                                    "thinking_level_selected": bool(
+                                        event.get("thinking_level_selected", False)),
+                                }
+                                email = str(getattr(account.client, "email", "") or "").strip()
+                                if email:
+                                    final["account_email"] = email
+                                live_metrics.record_request(model, (time.time() - t0) * 1000)
+                                yield final
+                                await self.release(account, success=True)
+                                released = True
+                                return
                     raise BrowserWorkerError(
                         "browser stream ended without a final result"
                     )

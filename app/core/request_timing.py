@@ -1,4 +1,4 @@
-"""流式请求的首字时间（ttft）：第一个真正的内容帧（正文或思考）发出的时刻。
+"""流式请求的首字时间（ttft）与协议终态：HTTP 状态码不代表流实际成功。
 
 log_capture_middleware 对流式响应要等**整条流发完**才写日志（见 app/main.py），这时除了总耗时
 还要知道「首字等了多久」—— 东京实测慢全在首字前（谷歌把思考在快出正文时才一次性下发）。
@@ -19,7 +19,7 @@ Request。中间件在 call_next 之前 set；BaseHTTPMiddleware 起的 app 任�
 的迭代都在建任务时复制上下文 —— 复制的是引用，拿到的是同一个计时对象，打点中间件看得见。
 （与 app/core/access_context.py 同一座桥。）每个请求在自己的任务里 set 一个新对象，互不串。
 
-判定函数只在首字之前逐帧看，打过点之后整条流原样直通、不再解析。
+首字打点后只检查可能的终帧；不缓存正文，流中错误只记录可枚举的类别或 HTTP 错误码。
 """
 
 import json
@@ -31,11 +31,14 @@ from typing import Any, AsyncIterator, Callable, Iterator, Optional
 class RequestTiming:
     """一次请求的计时：start 与中间件的 latency 起点是同一个 perf_counter 读数。"""
 
-    __slots__ = ("start", "first_token_at")
+    __slots__ = ("start", "first_token_at", "stream_outcome", "worker_deadline", "worker_attempts")
 
     def __init__(self, start: Optional[float] = None) -> None:
         self.start = time.perf_counter() if start is None else start
         self.first_token_at: Optional[float] = None
+        self.stream_outcome: Optional[str] = None  # None 表示未进入协议流（例如请求校验失败）
+        self.worker_deadline: float | None = None
+        self.worker_attempts: int = 0
 
     def mark(self, now: Optional[float] = None) -> None:
         """记首字时刻；只认第一次（幂等）。"""
@@ -56,6 +59,11 @@ def begin_request_timing(start: Optional[float] = None) -> RequestTiming:
     timing = RequestTiming(start)
     _current.set(timing)
     return timing
+
+
+def current_request_timing() -> Optional[RequestTiming]:
+    """同一次请求的下游任务共用计时起点；脱离 HTTP 请求时没有计时对象。"""
+    return _current.get()
 
 
 def mark_first_token() -> None:
@@ -155,13 +163,60 @@ def gemini_has_content(chunk: Any) -> bool:
     return False
 
 
+def _safe_stream_error(error: Any) -> str:
+    # 第三方转发的 message、type 甚至 code 都可能含任意内容，不把原始值带入日志。
+    if isinstance(error, dict):
+        code = error.get("code")
+        if isinstance(code, int) and 400 <= code <= 599:
+            return f"stream_error:{code}"
+        for kind in (error.get("type"), code):
+            if kind in ("timeout_error", "overloaded_error", "rate_limit_error", "invalid_request_error",
+                        "api_error", "internal_error", "connection_error"):
+                return f"stream_error:{kind}"
+    return "stream_error"
+
+
+def _terminal_outcome(chunk: Any) -> Optional[str]:
+    """这里拿到的是路由生成的完整 SSE/NDJSON 帧，不是 TCP 分片。错误优先于同帧 [DONE]。"""
+    text = _as_text(chunk)
+    # Responses 的快照会回显整个 tools 目录，直接认编码器生成的事件名，避免再反序列化。
+    if text.startswith(("event: response.created\n", "event: response.in_progress\n")):
+        return None
+    if text.startswith(("event: response.completed\n", "event: message_stop\n")):
+        return "stream_completed"
+
+    if any(key in text for key in ('"error"', '"finishReason"', '"message_stop"', '"response.failed"',
+                                    '"response.completed"', '"response.incomplete"')):
+        for obj in _json_payloads(text):
+            if not isinstance(obj, dict):
+                continue
+            kind = obj.get("type")
+            if kind == "response.failed":
+                response = obj.get("response")
+                return _safe_stream_error(response.get("error") if isinstance(response, dict) else None)
+            if kind == "error" or obj.get("error") is not None:
+                return _safe_stream_error(obj.get("error"))
+            if kind == "response.incomplete":
+                return "stream_incomplete"
+            if kind in ("response.completed", "message_stop") or any(
+                isinstance(c, dict) and c.get("finishReason") for c in obj.get("candidates") or ()
+            ):
+                return "stream_completed"
+    if "[DONE]" in text and any(line.startswith("data:") and line[5:].strip() == "[DONE]"
+                                for line in text.splitlines()):
+        return "stream_completed"
+    return None
+
+
 async def track_first_content(agen: AsyncIterator[Any],
                               has_content: Callable[[Any], bool]) -> AsyncIterator[Any]:
-    """原样转发 agen 的每个分片；第一个内容帧发出时打首字点，之后不再检查。
+    """原样转发 agen 的每个分片；记首字和协议终态，断流/取消时不能依赖生成器 finally。
 
     没有计时上下文（不经中间件的直接调用 / 单元测试）时纯直通。判定函数出任何异常都只当
     「不是内容」，绝不影响这条流本身。"""
     timing = _current.get()
+    if timing is not None:
+        timing.stream_outcome = "stream_incomplete"  # 必须收到终帧才能改判；心跳、role 帧都不算
     async for chunk in agen:
         if timing is not None and timing.first_token_at is None:
             try:
@@ -170,4 +225,11 @@ async def track_first_content(agen: AsyncIterator[Any],
                 hit = False
             if hit:
                 timing.mark()
+        if timing is not None and timing.stream_outcome == "stream_incomplete":
+            try:
+                outcome = _terminal_outcome(chunk)
+                if outcome:
+                    timing.stream_outcome = outcome
+            except Exception:  # 日志辅助信息不能中断流
+                pass
         yield chunk

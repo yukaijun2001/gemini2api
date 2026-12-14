@@ -56,6 +56,14 @@ Responses 第二轮可用下面的请求，`previous_response_id` 是上一轮�
 
 `POST /v1/responses/input_tokens` 返回输入规模估算，`POST /v1/responses/compact` 返回 `response.compaction` 和可重传的 `output` 数组。两个端点都接收 `model` 与 `input`，都不调用生成模型。这里的压缩结果是可读摘录和原始条目，不是 OpenAI 的加密 compaction item，不接受外部不透明引用。
 
+## 如何看长等待和 502
+
+浏览器生成共用一次请求的时间预算（`BROWSER_WORKER_TIMEOUT`，默认 120 秒）。排队、打开页面、故障切换、工具索引与参数生成都从同一预算扣除；心跳不会重置计时。网关外的 SDK 自动重试属于新请求，排障时可暂时关闭，避免把多次请求的耗时算成一次。
+
+- 页面崩溃时，worker 回收出错的页面和运行上下文，保留持久化目录，下次请求再打开。网关不会把这次输入自动发遍其他槽位，也不会把崩溃当成账号过期。
+- 非流式超时返回 `504 timeout_error`。SSE 建立后 HTTP 状态仍可能是 `200`，要检查流内的 `error` 或 `response.failed`，不能只看 `[DONE]`。在实时日志里可搜索 `stream_error` 或 `stream_incomplete`；`worker_attempts:N` 表示网关实际发起的生成次数，不含排队和开页。
+- 请求携带工具时，需要先拿到完整结果以检查工具调用参数。角色帧和心跳都不是模型正文，`ttft_ms` 为空表示尚未发出内容帧。超长输入会在提交前校验；不匹配时停止，不把整段文本再追加一次。
+
 ## 离线验收
 
 ```sh

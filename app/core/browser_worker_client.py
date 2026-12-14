@@ -10,6 +10,7 @@ from __future__ import annotations
 import json
 import re
 from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 from typing import Any
 from urllib.parse import quote
 
@@ -34,6 +35,32 @@ class BrowserWorkerError(RuntimeError):
             message = f"browser-worker HTTP {status_code}: {message}"
         self.status_code = status_code or 502
         super().__init__(message)
+
+    @property
+    def is_page_failure(self) -> bool:
+        # A validation response may quote the caller's prompt. Only worker
+        # runtime failures can tell us that the page itself was unusable.
+        if not 500 <= self.status_code < 600:
+            return False
+        message = str(self).casefold()
+        return any(marker in message for marker in (
+            "page crashed", "page has crashed", "browser page closed",
+            "target page, context or browser has been closed",
+            "browser page is not available", "gemini composer input mismatch",
+        ))
+
+
+@asynccontextmanager
+async def _transport(timeout: float | httpx.Timeout) -> AsyncIterator[httpx.AsyncClient]:
+    # Cover both establishing the connection and reading the streaming body.
+    # Transport exceptions may include a URL or request details.
+    try:
+        async with httpx.AsyncClient(timeout=timeout, trust_env=False) as client:
+            yield client
+    except (httpx.TimeoutException, TimeoutError):
+        raise BrowserWorkerError("worker request timed out", status_code=504) from None
+    except (httpx.HTTPError, httpx.InvalidURL):
+        raise BrowserWorkerError("browser-worker transport error") from None
 
 
 def _validation_message(detail: Any) -> str:
@@ -64,6 +91,8 @@ class BrowserWorkerClient:
     def _raise(response: httpx.Response) -> None:
         if response.is_success:
             return
+        if response.status_code == 504:
+            raise BrowserWorkerError("worker request timed out", status_code=504)
         try:
             data = response.json()
         except ValueError:
@@ -78,31 +107,22 @@ class BrowserWorkerClient:
         raise BrowserWorkerError(message, status_code=response.status_code)
 
     async def _post(self, path: str, payload: dict[str, Any], timeout: float | None = None) -> dict[str, Any]:
-        try:
-            async with httpx.AsyncClient(timeout=timeout or self.timeout, trust_env=False) as client:
-                response = await client.post(self.base_url + path, json=payload, headers=self._headers())
-        except httpx.HTTPError as exc:
-            raise BrowserWorkerError(f"browser-worker transport error: {exc}") from exc
+        async with _transport(timeout or self.timeout) as client:
+            response = await client.post(self.base_url + path, json=payload, headers=self._headers())
         self._raise(response)
         result = response.json()
         return result if isinstance(result, dict) else {"value": result}
 
     async def _get(self, path: str, timeout: float | None = None) -> dict[str, Any]:
-        try:
-            async with httpx.AsyncClient(timeout=timeout or self.timeout, trust_env=False) as client:
-                response = await client.get(self.base_url + path, headers=self._headers())
-        except httpx.HTTPError as exc:
-            raise BrowserWorkerError(f"browser-worker transport error: {exc}") from exc
+        async with _transport(timeout or self.timeout) as client:
+            response = await client.get(self.base_url + path, headers=self._headers())
         self._raise(response)
         result = response.json()
         return result if isinstance(result, dict) else {"value": result}
 
     async def _delete(self, path: str, timeout: float | None = None) -> dict[str, Any]:
-        try:
-            async with httpx.AsyncClient(timeout=timeout or self.timeout, trust_env=False) as client:
-                response = await client.delete(self.base_url + path, headers=self._headers())
-        except httpx.HTTPError as exc:
-            raise BrowserWorkerError(f"browser-worker transport error: {exc}") from exc
+        async with _transport(timeout or self.timeout) as client:
+            response = await client.delete(self.base_url + path, headers=self._headers())
         self._raise(response)
         result = response.json()
         return result if isinstance(result, dict) else {"value": result}
@@ -150,7 +170,7 @@ class BrowserWorkerClient:
             write=30.0,
             pool=30.0,
         )
-        async with httpx.AsyncClient(timeout=timeout, trust_env=False) as client:
+        async with _transport(timeout) as client:
             async with client.stream(
                 "POST", self.base_url + path, json=payload, headers=self._headers(),
             ) as response:
@@ -170,6 +190,13 @@ class BrowserWorkerClient:
                     if not isinstance(event, dict):
                         continue
                     if event.get("type") == "error":
+                        status = event.get("status_code")
+                        if isinstance(status, str) and re.fullmatch(r"[45]\d{2}", status):
+                            status = int(status)
+                        if status == 504:
+                            raise BrowserWorkerError("worker request timed out", status_code=504)
+                        if isinstance(status, int) and 400 <= status < 500:
+                            raise BrowserWorkerError("worker request rejected", status_code=status)
                         raise BrowserWorkerError(
                             str(event.get("error") or "browser stream error")
                         )

@@ -22,14 +22,16 @@ from app.core.access_context import (
     scoped_conversation_id,
 )
 from app.core.api_forwarder import empty_upstream_error, forward_to_provider, open_stream, run_failover
-from app.core.request_timing import openai_chat_has_content, track_first_content
+from app.core.request_timing import current_request_timing, openai_chat_has_content, track_first_content
+from app.core.worker_budget import WorkerBudgetExceeded, within_budget, worker_deadline
+from app.core.browser_worker_client import BrowserWorkerError
 from app.core.fallback import fallback_enabled, is_empty_result, get_fallback_entries, openai_data_is_empty
 from app.core.conversation_store import conversation_store
 from app.core.gemini_client import (GENERATION_ERRORS,
                                     PinnedAccountUnavailable, _resolve_model,
                                     classify_error, encode_conversation_metadata,
                                     generate_timeout_for_family,
-                                    generate_with_thinking_fallback, is_request_validation_error, is_timeout_error,
+                                    generate_with_thinking_fallback, is_request_validation_error, should_retry_full_history,
                                     parse_conversation_metadata, parse_effort_request, split_think_suffix,
                                     resolve_thinking, should_retry_without_thinking)
 from app.core.model_breaker import family_label, model_breaker, same_request_as
@@ -143,9 +145,13 @@ async def _fallback_result(request, req: ChatRequest, messages_raw: list, exclud
     pool = getattr(request.app.state, "api_key_pool", None)
     # 强制非流式探测（不改原 req 的 stream 语义）
     probe_req = req.model_copy(update={"stream": False})
+    timing = current_request_timing()
     for entry in get_fallback_entries(request.app.state, exclude_model=exclude_model):
         try:
-            resp = await forward_to_provider(entry, messages_raw, probe_req)
+            async with within_budget(timing.worker_deadline if timing else None, 'fallback'):
+                resp = await forward_to_provider(entry, messages_raw, probe_req)
+        except WorkerBudgetExceeded:
+            return None
         except Exception as e:  # noqa: BLE001 — 单个候选失败不中断，换下一个
             logger.warning(f"[fallback] 第三方 {entry.model} 失败: {e}")
             continue
@@ -515,7 +521,7 @@ def _full_history_thinking(err: BaseException, extended_thinking):
     保留这一轮的档位 —— 调用方经 generate_with_thinking_fallback 发，思考真失败时照常退回不思考。
     别的失败照旧不思考（它们可能就是思考路径自己的失败）。
     """
-    return extended_thinking if isinstance(err, PinnedAccountUnavailable) else False
+    return extended_thinking if isinstance(err, (BrowserWorkerError, PinnedAccountUnavailable)) else False
 
 
 @router.get("/models")
@@ -699,6 +705,9 @@ async def chat_completions(req: ChatRequest, request: Request, response: Respons
     show_thinking = _plan.show
 
     # 模型熔断（规格 C.6）：族由这一轮最终要发给谷歌的模型解析（模型映射、Gem 的 base_model 之后）
+    # The breaker may try the configured fallback *before* the first pool call.
+    # It must not obtain a fresh timeout for every candidate.
+    worker_deadline(gemini_client, attachments, gem_id)
     breaker = _BreakerGate(request, resolved_model, prompt)
 
     if req.stream:
@@ -750,7 +759,7 @@ async def chat_completions(req: ChatRequest, request: Request, response: Respons
             # 让客户端再等一整轮；直接兜底（如开）→ 否则 504。
             # 这一步是新开会话：不带续接参数、不钉会话的账号（钉住的账号可能正是失败的原因），
             # 只钉 Gem 的账号。也接住「钉的账号真发时才报 unavailable」的竞态（见 _resume_target）。
-            if gemini_conv_id and not is_timeout_error(err) and not is_request_validation_error(err):
+            if gemini_conv_id and should_retry_full_history(err):
                 # 同一个客户端请求的改写重试：熔断沿用第一次尝试的指纹，一个请求只 +1（规格 I.3）
                 first_attempt = (prompt, gemini_conv_id)
                 prompt = context.prompt
@@ -1038,7 +1047,7 @@ async def _stream_response(prompt: str, model: str, has_tools: bool, gemini_conv
         if not streamed_any:
             # 超时两种重试都不做（预算已经花完，再试会让客户端再等一整轮）：直接兜底 / 报错。
             # 会话重试是新开会话：完整历史、不带续接参数、不钉会话的账号（只钉 Gem 的）。
-            if gemini_conv_id and messages_raw and not is_timeout_error(e):
+            if gemini_conv_id and messages_raw and should_retry_full_history(e):
                 retry_args = (full_prompt or build_prompt_from_messages(messages_raw), "", gem_account_id,
                               _full_history_thinking(e, extended_thinking))
             elif should_retry_without_thinking(e, extended_thinking):
@@ -1211,7 +1220,7 @@ async def _stream_response_buffered(prompt: str, model: str, has_tools: bool, ge
             yield _err_chunk(e)
             return
         # 续接失败 → 用完整 prompt 重试；超时不重试（预算已经花完），直接兜底 / 报错。
-        if gemini_conv_id and messages_raw and not is_timeout_error(e):
+        if gemini_conv_id and messages_raw and should_retry_full_history(e):
             # 新开会话：完整历史（带上工具说明 —— 这条路径就是为工具调用开的，丢了工具说明的
             # 回答不会是工具调用，客户端的工具循环直接断）、不带续接参数、只钉 Gem 的账号。
             if full_prompt is None:
