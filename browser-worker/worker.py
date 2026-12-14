@@ -1885,7 +1885,39 @@ class BrowserWorker:
         except PlaywrightError:
             return ""
 
+    @staticmethod
+    async def _page_has_generation_error(page: Page) -> bool:
+        try:
+            body = await page.inner_text("body", timeout=2000)
+        except PlaywrightError:
+            return False
+        text = str(body or "").replace("\u2019", "'").casefold()
+        return any(marker in text for marker in (
+            "couldn't connect",
+            "i seem to be encountering an error",
+            "can i try something else for you",
+            "无法连接",
+            "连接失败",
+            "遇到错误",
+        ))
+
     async def _select_model(self, page: Page, model: str) -> bool:
+        """Select the model, reloading once if the page is visibly degraded."""
+        if await self._select_model_once(page, model):
+            return True
+        if not await self._page_has_generation_error(page):
+            return False
+        logger.warning(
+            "model selection failed on a degraded Gemini page; reloading and retrying"
+        )
+        try:
+            await page.reload(wait_until="domcontentloaded", timeout=60000)
+            await asyncio.sleep(1.0)
+        except PlaywrightError:
+            return False
+        return await self._select_model_once(page, model)
+
+    async def _select_model_once(self, page: Page, model: str) -> bool:
         """Select the requested model, or report failure (never silently keep it)."""
         wanted = self._model_display(model)
         if not wanted:

@@ -255,6 +255,24 @@ def test_google_captcha_and_error_markers_are_detected(worker_module):
     assert module.BrowserWorker._google_login_error("nothing here") == ""
 
 
+def test_degraded_gemini_page_markers_are_detected(worker_module):
+    module, _ = worker_module
+
+    class _BodyPage:
+        def __init__(self, text):
+            self.text = text
+
+        async def inner_text(self, selector, timeout=0):
+            return self.text
+
+    check = module.BrowserWorker._page_has_generation_error
+    assert asyncio.run(check(_BodyPage("Couldn’t connect\nReload"))) is True
+    assert asyncio.run(check(_BodyPage(
+        "I seem to be encountering an error. Can I try something else for you?"
+    ))) is True
+    assert asyncio.run(check(_BodyPage("Hello there"))) is False
+
+
 def test_credential_login_session_does_not_expose_secrets_in_snapshot(worker_module):
     module, _ = worker_module
     request = module.LoginSessionRequest(
