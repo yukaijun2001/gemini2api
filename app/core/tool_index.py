@@ -21,9 +21,10 @@ class ToolIndex:
     history: str
     choice: str | None
     prefix: str
+    max_chars: int = MAX_WORKER_PROMPT_CHARS
 
     @classmethod
-    def create(cls, tools, history, choice, target):
+    def create(cls, tools, history, choice, target, *, max_chars=MAX_WORKER_PROMPT_CHARS):
         if len(tools) < 2 or choice not in (None, "auto", "required"):
             return None
         definitions = {}
@@ -47,7 +48,7 @@ class ToolIndex:
             '{"status":"tool_use","tool_calls":[{"name":"exact name","arguments":{}}]}. '
             "Do not guess arguments. No tool will run at this stage.\n"
         )
-        room = MAX_WORKER_PROMPT_CHARS - len(history)
+        room = max_chars - len(history)
         candidate = None
         for width in (96, 48, 16, 0):
             catalog = [[name, str(fn.get("description") or "")[:width]] for name, fn in definitions.items()]
@@ -56,7 +57,7 @@ class ToolIndex:
                 candidate = prefix
                 if len(prefix) <= target:
                     break
-        return cls(definitions, history, choice, candidate) if candidate else None
+        return cls(definitions, history, choice, candidate, max_chars) if candidate else None
 
 
 class IndexedToolClient:
@@ -82,6 +83,10 @@ class IndexedToolClient:
 
     async def generate(self, prompt, model, conversation_id="", attachments=None, **options):
         if self.expanded is None:
+            if len(prompt) > self.index.max_chars:
+                raise HTTPStatusError(
+                    422, f"Tool index and messages exceed the input limit ({self.index.max_chars} characters)"
+                )
             first = await self.client.generate(prompt, model, "", attachments, **options)
             calls = self._calls(first, self.index.definitions)
             if not calls:
@@ -90,12 +95,12 @@ class IndexedToolClient:
             # original transcript, never from the model's proposed arguments.
             self.selected = {c["name"]: self.index.definitions[c["name"]] for c in calls}
             expanded = build_tool_prompt(
-                self.index.history, list(self.selected.values()), self.index.choice, max_chars=MAX_WORKER_PROMPT_CHARS
+                self.index.history, list(self.selected.values()), self.index.choice, max_chars=self.index.max_chars
             )
-            if len(expanded) > MAX_WORKER_PROMPT_CHARS:
+            if len(expanded) > self.index.max_chars:
                 raise HTTPStatusError(
                     422,
-                    "Selected schemas and messages exceed the input limit; "
+                    f"Selected schemas and messages exceed the input limit ({self.index.max_chars} characters); "
                     "simplify tool definitions or request fewer tools at once",
                 )
             self.expanded = expanded

@@ -21,6 +21,7 @@ def context_overflow(
     instructions: str | None = None,
     responses: bool = False,
     threshold: int = 0,
+    max_chars: int | None = None,
 ) -> str:
     """Append counts for the effective turn, never the original request or its contents."""
     if not isinstance(prompt, str) or not prompt or not _dict_list(items):
@@ -70,6 +71,10 @@ def context_overflow(
         (latest, "reduce attached text or split the latest message"),
         (other, "trim older messages or large tool results" if threshold else "enable compaction or trim history"),
     ]
+    # A giant catalog may dwarf the system block, but removing every tool
+    # still cannot fix instructions and current input that alone exceed the cap.
+    if max_chars and system + latest > max_chars:
+        hints = hints[1:3]
     hint = max(hints, key=lambda item: item[0])[1]
     count = len(tools or [])
     logger.warning(

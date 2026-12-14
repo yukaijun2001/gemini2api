@@ -632,7 +632,12 @@ async def chat_completions(req: ChatRequest, request: Request, response: Respons
     if has_tools and is_image_generation_intent(last_user_text(messages_raw)):
         has_tools = False
     tools_raw = [t.model_dump() for t in req.tools] if has_tools else []
-    context = prepare_context(history, tools=tools_raw, choice=req.tool_choice, threshold=threshold)
+    # Media items are pinned during compaction. Establish the backend budget
+    # before rendering the potentially very large tool index.
+    attachments = extract_attachments(history)
+    max_chars = gemini_client.agent_prompt_limit(attachments, gem_id)
+    context = prepare_context(history, tools=tools_raw, choice=req.tool_choice, threshold=threshold,
+                              max_chars=max_chars)
     # Once compacted, start with the reduced history. Native continuation would
     # keep the very transcript we are trying to retire in the model's window.
     if gemini_conv_id and (context.folded or context.tool_index or
@@ -673,18 +678,16 @@ async def chat_completions(req: ChatRequest, request: Request, response: Respons
         prompt = last_user_msg if last_user_msg else build_prompt_from_messages(messages_raw)
         if has_tools:
             prompt = build_tool_prompt(prompt, tools_raw, req.tool_choice,
-                                       max_chars=threshold * 4 if threshold else None)
+                                       max_chars=min(max_chars, threshold * 4) if threshold else None)
     else:
         prompt = context.prompt
 
-    # 提取图片/文件附件（多模态），纯文本时为空列表
-    attachments = extract_attachments(context.items)
     # Validate the final size, including tool schemas, before starting SSE.
     # The pinned current turn and schema may still exceed the hard limit.
     prompt_error = gemini_client.browser_prompt_error(prompt, attachments, gem_id)
     if prompt_error:
         prompt_error = context_overflow(prompt_error, prompt=prompt, items=context.items,
-                                        tools=tools_raw, threshold=threshold)
+                                        tools=tools_raw, threshold=threshold, max_chars=context.max_chars)
         return JSONResponse(status_code=422, content={"error": {
             "message": prompt_error, "type": "invalid_request_error", "code": "context_length_exceeded",
         }}, headers=context.headers())

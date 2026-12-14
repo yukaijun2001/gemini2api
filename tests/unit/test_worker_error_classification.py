@@ -7,7 +7,7 @@ import httpx
 import pytest
 
 from app.core.account_pool import Account, AccountPool, AccountStatus, _is_identity_failure, _is_retryable
-from app.core.browser_worker_client import BrowserWorkerClient, BrowserWorkerError, MAX_WORKER_PROMPT_CHARS
+from app.core.browser_worker_client import BROWSER_EDITOR_CHAR_BUDGET, BrowserWorkerClient, BrowserWorkerError, MAX_WORKER_PROMPT_CHARS
 from app.core.gemini_client import classify_error, should_retry_without_thinking
 
 
@@ -158,7 +158,8 @@ def test_tools_count_towards_preflight_before_sse(gem_client, monkeypatch, path,
 
 def test_prompt_preflight_boundary_and_scope():
     pool = AccountPool()
-    prompt = '界' * MAX_WORKER_PROMPT_CHARS
+    assert 32000 == BROWSER_EDITOR_CHAR_BUDGET < MAX_WORKER_PROMPT_CHARS == 200000
+    prompt = '界' * BROWSER_EDITOR_CHAR_BUDGET
     pool._browser_worker = object()
     assert pool.browser_prompt_error(prompt, [], None) is None
     assert pool.browser_prompt_error(prompt + '!', [], None)

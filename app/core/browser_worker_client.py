@@ -18,6 +18,17 @@ import httpx
 
 # Browser worker is a separate Docker build. Keep this in sync with GenerateRequest.
 MAX_WORKER_PROMPT_CHARS = 200_000
+# The wire limit is not the editor limit. The deployed web editor retained
+# only 32,000 of 176,909 characters. Budget the rendered input separately.
+BROWSER_EDITOR_CHAR_BUDGET = 32_000
+
+
+def editor_limit_error(prompt: str) -> str | None:
+    if len(prompt) <= BROWSER_EDITOR_CHAR_BUDGET:
+        return None
+    return (f"prompt too long after combining messages and tools: {len(prompt)} characters "
+            f"(browser editor budget {BROWSER_EDITOR_CHAR_BUDGET}; transport maximum {MAX_WORKER_PROMPT_CHARS}); "
+            "compact earlier messages or reduce the current instructions and tool definitions")
 
 
 class BrowserWorkerError(RuntimeError):

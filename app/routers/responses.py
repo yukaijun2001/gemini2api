@@ -248,8 +248,10 @@ async def create_response(request: Request):
         tools, custom = _client_tools(tools_raw, tool_choice)
     except ValueError as exc:
         return _error(400, str(exc), param='tools')
+    attachments = extract_attachments(messages_raw)
     context = prepare_context(input_data, tools=tools, choice=tool_choice, responses=True,
-                              instructions=instructions, threshold=threshold, force=operation == 'compact')
+                              instructions=instructions, threshold=threshold, force=operation == 'compact',
+                              max_chars=gemini_client.agent_prompt_limit(attachments, gem_id))
     if operation == 'input_tokens':
         return JSONResponse(content={'object': 'response.input_tokens', 'input_tokens': context.before},
                             headers={'Cache-Control': 'no-store', **context.headers()})
@@ -262,12 +264,11 @@ async def create_response(request: Request):
         }, headers={'Cache-Control': 'no-store', **context.headers()})
     prompt = context.prompt
     has_tools = bool(tools)
-    # Compaction pins every media item, including images inside tool outputs.
-    attachments = extract_attachments(messages_raw)
     prompt_error = gemini_client.browser_prompt_error(prompt, attachments, gem_id)
     if prompt_error:
         message = context_overflow(prompt_error, prompt=prompt, items=context.items, tools=tools,
-                                   responses=True, instructions=instructions, threshold=threshold)
+                                   responses=True, instructions=instructions, threshold=threshold,
+                                   max_chars=context.max_chars)
         return JSONResponse(status_code=422, headers=context.headers(), content={'error': {
             'type': 'invalid_request_error', 'code': 'context_length_exceeded', 'message': message,
         }})

@@ -58,6 +58,7 @@ class AgentContext:
     folded: int = 0
     tools_shortened: bool = False
     tool_index: ToolIndex | None = None
+    max_chars: int = MAX_WORKER_PROMPT_CHARS
 
     def bind(self, client):
         return IndexedToolClient(client, self.tool_index) if self.tool_index else client
@@ -67,6 +68,7 @@ class AgentContext:
             "X-Context-Estimated-Tokens": str(self.before),
             "X-Context-Effective-Tokens": str(self.after),
             "X-Context-Compact-Threshold": str(self.threshold),
+            "X-Context-Max-Chars": str(self.max_chars),
             "X-Context-Compacted": "true" if self.folded or self.tools_shortened else "false",
             "X-Context-Folded-Items": str(self.folded),
             "X-Context-Tool-Mode": "indexed" if self.tool_index else "inline",
@@ -84,6 +86,8 @@ _HIGHLIGHTS = re.compile(
 
 
 def _kind(item: dict) -> str:
+    if item.get("role") in ("system", "developer"):
+        return item["role"]
     if item.get("type") in _CALLS or item.get("tool_calls"):
         return "call"
     if item.get("type") in _RESULTS or item.get("role") in ("tool", "function"):
@@ -175,7 +179,7 @@ def _excerpt(text: str, size: int, topic: re.Pattern | None = None) -> str:
     return text[: size // 2] + " … " + text[-(size // 2) :]
 
 
-def _digest(lines: list[str], budget: int, question: str) -> str:
+def _digest(lines: list[str], budget: int, question: str, max_chars: int) -> str:
     """Bounded, deterministic, verbatim excerpts: no extra network round trips."""
     if not lines or budget < 160:
         return ""
@@ -187,19 +191,24 @@ def _digest(lines: list[str], budget: int, question: str) -> str:
     order = range(len(lines) - 1, 0, -1)
     priority = [i for i in order if topic and topic.search(lines[i])]
     room = budget - context_tokens(_MARKER) - 8
+    chars = max_chars - len(_MARKER)
     out = {}
     for idx in (0, *priority, *order):
+        if chars < 16:
+            break
         if idx in out:
             continue
         text = lines[idx].replace(_MARKER, "").strip()
         if not text:
             continue
-        excerpt = _excerpt(text, min(512, room), topic)
+        # Reserve one newline and the two ellipsis separators inserted by _excerpt.
+        excerpt = _excerpt(text, min(512, room, chars - 7), topic)
         size = context_tokens(excerpt) + 2
         if size > room:
             continue
         out[idx] = excerpt
         room -= size
+        chars -= len(excerpt) + 1
         if room < 40:
             break
     return "\n".join([_MARKER, *(out[i] for i in sorted(out))]) if out else ""
@@ -211,31 +220,42 @@ def _messages(items, responses, instructions=None):
     return [{"role": "system", "content": instructions}, *items] if instructions else items
 
 
-def _fold(items: list[dict], budget: int, responses: bool) -> tuple[list[dict], int]:
+def _fold(items: list[dict], budget: int, responses: bool, max_chars: int) -> tuple[list[dict], int]:
     spans = list(_units(items))
     if not any(not pinned for _, _, pinned in spans):
         return items, 0
     blocks = [build_prompt_from_messages(_messages(items[i:j], responses), correlate_calls=True) for i, j, _ in spans]
     costs = [context_tokens(text) + 4 for text in blocks]
     remaining = budget - sum(cost for cost, (_, _, pin) in zip(costs, spans) if pin)
+    # A user-only span rendered on its own omits the historical role label.
+    sizes = [len(text) + 2 + (len("Human: ") if j < len(items) and _kind(items[j - 1]) == "user" else 0)
+             for text, (_, j, _) in zip(blocks, spans)]
+    chars = max_chars + 2 - sum(size for size, (_, _, pin) in zip(sizes, spans) if pin)
+    over_chars = sum(sizes) > max_chars + 2
     # If the active request alone exceeds the soft target, keep space for a
     # small digest instead of discarding all prior context.
     summary_budget = max(192, min(3000, remaining // 4))
     remaining -= summary_budget
+    summary_overhead = len("Assistant: \n\n")
+    reserved = min(4 * summary_budget + summary_overhead, max(0, chars // 5)) if over_chars else 0
     cut = 0
     for idx in reversed(range(len(spans))):
         if spans[idx][2]:
             continue
-        if costs[idx] > remaining:
+        if costs[idx] > remaining or sizes[idx] > chars - reserved:
             cut = idx + 1
             break
         remaining -= costs[idx]
+        chars -= sizes[idx]
     if not cut:
         return items, 0
     old = [blocks[n] for n in range(cut) if not spans[n][2]]
     question = next((b for b, (i, _, _) in zip(reversed(blocks), reversed(spans)) if _kind(items[i]) == "user"), "")
-    digest = _digest(old, summary_budget, question)
-    if not digest or context_tokens(digest) >= sum(context_tokens(line) for line in old):
+    # If the pinned input alone cannot fit, keep the ordinary digest for the
+    # over-limit diagnostic. Never drop history just to turn overflow into success.
+    digest_room = chars - summary_overhead if chars >= 0 else 4 * summary_budget
+    digest = _digest(old, summary_budget, question, digest_room)
+    if not digest or (not over_chars and context_tokens(digest) >= sum(context_tokens(line) for line in old)):
         return items, 0
     summary = {"role": "assistant", "content": digest}
     if responses:
@@ -258,7 +278,8 @@ def _fold(items: list[dict], budget: int, responses: bool) -> tuple[list[dict], 
 
 
 def prepare_context(
-    items: list[dict], *, tools=None, choice=None, threshold: int, responses=False, instructions=None, force=False
+    items: list[dict], *, tools=None, choice=None, threshold: int, responses=False, instructions=None, force=False,
+    max_chars: int = MAX_WORKER_PROMPT_CHARS,
 ) -> AgentContext:
     """Separate immutable conversation data from the one-turn model input."""
 
@@ -274,44 +295,41 @@ def prepare_context(
     original_prefix = prefix
     folded = 0
     index = None
-    if force or (threshold and (before >= threshold or len(prefix) + len(history) > MAX_WORKER_PROMPT_CHARS)):
+    if force or (threshold and (before >= threshold or len(prefix) + len(history) > max_chars)):
         # Hysteresis: target ~60% so the next short turn needn't compress again.
         target = max(256, (threshold or 32_000) * 3 // 5)
         if force:
             target = min(target, max(256, before // 2))
         # A named choice already tells us which one of the schemas is needed.
-        if tools and isinstance(choice, dict) and len(prefix) + len(history) > MAX_WORKER_PROMPT_CHARS:
+        if tools and isinstance(choice, dict) and len(prefix) + len(history) > max_chars:
             fn = choice.get('function')
             name = fn.get('name') if isinstance(fn, dict) else None
             selected = [t for t in tools if t.get('function', t).get('name') == name]
             if name and len(selected) == 1:
                 tools = selected
         if tools:
-            prefix = build_tool_prompt("", tools, choice, max_chars=max(2048, target * 2))
-        original_items = items
+            # Plan against the mandatory part first. A huge inline catalog must
+            # not consume the history budget before the smaller index is chosen.
+            fixed = render([m for i, j, pinned in _units(items) if pinned for m in items[i:j]])
+            room = max_chars - len(fixed)
+            history_reserve = min(len(history), max_chars // 2)
+            wanted = max(1, min(max(2048, target * 2), room, max_chars - history_reserve))
+            prefix = build_tool_prompt("", tools, choice, max_chars=wanted)
+            if room > 0 and len(prefix) > wanted and len(prefix) + len(history) > max_chars:
+                index = ToolIndex.create(tools, fixed, choice, wanted, max_chars=max_chars)
+                if index and len(index.prefix) < len(prefix):
+                    prefix = index.prefix
+                else:
+                    index = None
+                    if room > wanted and len(prefix) > room:
+                        prefix = build_tool_prompt("", tools, choice, max_chars=room)
         reserved = context_tokens(prefix) + context_tokens(instructions or "")
-        items, folded = _fold(items, max(0, target - reserved), responses)
+        instruction_chars = len(instructions) + len("System: \n\n") if instructions else 0
+        items, folded = _fold(items, max(0, target - reserved), responses, max_chars - len(prefix) - instruction_chars)
         if folded:
             history = render(items)
-        if tools and len(prefix) + len(history) > MAX_WORKER_PROMPT_CHARS:
-            room = MAX_WORKER_PROMPT_CHARS - len(history)
-            if room > 0:
-                smaller = build_tool_prompt("", tools, choice, max_chars=room)
-                if len(smaller) < len(prefix):
-                    prefix = smaller
-                if len(prefix) > room:
-                    index = ToolIndex.create(tools, history, choice, target * 2)
-                    if index:
-                        prefix = index.prefix
-                        # An impossible inline catalog left no budget for old
-                        # turns. Restore the recent history that now fits.
-                        if folded:
-                            available = target - context_tokens(prefix) - context_tokens(instructions or '')
-                            restored, count = _fold(original_items, max(0, available), responses)
-                            richer = render(restored)
-                            if len(prefix) + len(richer) <= MAX_WORKER_PROMPT_CHARS:
-                                items, folded, history = restored, count, richer
-                                index.history = history
+        if index:
+            index.history = history
     prompt = prefix + history
     after = context_tokens(prompt)
     if folded or prefix != original_prefix:
@@ -326,7 +344,7 @@ def prepare_context(
             len(prefix),
             bool(index),
         )
-    return AgentContext(items, prompt, before, after, threshold, folded, prefix != original_prefix, index)
+    return AgentContext(items, prompt, before, after, threshold, folded, prefix != original_prefix, index, max_chars)
 
 
 def history_scope(protocol: str, model: str, user: str = "") -> str:

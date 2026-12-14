@@ -81,3 +81,11 @@ def test_malformed_data_cannot_mask_the_validation_error():
     assert context_overflow(ERROR, prompt="x", items=[], tools=[None]) == ERROR
     bad = [{"type": "function_call", "arguments": {"invalid": object()}}]
     assert context_overflow(ERROR, prompt="x", items=bad, tools=None, responses=True) == ERROR
+
+
+def test_pinned_workspace_requires_action_even_if_tool_catalog_is_larger():
+    items = [{'role': 'system', 'content': 'PRIVATE_RULE' * 3400}, {'role': 'user', 'content': 'short'}]
+    tools = [{'name': 'example', 'description': 'PRIVATE_TOOL' * 7000}]
+    prompt = prepare_context(items, tools=tools, threshold=0).prompt
+    error = context_overflow('over limit', prompt=prompt, items=items, tools=tools, max_chars=32000)
+    assert 'reduce workspace instructions' in error and 'PRIVATE_' not in error

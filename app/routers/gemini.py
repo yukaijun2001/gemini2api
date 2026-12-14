@@ -283,6 +283,10 @@ async def generate_content(model: str, req: GeminiRequest, request: Request):
             has_tools = True
             prompt = build_tool_prompt(prompt, function_declarations)
 
+    if error := gemini_client.browser_prompt_error(prompt, attachments, gem_id):
+        return JSONResponse(status_code=422, content={"error": {
+            "message": error, "type": "invalid_request_error", "code": "context_length_exceeded",
+        }})
     plan = _thinking_plan(req)
     try:
         # 思考路径失败时退回不思考重试一次（同另外三个协议的口径）。
@@ -406,6 +410,10 @@ async def stream_generate_content(model: str, req: GeminiRequest, request: Reque
             has_tools = True
             prompt = build_tool_prompt(prompt, function_declarations)
 
+    if error := gemini_client.browser_prompt_error(prompt, attachments, gem_id):
+        return JSONResponse(status_code=422, content={"error": {
+            "message": error, "type": "invalid_request_error", "code": "context_length_exceeded",
+        }})
     plan = _thinking_plan(req)
 
     async def stream_generator() -> AsyncGenerator[str, None]:

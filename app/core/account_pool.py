@@ -21,7 +21,9 @@ from app.core.managed_chats import managed_chats
 from app.core.model_breaker import attempt_fingerprint, model_breaker
 from app.core.access_context import current_bound_account_ids
 from app.core.fallback import is_empty_result
-from app.core.browser_worker_client import BrowserWorkerClient, BrowserWorkerError, MAX_WORKER_PROMPT_CHARS
+from app.core.browser_worker_client import (
+    BROWSER_EDITOR_CHAR_BUDGET, MAX_WORKER_PROMPT_CHARS, BrowserWorkerClient, BrowserWorkerError, editor_limit_error,
+)
 from app.core.worker_budget import WorkerBudgetExceeded, next_attempt_ms, within_budget, worker_deadline
 from app.config import settings
 from app.core.usage_metrics import live_metrics
@@ -2048,16 +2050,19 @@ class AccountPool:
         """
         _record_managed_chat(account.id, sent, observed)
 
-    def browser_prompt_error(self, prompt: str, attachments, gem_id) -> str | None:
-        """Fail before SSE headers only when the worker limit definitely applies."""
-        if self._browser_worker is None or attachments or gem_id or len(prompt) <= MAX_WORKER_PROMPT_CHARS:
-            return None
-        # A mixed pool may use a non-browser backend. Let the selected backend
-        # validate the request rather than imposing a browser-only limit on it.
+    def agent_prompt_limit(self, attachments, gem_id) -> int:
+        """Don't constrain media or HTTP-only requests to the browser editor."""
+        if getattr(self, '_browser_worker', None) is None or attachments or gem_id:
+            return MAX_WORKER_PROMPT_CHARS
         if any(not _browser_proxy_supported(a.proxy) for a in self._accounts):
-            return None
-        return (f"prompt too long after combining messages and tools: {len(prompt)} characters "
-                f"(maximum {MAX_WORKER_PROMPT_CHARS}); reduce the message history or tool definitions")
+            return MAX_WORKER_PROMPT_CHARS
+        return BROWSER_EDITOR_CHAR_BUDGET
+
+    def browser_prompt_error(self, prompt: str, attachments, gem_id) -> str | None:
+        """Fail before SSE headers only when the editor limit definitely applies."""
+        if self.agent_prompt_limit(attachments, gem_id) == BROWSER_EDITOR_CHAR_BUDGET:
+            return editor_limit_error(prompt)
+        return None
 
     async def _browser_worker_open(self, account: Account) -> dict:
         """Open/verify one account's persistent Chromium slot."""
@@ -2122,6 +2127,8 @@ class AccountPool:
             # browser worker quietly sign into authuser=0 and generate with a
             # different account.
             raise BrowserWorkerError("selected Gemini account identity is not verified")
+        if error := editor_limit_error(prompt):
+            raise BrowserWorkerError(error, status_code=422)
         level = _thinking_level_name(extended_thinking)
 
         last_error: BrowserWorkerError | None = None
@@ -2345,6 +2352,8 @@ class AccountPool:
                     # per account. Stream the rendered DOM deltas through the
                     # worker's SSE endpoint instead of waiting for the full text.
                     worker = self._browser_worker
+                    if error := editor_limit_error(prompt):
+                        raise BrowserWorkerError(error, status_code=422)
                     # The SSE route requires an already-open account; without
                     # this, a cold or reaped slot returns 404 and the request
                     # needlessly fails over.

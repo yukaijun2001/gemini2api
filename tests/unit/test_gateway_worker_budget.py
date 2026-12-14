@@ -243,13 +243,16 @@ def test_harness_large_indexed_stream_records_real_answer(gem_client, app_main, 
             "stream_options": {"include_usage": True},
             "reasoning_effort": "medium",
             "messages": [
-                {"role": "system", "content": ("workspace line\n" * 9600)[:142646]},
+                {"role": "system", "content": "Keep all tool names."},
+                {"role": "user", "content": "previous request"},
+                {"role": "assistant", "content": ("workspace line\n" * 9600)[:142646]},
                 {"role": "user", "content": question},
             ],
         },
     )
     assert response.status_code == 200 and response.headers["x-context-tool-mode"] == "indexed"
-    assert len(calls) == 1 and 160000 <= calls[0][0] <= 200000
+    assert len(calls) == 1 and 0 < calls[0][0] <= 32000
+    assert int(response.headers["x-context-folded-items"]) >= 2
     assert calls[0][1:] == ("gemini-4-hydrogen", "medium")
     assert "SYNTHETIC_ANSWER" in response.text and '"finish_reason": "stop"' in response.text
     assert '"usage"' in response.text and response.text.endswith("data: [DONE]\n\n")
@@ -311,3 +314,52 @@ def test_scoped_followups_keep_serving_slot_without_reusing_a_page(gem_client, m
     if not path.endswith("responses"):
         send("no-store", "one", store=False)
         assert "original question" not in calls[3][1]
+
+
+@pytest.mark.parametrize("path", ["/v1/chat/completions", "/v1/responses", "/v1/messages"])
+@pytest.mark.parametrize("pinned", ["user", "system"])
+def test_oversized_pinned_text_is_rejected_before_sse_or_slot_acquisition(gem_client, monkeypatch, path, pinned):
+    pool = _pool(monkeypatch, AsyncMock(side_effect=AssertionError("should not reach a browser")), account_pool)
+    no_slot = AsyncMock(side_effect=AssertionError("should reject before queueing"))
+    monkeypatch.setattr(pool, "acquire", no_slot)
+    big = "SYNTHETIC_PRIVATE_TEXT" * 8050
+    question = big if pinned == "user" else "What is my model?"
+    body = {"model": "gemini-4-hydrogen", "stream": True, "store": False}
+    if path == "/v1/responses":
+        body["input"] = question
+        if pinned == "system":
+            body["instructions"] = big
+    else:
+        body["messages"] = [{"role": "user", "content": question}]
+        if pinned == "system":
+            if path == "/v1/messages":
+                body["system"] = big
+            else:
+                body["messages"].insert(0, {"role": "system", "content": big})
+    response = gem_client.post(path, headers={"Authorization": "Bearer sk-test-key"}, json=body)
+    assert response.status_code == 422 and "text/event-stream" not in response.headers["content-type"]
+    assert "32000" in response.json()["error"]["message"] and "SYNTHETIC_PRIVATE_TEXT" not in response.text
+    no_slot.assert_not_awaited()
+
+
+@pytest.mark.parametrize("operation", ["generateContent", "streamGenerateContent"])
+def test_native_browser_rejects_oversize_input_without_attempt(gem_client, monkeypatch, operation):
+    pool = _pool(monkeypatch, AsyncMock(), account_pool)
+    payload = {"contents": [{"role": "user", "parts": [{"text": "x" * 32001}]}]}
+    result = gem_client.post(
+        "/v1beta/models/gemini-4-hydrogen:" + operation, json=payload, headers={"Authorization": "Bearer sk-test-key"}
+    )
+    assert result.status_code == 422
+    assert "32000" in result.json()["error"]["message"] and "x" * 100 not in result.text
+    pool._browser_worker_open.assert_not_awaited()
+
+
+def test_browser_limit_is_not_imposed_on_http_or_media(monkeypatch):
+    pool = _pool(monkeypatch, AsyncMock())
+    assert pool.agent_prompt_limit([], None) == 32000
+    for files, gem in [([{"filename": "test.png"}], None), ([], "test")]:
+        assert pool.agent_prompt_limit(files, gem) == 200000
+        assert pool.browser_prompt_error("a" * 32001, files, gem) is None
+    pool._browser_worker = None
+    assert pool.agent_prompt_limit([], None) == 200000
+    assert pool.browser_prompt_error("a" * 32001, [], None) is None

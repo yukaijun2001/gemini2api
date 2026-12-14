@@ -214,12 +214,14 @@ async def create_message(req: ClaudeRequest, request: Request, response: Respons
             else:
                 choice = tc_type
     context = prepare_context(messages_raw, instructions=req.system, tools=tools_raw, choice=choice,
-                              threshold=settings.agent_compact_threshold)
+                              threshold=settings.agent_compact_threshold,
+                              max_chars=gemini_client.agent_prompt_limit(attachments, gem_id))
     prompt = context.prompt
     prompt_error = gemini_client.browser_prompt_error(prompt, attachments, gem_id)
     if prompt_error:
         prompt_error = context_overflow(prompt_error, prompt=prompt, items=context.items, tools=tools_raw,
-                                        instructions=req.system, threshold=context.threshold)
+                                        instructions=req.system, threshold=context.threshold,
+                                        max_chars=context.max_chars)
         return JSONResponse(status_code=422, headers=context.headers(), content={
             'type': 'error', 'error': {'type': 'invalid_request_error', 'message': prompt_error},
         })
