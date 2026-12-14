@@ -2188,12 +2188,19 @@ class BrowserWorker:
             model_selected = await self._select_model(page, request.model)
             t_model = time.monotonic()
             model_active = ""
-            try:
-                opener = self._mode_picker(page)
-                if await opener.count():
-                    model_active = (await opener.get_attribute("aria-label")) or ""
-            except PlaywrightError:
-                pass
+            if model_selected:
+                # Gemini resets the picker label to Auto as soon as a turn is
+                # sent, so reading it here would always say Auto even though
+                # the selected model was applied. `_select_model` already
+                # verified the checked menu entry; report that verified value.
+                model_active = self._model_display(request.model)
+            else:
+                try:
+                    opener = self._mode_picker(page)
+                    if await opener.count():
+                        model_active = (await opener.get_attribute("aria-label")) or ""
+                except PlaywrightError:
+                    pass
             if (not model_selected
                     and str(request.model or "").strip().casefold()
                     not in ("", "auto", "gemini-auto")):
