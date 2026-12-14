@@ -737,6 +737,14 @@ def classify_error(exc: Exception) -> tuple[int, str, int | None]:
         return 504, "timeout_error", None
     if isinstance(exc, RuntimeError):
         msg = str(exc)
+        worker_status = re.match(r"browser-worker HTTP (\d{3})", msg)
+        if worker_status:
+            code = int(worker_status.group(1))
+            if 400 <= code < 500:
+                # Prompt too long / malformed worker payload: tell the client
+                # it is a request error instead of reporting a fake 500.
+                return code, "invalid_request_error", None
+            return 502, "api_error", None
         if isinstance(exc, PinnedAccountUnavailable):
             # 钉住的那个账号此刻用不了（同 BOUND_ACCOUNT_UNAVAILABLE_MSG：请求必须用的账号不可用）
             return 503, "api_error", None

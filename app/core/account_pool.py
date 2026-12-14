@@ -2,6 +2,7 @@ import json
 import time
 import asyncio
 import logging
+import re
 import unicodedata
 from enum import Enum
 from pathlib import Path
@@ -235,8 +236,30 @@ def _is_identity_failure(exc: Exception) -> bool:
     """A signed-out / wrong-account browser page needs a re-login, not a 30s cooldown."""
     if not isinstance(exc, BrowserWorkerError):
         return False
+    status = _browser_worker_http_status(exc)
+    if status is not None and 400 <= status < 500:
+        # 4xx is the request's fault (e.g. prompt_too_long). The error body
+        # echoes the prompt, which can contain words like "identity" or
+        # "sign in"; never reinterpret that as an expired account.
+        return False
     text = str(exc).lower()
-    return "identity" in text or "signed out" in text or "sign in" in text
+    return any(marker in text for marker in (
+        "browser page identity",
+        "page identity did not match",
+        "identity did not match",
+        "identity is not verified",
+        "identity mismatch",
+        "identity unavailable",
+        "signed out",
+        "sign in to continue",
+        "sign in to save",
+        "requires re-login",
+    ))
+
+
+def _browser_worker_http_status(exc: Exception) -> int | None:
+    match = re.match(r"browser-worker HTTP (\d{3})", str(exc))
+    return int(match.group(1)) if match else None
 
 
 def _is_retryable(exc: Exception) -> bool:
@@ -252,6 +275,11 @@ def _is_retryable(exc: Exception) -> bool:
     if isinstance(exc, HTTPStatusError) and exc.status_code in (401, 403):
         return True
     if isinstance(exc, BrowserWorkerError):
+        status = _browser_worker_http_status(exc)
+        if status is not None and 400 <= status < 500:
+            # Prompt validation / payload errors are deterministic; retrying
+            # another account would only multiply the same 4xx.
+            return False
         return True
     return False
 

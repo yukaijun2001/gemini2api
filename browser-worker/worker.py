@@ -111,7 +111,12 @@ def _cookie(name: str, value: str) -> dict[str, Any]:
 
 
 class GenerateRequest(BaseModel):
-    prompt: str = Field(min_length=1, max_length=20000)
+    # Tool-using clients (DeepSeek Harness, agent SDKs) routinely send
+    # 20k-100k characters of system prompt + tool schemas. The old 20k cap
+    # rejected those with HTTP 422 and made the request look like a dead
+    # account. The composer accepts long text; keep a generous ceiling only
+    # to stop accidental multi-megabyte payloads.
+    prompt: str = Field(min_length=1, max_length=200000)
     timeout_ms: int = Field(default=60000, ge=1000, le=300000)
     model: str = ""
     conversation_id: str = ""

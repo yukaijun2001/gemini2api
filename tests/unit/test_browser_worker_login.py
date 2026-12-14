@@ -292,6 +292,14 @@ def test_credential_login_session_does_not_expose_secrets_in_snapshot(worker_mod
     asyncio.run(scenario())
 
 
+def test_generate_request_accepts_tool_sized_prompts(worker_module):
+    module, _ = worker_module
+    prompt = "x" * 50000
+    assert module.GenerateRequest(prompt=prompt).prompt == prompt
+    with pytest.raises(Exception):
+        module.GenerateRequest(prompt="x" * 200001)
+
+
 class _FakeItem:
     def __init__(self, text):
         self.text = text
