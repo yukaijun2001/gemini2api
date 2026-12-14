@@ -43,8 +43,8 @@ def test_large_agent_input_never_appended_or_partially_sent(runtime, tmp_path, m
             state["text"] += text
 
         async def read(*args, **kwargs):
-            if mode == "quill" and args and "activeElement" in args[0]:
-                return True
+            if args and "activeElement" in args[0]:
+                return {"rich": mode == "quill", "editable": True, "focused": True, "chars": 0, "embedded": False}
             return state["text"]
 
         editor = SimpleNamespace(
@@ -88,5 +88,54 @@ def test_large_agent_input_never_appended_or_partially_sent(runtime, tmp_path, m
             with pytest.raises(SendReached):
                 await worker.generate(account, runtime.GenerateRequest(prompt=data))
         assert state["writes"] == 1, f"wrote {len(state['text'])} chars from {len(data)} input chars"
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("mode", ["large_draft", "cannot_clear", "lost_focus", "disabled"])
+def test_rich_draft_must_be_empty_and_focused_before_insert(runtime, mode):
+    async def run():
+        old_chars = 176805
+        contents = ["X" * old_chars]
+        keys, writes = [], []
+
+        async def evaluate(script, **kwargs):
+            if "activeElement" in script:
+                return {
+                    "rich": True,
+                    "editable": mode != "disabled",
+                    "focused": mode != "lost_focus",
+                    "chars": len(contents[0]),
+                    "embedded": False,
+                }
+            return contents[0]
+
+        async def press(key, **kw):
+            keys.append(key)
+            if key == "Backspace" and mode != "cannot_clear":
+                contents[0] = ""
+
+        async def insert(text):
+            assert not contents[0]
+            writes.append(text)
+            contents[0] += text
+
+        page = SimpleNamespace(keyboard=SimpleNamespace(insert_text=insert))
+        editor = SimpleNamespace(
+            click=AsyncMock(),
+            evaluate=evaluate,
+            press=press,
+            focus=AsyncMock(),
+            fill=AsyncMock(side_effect=AssertionError("must not use fill on a rich draft")),
+        )
+        if mode == "large_draft":
+            await runtime.worker._fill_composer(page, editor, "hi")
+            assert keys == ["ControlOrMeta+a", "Backspace"] and writes == ["hi"]
+        else:
+            with pytest.raises(RuntimeError, match="composer"):
+                await runtime.worker._fill_composer(page, editor, "hi")
+            assert not writes
+            if mode != "cannot_clear":
+                assert not keys
 
     asyncio.run(run())

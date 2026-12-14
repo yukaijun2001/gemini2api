@@ -85,6 +85,17 @@ _COMPOSER_VALUE = r"""el => {
   return el.innerText;
 }"""
 
+# Do not read a restored draft into the worker or write it to logs. A ready
+# Quill paragraph can have a placeholder <br> but has no text or embeds.
+_EDITOR_STATE = """el => ({
+  rich: el.isContentEditable || el.classList.contains('ql-editor'),
+  editable: (el.isContentEditable || el.tagName === 'TEXTAREA' || el.tagName === 'INPUT') &&
+    !el.readOnly && !el.disabled && !el.closest('[aria-disabled=true],[aria-readonly=true],[inert]'),
+  focused: document.activeElement === el,
+  chars: (el.value ?? el.textContent ?? '').length,
+  embedded: !!el.querySelector('img,video,[contenteditable=false]')
+})"""
+
 
 def _editor_text(text: str) -> str:
     # Comparison only; pass the unmodified original string to fill().
@@ -2219,16 +2230,28 @@ class BrowserWorker:
                 if self._page_error(exc):
                     raise
                 await composer.focus(timeout=3000)
-            # Quill also creates a second, hidden contenteditable clipboard.
-            # Insert exactly once, only into a focused, empty live editor. Other
-            # controls (or a non-empty draft) need fill's replacement semantics.
             stage = 'editor check'
-            empty_editor = await composer.evaluate("""el =>
-                el.matches('rich-textarea .ql-editor[role=textbox]') && el.isContentEditable &&
-                document.activeElement === el && el.getAttribute('aria-disabled') !== 'true' &&
-                el.getAttribute('aria-readonly') !== 'true' && !el.textContent &&
-                !el.querySelector('img,video,[contenteditable=false]')""", timeout=3000)
-            if empty_editor is True:
+            state = await composer.evaluate(_EDITOR_STATE, timeout=3000)
+            logger.info('composer state rich=%s focused=%s editable=%s draft_chars=%d embedded=%s',
+                        state['rich'], state['focused'], state['editable'], state['chars'], state['embedded'])
+            if not state['editable'] or state['embedded']:
+                raise RuntimeError('Gemini composer input mismatch (editor unavailable)')
+            if state['rich']:
+                # Avoid Playwright fill/selectText on Quill: replacing a large
+                # restored draft in one input operation can stall the renderer.
+                if not state['focused']:
+                    await composer.focus(timeout=2000)
+                    state = await composer.evaluate(_EDITOR_STATE, timeout=2000)
+                if not (state['rich'] and state['editable'] and state['focused']) or state['embedded']:
+                    raise RuntimeError('Gemini composer input mismatch (editor lost focus)')
+                if state['chars']:
+                    stage = 'clear draft'
+                    await composer.press('ControlOrMeta+a', timeout=3000)
+                    await composer.press('Backspace', timeout=3000)
+                    state = await composer.evaluate(_EDITOR_STATE, timeout=3000)
+                    if (not state['rich'] or not state['editable'] or not state['focused']
+                            or state['embedded'] or state['chars']):
+                        raise RuntimeError('Gemini composer input mismatch (could not clear existing draft)')
                 stage = 'insert'
                 async with asyncio.timeout(15):
                     await page.keyboard.insert_text(prompt)
