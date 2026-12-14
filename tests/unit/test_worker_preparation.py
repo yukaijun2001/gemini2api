@@ -221,7 +221,9 @@ def test_picker_reload_preserves_verified_conversation_boundary(runtime, stale):
         page.reload = reload
         if stale == "ok":
             await runtime.worker._reload_picker(page)
-            runtime.worker._model_snapshot.assert_awaited_once_with(page, runtime.worker._FRESH_CHAT_SELECTORS, strict=True)
+            runtime.worker._model_snapshot.assert_awaited_once_with(
+                page, runtime.worker._FRESH_CHAT_SELECTORS, strict=True
+            )
         else:
             with pytest.raises(RuntimeError):
                 await runtime.worker._reload_picker(page)
@@ -278,7 +280,11 @@ def test_missing_thinking_menu_does_not_hide_disabled_named_model(runtime, monke
         page = runtime.slot.page
         item = SimpleNamespace(
             count=AsyncMock(return_value=1),
-            get_attribute=AsyncMock(side_effect=lambda attr, **kw: 'true' if disabled and attr == 'aria-disabled' else 'false'),
+            get_attribute=AsyncMock(
+                side_effect=lambda attr, **kw: "true"
+                if attr == ("aria-disabled" if disabled else "aria-checked")
+                else "false"
+            ),
             is_disabled=AsyncMock(return_value=disabled),
             click=AsyncMock(),
         )
@@ -288,7 +294,7 @@ def test_missing_thinking_menu_does_not_hide_disabled_named_model(runtime, monke
         )
         page.get_by_role = lambda *a, **kw: SimpleNamespace(last=absent)
         monkeypatch.setattr(runtime.asyncio, "sleep", AsyncMock())
-        page.evaluate = AsyncMock(return_value='clear')
+        page.evaluate = AsyncMock(return_value="clear")
         worker._open_mode_picker = AsyncMock(return_value=object())
         del worker._select_thinking_level
         response = await runtime.generate_account_stream("slot", runtime.turn)

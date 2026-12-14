@@ -165,3 +165,37 @@ def test_stale_opener_label_does_not_override_menu(runtime, monkeypatch, state):
         assert page.reads > 0 and not page.clicks
 
     asyncio.run(run())
+
+
+def test_auto_picker_hides_thinking_until_requested_enabled_model_selected(runtime, monkeypatch):
+    """A loaded Auto picker can enable Carbon without exposing the thinking menu yet."""
+
+    async def run():
+        worker = runtime.worker
+        page = SimpleNamespace(keyboard=SimpleNamespace(press=AsyncMock()))
+        active = ["Auto"]
+        actions = []
+
+        def option(label):
+            async def click(**kwargs):
+                actions.append(label)
+                if label == "4 Carbon":
+                    active[0] = label
+
+            async def attr(key, **kwargs):
+                return "true" if key == "aria-checked" and (label == active[0] or label == "Low") else "false"
+
+            return SimpleNamespace(click=click, get_attribute=attr)
+
+        async def read(_page, label, role):
+            if label == "Thinking level" and active[0] == "Auto":
+                return None
+            return option(label)
+
+        worker._open_mode_picker = AsyncMock(return_value=object())
+        worker._enabled_menu_item = read
+        monkeypatch.setattr(runtime.asyncio, "sleep", AsyncMock())
+        assert await worker._select_thinking_level(page, "low", "gemini-4-carbon")
+        assert active == ["4 Carbon"] and actions == ["4 Carbon", "Thinking level"]
+
+    asyncio.run(run())

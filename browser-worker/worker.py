@@ -2169,11 +2169,18 @@ class BrowserWorker:
                 continue
             # A menu limited to Auto can hide the thinking submenu entirely.
             # Report the primary unavailable option rather than a generic 502.
-            if model:
-                await self._enabled_menu_item(page, self._model_display(model), "menuitemradio")
+            target = self._model_display(model) if model else ""
+            model_item = await self._enabled_menu_item(page, target, "menuitemradio") if target else None
             control = await self._enabled_menu_item(page, "Thinking level", "menuitem")
             if control is None:
                 missing_controls += 1
+                # Auto can omit the thinking submenu until the user picks a
+                # named model. Select only the requested, enabled radio, then
+                # reopen the menu. The final model check still runs before send.
+                if (attempt == 0 and target.casefold() != 'auto' and model_item is not None
+                        and await model_item.get_attribute('aria-checked', timeout=750) == 'false'):
+                    await model_item.click(timeout=2000)
+                    logger.info('picker: selected requested model before checking thinking controls')
                 try:
                     await page.keyboard.press("Escape")
                 except PlaywrightError:
