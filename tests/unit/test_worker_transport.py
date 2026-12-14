@@ -75,6 +75,36 @@ def test_sse_error_carries_status_not_body(monkeypatch, status):
     assert "PRIVATE" not in str(caught.value)
 
 
+@pytest.mark.parametrize("stream", [False, True])
+@pytest.mark.parametrize("code,option", [("model_unavailable", "模型"), ("thinking_level_unavailable", "思考等级")])
+def test_worker_selection_failure_reports_only_fixed_code_and_message(monkeypatch, stream, code, option):
+    detail = {"code": code, "error": "PRIVATE Page crashed", "identifier": "PRIVATE-ID"}
+    if stream:
+        event = {"type": "error", "status_code": 422, **detail}
+        response = httpx.Response(200, text=f"data: {json.dumps(event)}\n\n")
+    else:
+        response = httpx.Response(422, json={"detail": detail})
+    client = _client(monkeypatch, lambda req: response)
+    with pytest.raises(BrowserWorkerError) as caught:
+        if stream:
+            asyncio.run(anext(client.generate_stream("test", "hello", 1500)))
+        else:
+            asyncio.run(client.generate("test", "hello", 1500))
+    assert caught.value.status_code == 422 and not caught.value.is_page_failure
+    assert str(caught.value) == f"browser-worker HTTP 422: {code}: 当前页面所选{option}不可用，未发送消息。"
+
+
+def test_selection_code_is_not_accepted_from_another_status_or_unknown_code(monkeypatch):
+    event = {"type": "error", "status_code": 409, "code": "model_unavailable"}
+    client = _client(monkeypatch, lambda req: httpx.Response(200, text=f"data: {json.dumps(event)}\n\n"))
+    with pytest.raises(BrowserWorkerError) as caught:
+        asyncio.run(anext(client.generate_stream("test", "hello", 1500)))
+    assert str(caught.value) == "browser-worker HTTP 409: worker request rejected"
+    with pytest.raises(BrowserWorkerError) as caught:
+        BrowserWorkerClient._raise(httpx.Response(422, json={"detail": {"code": "PRIVATE"}}))
+    assert str(caught.value) == "browser-worker HTTP 422: invalid worker request; check the input parameters"
+
+
 def test_worker_timeout_body_does_not_leak():
     with pytest.raises(BrowserWorkerError) as caught:
         BrowserWorkerClient._raise(httpx.Response(504, text="PRIVATE"))

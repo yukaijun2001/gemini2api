@@ -63,9 +63,20 @@ async def _transport(timeout: float | httpx.Timeout) -> AsyncIterator[httpx.Asyn
         raise BrowserWorkerError("browser-worker transport error") from None
 
 
+def _selection_message(code: Any) -> str | None:
+    # Only report fixed worker codes, never the page label or submitted value.
+    if code == "model_unavailable":
+        return "model_unavailable: 当前页面所选模型不可用，未发送消息。"
+    if code == "thinking_level_unavailable":
+        return "thinking_level_unavailable: 当前页面所选思考等级不可用，未发送消息。"
+    return None
+
+
 def _validation_message(detail: Any) -> str:
     # Old workers echo the entire input in a validation error. Do not put it
     # in an exception, a retry decision, a log line, or a public response.
+    if isinstance(detail, dict) and (message := _selection_message(detail.get("code"))):
+        return message
     for err in detail if isinstance(detail, list) else ():
         if not isinstance(err, dict) or err.get("loc") != ["body", "prompt"]:
             continue
@@ -196,7 +207,8 @@ class BrowserWorkerClient:
                         if status == 504:
                             raise BrowserWorkerError("worker request timed out", status_code=504)
                         if isinstance(status, int) and 400 <= status < 500:
-                            raise BrowserWorkerError("worker request rejected", status_code=status)
+                            message = _selection_message(event.get("code")) if status == 422 else None
+                            raise BrowserWorkerError(message or "worker request rejected", status_code=status)
                         raise BrowserWorkerError(
                             str(event.get("error") or "browser stream error")
                         )

@@ -24,7 +24,7 @@ class SendReached(Exception):
     """Stop right before submission, no need for a browser or live site."""
 
 
-@pytest.mark.parametrize("mode", ["unchanged", "normalized", "partial", "stale", "covered"])
+@pytest.mark.parametrize("mode", ["unchanged", "normalized", "partial", "stale", "covered", "quill"])
 def test_large_agent_input_never_appended_or_partially_sent(runtime, tmp_path, monkeypatch, mode):
     async def run():
         data = ("line of synthetic text\r\n" * 7400)[:176_805]
@@ -43,6 +43,8 @@ def test_large_agent_input_never_appended_or_partially_sent(runtime, tmp_path, m
             state["text"] += text
 
         async def read(*args, **kwargs):
+            if mode == "quill" and args and "activeElement" in args[0]:
+                return True
             return state["text"]
 
         editor = SimpleNamespace(
@@ -58,6 +60,10 @@ def test_large_agent_input_never_appended_or_partially_sent(runtime, tmp_path, m
             editor.click.side_effect = runtime.PlaywrightError("covered")
 
         def locator(selector):
+            if selector.startswith("rich-textarea"):
+                return SimpleNamespace(
+                    last=editor if mode == "quill" else SimpleNamespace(count=AsyncMock(return_value=0))
+                )
             assert selector.startswith("button")
             raise SendReached
 

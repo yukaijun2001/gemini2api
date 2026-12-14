@@ -323,8 +323,14 @@ class _FakeItem:
         self.text = text
         self.clicked = False
 
-    async def get_attribute(self, name):
+    async def get_attribute(self, name, **kwargs):
         return None
+
+    async def is_disabled(self, **kwargs):
+        return False
+
+    async def count(self):
+        return 1
 
     async def inner_text(self):
         return self.text
@@ -339,10 +345,10 @@ class _FakeItems:
 
     @property
     def last(self):
-        return self
+        return self.items[-1] if self.items else self
 
     def filter(self, **kwargs):
-        return _FakeItems([])
+        return _FakeItems([item for item in self.items if kwargs['has_text'].search(item.text)])
 
     async def count(self):
         return len(self.items)
@@ -360,14 +366,6 @@ class _FakeMenuPage:
 
     def filter(self, **kwargs):
         return _FakeItems([])
-
-    async def evaluate(self, script, arg):
-        wanted = str(arg.get("wanted", "")).casefold()
-        for item in self.items:
-            if wanted and wanted in item.text.casefold():
-                item.clicked = True
-                return True
-        return False
 
     def get_by_role(self, role, name=None):
         return _FakeItems([])

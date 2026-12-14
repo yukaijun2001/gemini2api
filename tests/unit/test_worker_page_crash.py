@@ -311,3 +311,47 @@ def test_worker_generation_timeout_has_504_and_releases_runtime(runtime, stream)
         assert not slot.lock.locked() and slot.page is None and old.close_count == 1
 
     asyncio.run(scenario())
+
+
+@pytest.mark.parametrize(
+    "label,role,code",
+    [
+        ("4 Hydrogen", "menuitemradio", "model_unavailable"),
+        ("Medium", "menuitemradio", "thinking_level_unavailable"),
+        ("Thinking level", "menuitem", "thinking_level_unavailable"),
+    ],
+)
+@pytest.mark.parametrize("stream", [True, False])
+def test_disabled_option_is_not_clicked_or_retried(runtime, label, role, code, stream):
+    async def run():
+        worker = runtime.worker
+        slot = await worker.get_or_open("a", runtime.OpenRequest(expected_email="test@example.invalid"))
+        item = SimpleNamespace(
+            count=AsyncMock(return_value=1),
+            click=AsyncMock(),
+            get_attribute=AsyncMock(return_value="true"),
+            is_disabled=AsyncMock(return_value=True),
+        )
+        slot.page.locator = lambda _: SimpleNamespace(filter=lambda **kw: SimpleNamespace(last=item))
+        slot.page.keyboard = SimpleNamespace(press=AsyncMock())
+
+        async def select(*args):
+            return await worker._click_menu_item(slot.page, label, role)
+
+        worker._prepare_conversation = AsyncMock()
+        worker._select_thinking_level = select
+        worker._select_model = AsyncMock(side_effect=AssertionError("should not reach the next step"))
+        request = runtime.GenerateRequest(prompt="hello")
+        if stream:
+            response = await runtime.generate_account_stream("a", request)
+            events = [json.loads(frame.removeprefix("data: ")) async for frame in response.body_iterator]
+            assert [e["type"] for e in events] == ["start", "error"]
+            assert events[-1]["status_code"] == 422 and events[-1]["code"] == code
+        else:
+            with pytest.raises(runtime.HTTPException) as raised:
+                await runtime.generate_account("a", request, SimpleNamespace(receive=asyncio.Event().wait))
+            assert raised.value.status_code == 422 and raised.value.detail["code"] == code
+        item.click.assert_not_awaited()
+        assert slot.identity_verified and not slot.lock.locked()
+
+    asyncio.run(run())

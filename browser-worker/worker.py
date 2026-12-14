@@ -40,6 +40,7 @@ from playwright.async_api import (
     BrowserContext,
     Error as PlaywrightError,
     Page,
+    TimeoutError as PlaywrightTimeout,
     async_playwright,
 )
 
@@ -130,6 +131,15 @@ def _cookie(name: str, value: str) -> dict[str, Any]:
         "secure": True,
         "httpOnly": True,
     }
+
+
+class PickerUnavailable(RuntimeError):
+    """An explicitly disabled option is not a browser crash or an expired account."""
+
+    def __init__(self, label: str):
+        thinking = label.casefold() in ('low', 'medium', 'high', 'thinking level')
+        self.code = 'thinking_level_unavailable' if thinking else 'model_unavailable'
+        super().__init__(self.code)
 
 
 class GenerateRequest(BaseModel):
@@ -1864,9 +1874,8 @@ class BrowserWorker:
     def _mode_picker(page: Page):
         """The composer's model/thinking picker button."""
         return page.locator(
-            "button[aria-label*='Open mode picker'], button[aria-label*='mode picker'], "
-            "button[aria-label*='currently'], button[aria-label*='模型选择'], "
-            "button[aria-label*='模式选择'], button[aria-label*='Model picker']"
+            "button[aria-label*='mode picker' i]:visible, button[aria-label*='Model picker' i]:visible, "
+            "button[aria-label*='模型选择']:visible, button[aria-label*='模式选择']:visible"
         ).first
 
     async def _wait_mode_picker(self, page: Page, timeout: float = 10.0):
@@ -1921,52 +1930,34 @@ class BrowserWorker:
 
     @staticmethod
     async def _click_menu_item(page: Page, text: str, role: str = "menuitemradio") -> bool:
-        """Click a menu item by visible text or aria-label.
-
-        The 4 Neon / Low items have no accessible name, so ``get_by_role(name=)``
-        cannot see them; match the rendered text instead.
-        """
-        wanted = str(text or "").strip().casefold()
+        """Use a visible enabled item, never a disabled card or a hidden clone."""
+        wanted = str(text or "").strip()
         if not wanted:
             return False
-        # Prefer a real Playwright click: Angular's menu item handlers are not
-        # always triggered by a synthetic DOM .click(), which left the model on
-        # Auto on a fresh chat. The menu is settled by the caller, so a
-        # coordinate click no longer lands on the neighbouring item.
+        name = re.compile(r"\s+".join(map(re.escape, wanted.split())), re.I)
         try:
-            item = page.locator(f"[role='{role}']").filter(
-                has_text=re.compile(re.escape(str(text).strip()), re.I)
-            ).last
-            if await item.count():
-                await item.click(timeout=3000)
-                return True
-        except PlaywrightError:
-            pass
-        try:
-            clicked = await page.evaluate("""({role, wanted}) => {
-              const items = [...document.querySelectorAll(`[role='${role}']`)];
-              const target = items.find((node) =>
-                (((node.getAttribute('aria-label') || '') + ' ' +
-                  (node.innerText || '')).toLowerCase()).includes(wanted));
-              if (!target) return false;
-              // A DOM click works while the menu is still animating; a
-              // coordinate click can land on the neighbouring model item.
-              target.click();
-              return true;
-            }""", {"role": role, "wanted": wanted})
-        except PlaywrightError:
-            return False
-        if clicked:
+            item = page.locator(f"[role='{role}']:visible").filter(has_text=name).last
+            if not await item.count():
+                item = page.get_by_role(role, name=name).last
+                if not await item.count():
+                    return False
+            async def disabled():
+                return (await item.get_attribute("aria-disabled", timeout=1000) == "true"
+                        or await item.is_disabled(timeout=1000))
+
+            if await disabled():
+                # Let a just-mounted menu finish hydration. Persistent disabled
+                # options must not be sent click/keyboard events or treated as Auto.
+                await asyncio.sleep(0.3)
+                if await disabled():
+                    await page.keyboard.press("Escape")
+                    raise PickerUnavailable(wanted)
+            await item.click(timeout=2500)
             return True
-        # Fallback: accessible-name locator (works for Auto / Carbon / Medium).
-        try:
-            item = page.get_by_role(role, name=re.compile(re.escape(wanted), re.I)).last
-            if await item.count():
-                await item.click(timeout=3000)
-                return True
-        except PlaywrightError:
-            pass
-        return False
+        except PlaywrightError as exc:
+            if BrowserWorker._page_error(exc):
+                raise
+            return False
 
     @staticmethod
     async def _checked_menu_text(page: Page, role: str = "menuitemradio") -> str:
@@ -2091,27 +2082,6 @@ class BrowserWorker:
                             pass
                         return True
                     await asyncio.sleep(0.15)
-                # Some menu cards ignore pointer clicks but respond to keyboard
-                # activation. This is the remaining path for Carbon on builds
-                # where its card is rendered as a focusable radio.
-                try:
-                    item = page.locator("[role='menuitemradio']").filter(
-                        has_text=re.compile(re.escape(wanted), re.I)
-                    ).last
-                    if await item.count():
-                        await item.focus()
-                        for key in ("Space", "Enter"):
-                            await page.keyboard.press(key)
-                            await asyncio.sleep(0.5)
-                            label = (await self._mode_picker(page).get_attribute("aria-label")) or ""
-                            if not short or short.casefold() in label.casefold():
-                                try:
-                                    await page.keyboard.press("Escape")
-                                except PlaywrightError:
-                                    pass
-                                return True
-                except PlaywrightError:
-                    pass
             checked = ""
             if await self._open_mode_picker(page) is not None:
                 checked = await self._checked_menu_text(page)
@@ -2238,9 +2208,10 @@ class BrowserWorker:
             return 0, ""
         return int(value.get("count") or 0), str(value.get("text") or "")
 
-    async def _fill_composer(self, composer, prompt: str) -> None:
+    async def _fill_composer(self, page: Page, composer, prompt: str) -> None:
         started = time.monotonic()
         logger.info('composer fill start chars=%d', len(prompt))
+        stage = 'focus'
         try:
             try:
                 await composer.click(timeout=3000)
@@ -2248,9 +2219,23 @@ class BrowserWorker:
                 if self._page_error(exc):
                     raise
                 await composer.focus(timeout=3000)
-            # fill replaces any pending draft. insert_text appends to a draft
-            # and can duplicate an entire 170k-character tool transcript.
-            await composer.fill(prompt, timeout=15000)
+            # Quill also creates a second, hidden contenteditable clipboard.
+            # Insert exactly once, only into a focused, empty live editor. Other
+            # controls (or a non-empty draft) need fill's replacement semantics.
+            stage = 'editor check'
+            empty_editor = await composer.evaluate("""el =>
+                el.matches('rich-textarea .ql-editor[role=textbox]') && el.isContentEditable &&
+                document.activeElement === el && el.getAttribute('aria-disabled') !== 'true' &&
+                el.getAttribute('aria-readonly') !== 'true' && !el.textContent &&
+                !el.querySelector('img,video,[contenteditable=false]')""", timeout=3000)
+            if empty_editor is True:
+                stage = 'insert'
+                async with asyncio.timeout(15):
+                    await page.keyboard.insert_text(prompt)
+            else:
+                stage = 'replace'
+                await composer.fill(prompt, timeout=15000)
+            stage = 'verify'
             expected = _editor_text(prompt)
             for delay in (0.2, 0.35, 0.5):
                 await asyncio.sleep(delay)
@@ -2259,9 +2244,13 @@ class BrowserWorker:
                     logger.info('composer verified chars=%d elapsed_ms=%.0f', len(prompt),
                                 (time.monotonic() - started) * 1000)
                     return
-        except PlaywrightError as exc:
+        except (PlaywrightError, TimeoutError) as exc:
             if self._page_error(exc):
                 raise
+            logger.warning("composer failed stage=%s exception=%s chars=%d elapsed_ms=%.0f",
+                           stage, type(exc).__name__, len(prompt), (time.monotonic() - started) * 1000)
+            if isinstance(exc, (PlaywrightTimeout, TimeoutError)):
+                raise TimeoutError("Gemini composer timed out") from None
             raise RuntimeError('Gemini composer is covered or not editable') from None
         raise RuntimeError(f'Gemini composer input mismatch (expected={len(expected)}, observed={len(actual)})')
 
@@ -2338,28 +2327,22 @@ class BrowserWorker:
                 await asyncio.sleep(0.12)
             await self._dismiss_gemini_overlays(page)
             await asyncio.sleep(0.15)
-            composer = page.get_by_role(
-                "textbox", name=re.compile(r"Enter a prompt for Gemini|Ask Gemini|输入", re.I)
+            composer = page.locator(
+                "rich-textarea .ql-editor[role='textbox'][contenteditable='true']:visible"
             ).last
-            for _ in range(40):
-                if await composer.count():
-                    break
-                await asyncio.sleep(0.1)
-            if await composer.count() == 0:
-                composer = page.locator("[contenteditable='true']:visible").last
-                for _ in range(40):
-                    if await composer.count():
-                        break
-                    await asyncio.sleep(0.1)
-            if await composer.count() == 0:
-                composer = page.locator("textarea:visible").last
-                for _ in range(40):
-                    if await composer.count():
-                        break
-                    await asyncio.sleep(0.1)
-            if await composer.count() == 0:
-                raise RuntimeError("Gemini composer not found")
-            await self._fill_composer(composer, request.prompt)
+            if not await composer.count():
+                composer = page.get_by_role(
+                    "textbox", name=re.compile(r"Enter a prompt for Gemini|Ask Gemini|输入", re.I)
+                ).last
+            if not await composer.count():
+                composer = page.locator(
+                    "[role='textbox'][contenteditable='true']:visible, textarea:visible"
+                ).last
+                try:
+                    await composer.wait_for(state="visible", timeout=4000)
+                except PlaywrightError as exc:
+                    raise RuntimeError("Gemini composer not found") from exc
+            await self._fill_composer(page, composer, request.prompt)
             send = page.locator("button[aria-label*='Send'], button[aria-label*='发送']").first
             for _ in range(40):
                 if await send.count():
@@ -2897,6 +2880,8 @@ async def generate_account(account_id: str, request: GenerateRequest, http_reque
         raise asyncio.TimeoutError
     except HTTPException:
         raise
+    except PickerUnavailable as exc:
+        raise HTTPException(status_code=422, detail={"code": exc.code}) from None
     except asyncio.TimeoutError:
         raise HTTPException(status_code=504, detail="browser generation timed out")
     except Exception as exc:
@@ -2935,6 +2920,9 @@ async def generate_account_stream(account_id: str, request: GenerateRequest):
                     yield f"data: {json.dumps(event, ensure_ascii=False)}\n\n"
         except asyncio.CancelledError:
             raise
+        except PickerUnavailable as exc:
+            payload = {"type": "error", "status_code": 422, "code": exc.code}
+            yield f"data: {json.dumps(payload)}\n\n"
         except TimeoutError:
             payload = {"type": "error", "status_code": 504, "error": "browser generation timed out"}
             yield f"data: {json.dumps(payload)}\n\n"
