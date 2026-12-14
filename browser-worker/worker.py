@@ -2666,6 +2666,7 @@ async def account_mode(account_id: str) -> dict[str, Any]:
                 text: (n.innerText || '').trim(),
                 aria: n.getAttribute('aria-label') || '',
                 checked: n.getAttribute('aria-checked'),
+                disabled: n.getAttribute('aria-disabled'),
               }))""")
             thinking = ""
             try:
